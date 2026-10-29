@@ -1,0 +1,165 @@
+import Foundation
+import XCTest
+@testable import JobPersistence
+
+final class JobPersistenceTests: XCTestCase {
+    func testJobsAndAttemptsSurviveCloseAndReopen() throws {
+        let databaseURL = try temporaryDatabaseURL()
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+
+        do {
+            let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+            try repository.createJob(job)
+            try repository.createAttempt(attempt)
+        }
+
+        let reopened = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        XCTAssertEqual(try reopened.job(id: job.id), job)
+        XCTAssertEqual(try reopened.attempt(id: attempt.id), attempt)
+        XCTAssertEqual(try reopened.listAttempts(jobID: job.id), [attempt])
+        XCTAssertEqual(try reopened.listJobs(limit: 10), [job])
+    }
+
+    func testRepeatedIDsAreIdempotentAndConflictingReuseIsRejected() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        try repository.createJob(job)
+        try repository.createAttempt(attempt)
+
+        XCTAssertNoThrow(try repository.createJob(job))
+        XCTAssertNoThrow(try repository.createAttempt(attempt))
+        let conflictingJob = DictationJob(
+            id: job.id,
+            createdAt: job.createdAt,
+            updatedAt: job.updatedAt.addingTimeInterval(5),
+            state: .failed,
+            activeResultRevisionID: nil
+        )
+        XCTAssertThrowsError(try repository.createJob(conflictingJob)) { error in
+            XCTAssertEqual(error as? JobPersistenceError, .idempotencyConflict(entity: "job", id: job.id))
+        }
+        XCTAssertEqual(try repository.listJobs(limit: 10), [job])
+        XCTAssertEqual(try repository.attempt(id: attempt.id), attempt)
+    }
+
+    func testResultRevisionsAreTransactionalVersionedAndKeepOneActive() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        try repository.createJob(job)
+        try repository.createAttempt(attempt)
+
+        let firstDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let first = try repository.appendResultRevision(
+            jobID: job.id, attemptID: attempt.id, transcript: "First", createdAt: firstDate
+        )
+        let secondDate = Date(timeIntervalSince1970: 1_700_000_100)
+        let second = try repository.appendResultRevision(
+            jobID: job.id, attemptID: attempt.id, transcript: "Reprocessed", createdAt: secondDate
+        )
+
+        XCTAssertEqual(first.version, 1)
+        XCTAssertEqual(second.version, 2)
+        XCTAssertFalse(try XCTUnwrap(repository.resultRevisions(jobID: job.id).first).isActive)
+        XCTAssertTrue(try XCTUnwrap(repository.resultRevisions(jobID: job.id).last).isActive)
+        XCTAssertEqual(try repository.job(id: job.id).activeResultRevisionID, second.id)
+        XCTAssertEqual(try repository.job(id: job.id).state, .completed)
+    }
+
+    func testDeleteCascadesToAttemptsAndResults() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        try repository.createJob(job)
+        try repository.createAttempt(attempt)
+        _ = try repository.appendResultRevision(
+            jobID: job.id,
+            attemptID: attempt.id,
+            transcript: "Delete me",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+
+        try repository.deleteJob(id: job.id)
+
+        XCTAssertThrowsError(try repository.job(id: job.id))
+        XCTAssertThrowsError(try repository.attempt(id: attempt.id))
+        XCTAssertTrue(try repository.resultRevisions(jobID: job.id).isEmpty)
+    }
+
+    func testFailedRevisionAppendRollsBackWithoutChangingJob() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let job = makeJob()
+        try repository.createJob(job)
+
+        XCTAssertThrowsError(try repository.appendResultRevision(
+            jobID: job.id,
+            attemptID: UUID(),
+            transcript: "Must not persist",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+        ))
+        XCTAssertEqual(try repository.job(id: job.id), job)
+        XCTAssertTrue(try repository.resultRevisions(jobID: job.id).isEmpty)
+    }
+
+    private func temporaryDatabaseURL() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("JobPersistenceTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory.appendingPathComponent("jobs.sqlite")
+    }
+
+    private func makeJob() -> DictationJob {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        return DictationJob(
+            id: UUID(), createdAt: now, updatedAt: now,
+            state: .interrupted, activeResultRevisionID: nil
+        )
+    }
+
+    private func makeAttempt(jobID: UUID) -> DictationProcessingAttempt {
+        let now = Date(timeIntervalSince1970: 1_700_000_001)
+        let aiOptions = SnapshotAIOptions(
+            enabled: false,
+            applyDuringLiveInsertion: false,
+            applyToFinalResult: true,
+            revisionGoal: "cleanup",
+            formattingMode: "asSpoken",
+            writingStyle: "none",
+            salutation: "none",
+            cleanupEnabled: true,
+            cleanupIntensity: 0.5,
+            toneAdjustmentEnabled: false,
+            salutationAdjustmentEnabled: false,
+            formatAdaptationEnabled: false
+        )
+        let snapshot = DictationConfigurationSnapshot(
+            snapshotSchemaVersion: 1,
+            pipelineVersion: 1,
+            modelProviderID: "local",
+            modelID: "whisper-small",
+            modelRevision: "sha256:revision",
+            languageCode: "de-AT",
+            translationEnabled: false,
+            preprocessingVersion: 1,
+            aiProviderID: nil,
+            aiModelID: nil,
+            snippetRules: [SnapshotSnippetRule(
+                id: UUID(), trigger: "test", replacement: "passed",
+                caseSensitive: false, localeIdentifier: "de-AT"
+            )],
+            dictionaryTerms: [SnapshotDictionaryTerm(
+                id: UUID(), term: "Cortexa", category: "companyJargon", languageCode: "de"
+            )],
+            aiOptions: aiOptions,
+            asrPrompt: "Cortexa",
+            aiPromptContext: "Use concise sentences"
+        )
+        return DictationProcessingAttempt(
+            id: UUID(), jobID: jobID, pipeline: .live, state: .interrupted,
+            configuration: snapshot, createdAt: now, updatedAt: now,
+            checkpointStage: "transcription", checkpointOffset: 16_000, failureMessage: nil
+        )
+    }
+}

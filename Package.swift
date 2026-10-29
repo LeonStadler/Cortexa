@@ -14,6 +14,7 @@ let package = Package(
         .library(name: "FluidASRMac", targets: ["FluidASRMac"]),
         .library(name: "AudioCore", targets: ["AudioCore"]),
         .library(name: "SessionCore", targets: ["SessionCore"]),
+        .library(name: "JobPersistence", targets: ["JobPersistence"]),
         .library(name: "SnippetCore", targets: ["SnippetCore"]),
         .library(name: "TextTargetMac", targets: ["TextTargetMac"]),
         .library(name: "CapabilityCore", targets: ["CapabilityCore"])
@@ -38,6 +39,7 @@ let package = Package(
             name: "SessionCore",
             dependencies: ["SnippetCore"]
         ),
+        .target(name: "JobPersistence"),
         .target(
             name: "TextTargetMac"
         ),
@@ -86,6 +88,7 @@ let package = Package(
             name: "SessionCoreTests",
             dependencies: ["SessionCore"]
         ),
+        .testTarget(name: "JobPersistenceTests", dependencies: ["JobPersistence"]),
         .testTarget(
             name: "CapabilityCoreTests",
             dependencies: ["CapabilityCore"]

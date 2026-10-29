@@ -1,0 +1,486 @@
+import Foundation
+import SQLite3
+
+public protocol DictationJobRepository: Sendable {
+    func createJob(_ job: DictationJob) throws
+    func job(id: UUID) throws -> DictationJob
+    func listJobs(limit: Int) throws -> [DictationJob]
+    func updateJob(_ job: DictationJob) throws
+    func createAttempt(_ attempt: DictationProcessingAttempt) throws
+    func attempt(id: UUID) throws -> DictationProcessingAttempt
+    func listAttempts(jobID: UUID) throws -> [DictationProcessingAttempt]
+    func updateAttempt(_ attempt: DictationProcessingAttempt) throws
+    func appendResultRevision(
+        jobID: UUID,
+        attemptID: UUID,
+        transcript: String,
+        createdAt: Date
+    ) throws -> DictationResultRevision
+    func resultRevisions(jobID: UUID) throws -> [DictationResultRevision]
+    func deleteJob(id: UUID) throws
+}
+
+public final class SQLiteDictationJobRepository: DictationJobRepository, @unchecked Sendable {
+    private let database: OpaquePointer
+    private let lock = NSLock()
+
+    public init(databaseURL: URL) throws {
+        var handle: OpaquePointer?
+        let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
+        let result = sqlite3_open_v2(databaseURL.path, &handle, flags, nil)
+        guard result == SQLITE_OK, let handle else {
+            let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "No database handle"
+            if let handle { sqlite3_close(handle) }
+            throw JobPersistenceError.database(code: result, message: message, operation: "open")
+        }
+        database = handle
+        sqlite3_busy_timeout(handle, 5_000)
+
+        do {
+            try migrate()
+        } catch {
+            sqlite3_close(handle)
+            throw error
+        }
+    }
+
+    deinit {
+        sqlite3_close(database)
+    }
+
+    public func createJob(_ job: DictationJob) throws {
+        try withLock {
+            let statement = try prepare(
+                "INSERT INTO jobs(id, created_at, updated_at, state, active_result_revision_id) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
+            )
+            defer { sqlite3_finalize(statement) }
+            try bind(job.id.uuidString, at: 1, to: statement, operation: "insert job id")
+            sqlite3_bind_double(statement, 2, job.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(statement, 3, job.updatedAt.timeIntervalSince1970)
+            try bind(job.state.rawValue, at: 4, to: statement, operation: "insert job state")
+            bind(job.activeResultRevisionID?.uuidString, at: 5, to: statement)
+            try stepDone(statement, operation: "insert job")
+            if sqlite3_changes(database) == 0, try readJob(id: job.id) != job {
+                throw JobPersistenceError.idempotencyConflict(entity: "job", id: job.id)
+            }
+        }
+    }
+
+    public func job(id: UUID) throws -> DictationJob {
+        try withLock {
+            let statement = try prepare("SELECT id, created_at, updated_at, state, active_result_revision_id FROM jobs WHERE id = ?")
+            defer { sqlite3_finalize(statement) }
+            try bind(id.uuidString, at: 1, to: statement, operation: "find job id")
+            guard sqlite3_step(statement) == SQLITE_ROW else {
+                throw JobPersistenceError.notFound(entity: "job", id: id)
+            }
+            return try decodeJob(statement)
+        }
+    }
+
+    public func listJobs(limit: Int) throws -> [DictationJob] {
+        guard limit > 0 else { throw JobPersistenceError.invalidData("Job list limit must be positive.") }
+        return try withLock {
+            let statement = try prepare("SELECT id, created_at, updated_at, state, active_result_revision_id FROM jobs ORDER BY created_at DESC, id LIMIT ?")
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_int64(statement, 1, Int64(limit))
+            var values: [DictationJob] = []
+            while true {
+                let result = sqlite3_step(statement)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else { throw databaseError("list jobs") }
+                values.append(try decodeJob(statement))
+            }
+            return values
+        }
+    }
+
+    public func updateJob(_ job: DictationJob) throws {
+        try withLock {
+            let statement = try prepare("UPDATE jobs SET updated_at = ?, state = ?, active_result_revision_id = ? WHERE id = ?")
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_double(statement, 1, job.updatedAt.timeIntervalSince1970)
+            try bind(job.state.rawValue, at: 2, to: statement, operation: "update job state")
+            bind(job.activeResultRevisionID?.uuidString, at: 3, to: statement)
+            try bind(job.id.uuidString, at: 4, to: statement, operation: "update job id")
+            try stepDone(statement, operation: "update job")
+            guard sqlite3_changes(database) == 1 else {
+                throw JobPersistenceError.notFound(entity: "job", id: job.id)
+            }
+        }
+    }
+
+    public func createAttempt(_ attempt: DictationProcessingAttempt) throws {
+        try withLock {
+            let snapshot = try JSONEncoder().encode(attempt.configuration)
+            let statement = try prepare("INSERT INTO attempts(id, job_id, pipeline, state, config_snapshot, created_at, updated_at, checkpoint_stage, checkpoint_offset, failure_message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING")
+            defer { sqlite3_finalize(statement) }
+            try bind(attempt.id.uuidString, at: 1, to: statement, operation: "insert attempt id")
+            try bind(attempt.jobID.uuidString, at: 2, to: statement, operation: "insert attempt job id")
+            try bind(attempt.pipeline.rawValue, at: 3, to: statement, operation: "insert attempt pipeline")
+            try bind(attempt.state.rawValue, at: 4, to: statement, operation: "insert attempt state")
+            try bind(snapshot, at: 5, to: statement)
+            sqlite3_bind_double(statement, 6, attempt.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(statement, 7, attempt.updatedAt.timeIntervalSince1970)
+            bind(attempt.checkpointStage, at: 8, to: statement)
+            sqlite3_bind_int64(statement, 9, attempt.checkpointOffset)
+            bind(attempt.failureMessage, at: 10, to: statement)
+            try stepDone(statement, operation: "insert attempt")
+            if sqlite3_changes(database) == 0, try readAttempt(id: attempt.id) != attempt {
+                throw JobPersistenceError.idempotencyConflict(entity: "attempt", id: attempt.id)
+            }
+        }
+    }
+
+    public func attempt(id: UUID) throws -> DictationProcessingAttempt {
+        try withLock {
+            let statement = try prepare("SELECT id, job_id, pipeline, state, config_snapshot, created_at, updated_at, checkpoint_stage, checkpoint_offset, failure_message FROM attempts WHERE id = ?")
+            defer { sqlite3_finalize(statement) }
+            try bind(id.uuidString, at: 1, to: statement, operation: "find attempt id")
+            guard sqlite3_step(statement) == SQLITE_ROW else {
+                throw JobPersistenceError.notFound(entity: "attempt", id: id)
+            }
+            return try decodeAttempt(statement)
+        }
+    }
+
+    public func listAttempts(jobID: UUID) throws -> [DictationProcessingAttempt] {
+        try withLock {
+            let statement = try prepare("SELECT id, job_id, pipeline, state, config_snapshot, created_at, updated_at, checkpoint_stage, checkpoint_offset, failure_message FROM attempts WHERE job_id = ? ORDER BY created_at, id")
+            defer { sqlite3_finalize(statement) }
+            try bind(jobID.uuidString, at: 1, to: statement, operation: "list attempts for job")
+            var values: [DictationProcessingAttempt] = []
+            while true {
+                let result = sqlite3_step(statement)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else { throw databaseError("list attempts") }
+                values.append(try decodeAttempt(statement))
+            }
+            return values
+        }
+    }
+
+    public func updateAttempt(_ attempt: DictationProcessingAttempt) throws {
+        try withLock {
+            let statement = try prepare("UPDATE attempts SET state = ?, updated_at = ?, checkpoint_stage = ?, checkpoint_offset = ?, failure_message = ? WHERE id = ?")
+            defer { sqlite3_finalize(statement) }
+            try bind(attempt.state.rawValue, at: 1, to: statement, operation: "update attempt state")
+            sqlite3_bind_double(statement, 2, attempt.updatedAt.timeIntervalSince1970)
+            bind(attempt.checkpointStage, at: 3, to: statement)
+            sqlite3_bind_int64(statement, 4, attempt.checkpointOffset)
+            bind(attempt.failureMessage, at: 5, to: statement)
+            try bind(attempt.id.uuidString, at: 6, to: statement, operation: "update attempt id")
+            try stepDone(statement, operation: "update attempt")
+            guard sqlite3_changes(database) == 1 else {
+                throw JobPersistenceError.notFound(entity: "attempt", id: attempt.id)
+            }
+        }
+    }
+
+    public func appendResultRevision(
+        jobID: UUID,
+        attemptID: UUID,
+        transcript: String,
+        createdAt: Date
+    ) throws -> DictationResultRevision {
+        try withLock {
+            try execute("BEGIN IMMEDIATE", operation: "begin result revision")
+            do {
+                let attemptStatement = try prepare("SELECT job_id FROM attempts WHERE id = ?")
+                defer { sqlite3_finalize(attemptStatement) }
+                try bind(attemptID.uuidString, at: 1, to: attemptStatement, operation: "find result attempt")
+                guard sqlite3_step(attemptStatement) == SQLITE_ROW,
+                      let storedJobID = text(attemptStatement, column: 0), storedJobID == jobID.uuidString else {
+                    throw JobPersistenceError.notFound(entity: "attempt for job", id: attemptID)
+                }
+
+                let versionStatement = try prepare("SELECT COALESCE(MAX(version), 0) + 1 FROM result_revisions WHERE job_id = ?")
+                try bind(jobID.uuidString, at: 1, to: versionStatement, operation: "find next result version")
+                guard sqlite3_step(versionStatement) == SQLITE_ROW else {
+                    sqlite3_finalize(versionStatement)
+                    throw databaseError("find next result version")
+                }
+                let version = Int(sqlite3_column_int64(versionStatement, 0))
+                sqlite3_finalize(versionStatement)
+
+                let deactivateStatement = try prepare(
+                    "UPDATE result_revisions SET is_active = 0 WHERE job_id = ? AND is_active = 1"
+                )
+                defer { sqlite3_finalize(deactivateStatement) }
+                try bind(jobID.uuidString, at: 1, to: deactivateStatement, operation: "deactivate prior result")
+                try stepDone(deactivateStatement, operation: "deactivate prior result")
+
+                let revisionID = UUID()
+                let insertStatement = try prepare("INSERT INTO result_revisions(id, job_id, attempt_id, version, transcript, created_at, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)")
+                defer { sqlite3_finalize(insertStatement) }
+                try bind(revisionID.uuidString, at: 1, to: insertStatement, operation: "insert revision id")
+                try bind(jobID.uuidString, at: 2, to: insertStatement, operation: "insert revision job id")
+                try bind(attemptID.uuidString, at: 3, to: insertStatement, operation: "insert revision attempt id")
+                sqlite3_bind_int64(insertStatement, 4, Int64(version))
+                try bind(transcript, at: 5, to: insertStatement, operation: "insert result text")
+                sqlite3_bind_double(insertStatement, 6, createdAt.timeIntervalSince1970)
+                try stepDone(insertStatement, operation: "insert result revision")
+
+                let updateJob = try prepare("UPDATE jobs SET state = ?, updated_at = ?, active_result_revision_id = ? WHERE id = ?")
+                defer { sqlite3_finalize(updateJob) }
+                try bind(DictationJobState.completed.rawValue, at: 1, to: updateJob, operation: "complete result job")
+                sqlite3_bind_double(updateJob, 2, createdAt.timeIntervalSince1970)
+                try bind(revisionID.uuidString, at: 3, to: updateJob, operation: "set active revision")
+                try bind(jobID.uuidString, at: 4, to: updateJob, operation: "complete job id")
+                try stepDone(updateJob, operation: "complete result job")
+                guard sqlite3_changes(database) == 1 else {
+                    throw JobPersistenceError.notFound(entity: "job", id: jobID)
+                }
+
+                try execute("COMMIT", operation: "commit result revision")
+                return DictationResultRevision(
+                    id: revisionID,
+                    jobID: jobID,
+                    attemptID: attemptID,
+                    version: version,
+                    transcript: transcript,
+                    createdAt: createdAt,
+                    isActive: true
+                )
+            } catch let operationError {
+                do {
+                    try execute("ROLLBACK", operation: "rollback result revision")
+                } catch let rollbackError {
+                    throw JobPersistenceError.transactionRollbackFailed(
+                        originalError: String(describing: operationError),
+                        rollbackError: String(describing: rollbackError)
+                    )
+                }
+                throw operationError
+            }
+        }
+    }
+
+    public func resultRevisions(jobID: UUID) throws -> [DictationResultRevision] {
+        try withLock {
+            let statement = try prepare("SELECT id, job_id, attempt_id, version, transcript, created_at, is_active FROM result_revisions WHERE job_id = ? ORDER BY version")
+            defer { sqlite3_finalize(statement) }
+            try bind(jobID.uuidString, at: 1, to: statement, operation: "find result job id")
+            var values: [DictationResultRevision] = []
+            while true {
+                let result = sqlite3_step(statement)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else { throw databaseError("list result revisions") }
+                guard let id = uuid(statement, column: 0), let relatedJob = uuid(statement, column: 1),
+                      let attemptID = uuid(statement, column: 2), let transcript = text(statement, column: 4) else {
+                    throw JobPersistenceError.invalidData("Malformed result revision row.")
+                }
+                values.append(DictationResultRevision(
+                    id: id, jobID: relatedJob, attemptID: attemptID,
+                    version: Int(sqlite3_column_int64(statement, 3)), transcript: transcript,
+                    createdAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 5)),
+                    isActive: sqlite3_column_int(statement, 6) == 1
+                ))
+            }
+            return values
+        }
+    }
+
+    public func deleteJob(id: UUID) throws {
+        try withLock {
+            let statement = try prepare("DELETE FROM jobs WHERE id = ?")
+            defer { sqlite3_finalize(statement) }
+            try bind(id.uuidString, at: 1, to: statement, operation: "delete job id")
+            try stepDone(statement, operation: "delete job")
+            guard sqlite3_changes(database) == 1 else {
+                throw JobPersistenceError.notFound(entity: "job", id: id)
+            }
+        }
+    }
+
+    private func migrate() throws {
+        try withLock {
+            try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
+            try execute("PRAGMA journal_mode = WAL", operation: "enable WAL")
+            try execute("PRAGMA synchronous = FULL", operation: "set synchronous mode")
+            let versionStatement = try prepare("PRAGMA user_version")
+            defer { sqlite3_finalize(versionStatement) }
+            guard sqlite3_step(versionStatement) == SQLITE_ROW else { throw databaseError("read schema version") }
+            var version = Int(sqlite3_column_int(versionStatement, 0))
+            guard version <= 2 else {
+                throw JobPersistenceError.invalidData("Database schema version \(version) is newer than this app supports.")
+            }
+
+            if version == 0 {
+                try execute("""
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE jobs (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL,
+                        state TEXT NOT NULL CHECK(state IN ('capturing','processing','interrupted','failed','readyForReview','completed','deleting')),
+                        active_result_revision_id TEXT
+                    );
+                    CREATE INDEX jobs_created_at_idx ON jobs(created_at DESC);
+                    CREATE TABLE attempts (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                        pipeline TEXT NOT NULL CHECK(pipeline IN ('live','finalize','reprocess')),
+                        state TEXT NOT NULL CHECK(state IN ('queued','running','interrupted','failed','succeeded','cancelled')),
+                        config_snapshot BLOB NOT NULL,
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL,
+                        checkpoint_stage TEXT,
+                        checkpoint_offset INTEGER NOT NULL CHECK(checkpoint_offset >= 0),
+                        failure_message TEXT
+                    );
+                    CREATE INDEX attempts_job_idx ON attempts(job_id, created_at);
+                    PRAGMA user_version = 1;
+                    COMMIT;
+                    """, operation: "migrate jobs v1")
+                version = 1
+            }
+
+            if version == 1 {
+                try execute("""
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE result_revisions (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                        attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+                        version INTEGER NOT NULL CHECK(version > 0),
+                        transcript TEXT NOT NULL,
+                        created_at REAL NOT NULL,
+                        is_active INTEGER NOT NULL DEFAULT 0 CHECK(is_active IN (0,1)),
+                        UNIQUE(job_id, version)
+                    );
+                    CREATE UNIQUE INDEX one_active_revision_per_job_idx
+                        ON result_revisions(job_id) WHERE is_active = 1;
+                    PRAGMA user_version = 2;
+                    COMMIT;
+                    """, operation: "migrate jobs v2")
+            }
+        }
+    }
+
+    private func decodeJob(_ statement: OpaquePointer) throws -> DictationJob {
+        guard let id = uuid(statement, column: 0), let stateValue = text(statement, column: 3),
+              let state = DictationJobState(rawValue: stateValue) else {
+            throw JobPersistenceError.invalidData("Malformed job row.")
+        }
+        return DictationJob(
+            id: id,
+            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
+            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
+            state: state,
+            activeResultRevisionID: text(statement, column: 4).flatMap(UUID.init(uuidString:))
+        )
+    }
+
+    private func readJob(id: UUID) throws -> DictationJob {
+        let statement = try prepare("SELECT id, created_at, updated_at, state, active_result_revision_id FROM jobs WHERE id = ?")
+        defer { sqlite3_finalize(statement) }
+        try bind(id.uuidString, at: 1, to: statement, operation: "verify idempotent job")
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw JobPersistenceError.notFound(entity: "job", id: id)
+        }
+        return try decodeJob(statement)
+    }
+
+    private func decodeAttempt(_ statement: OpaquePointer) throws -> DictationProcessingAttempt {
+        guard let id = uuid(statement, column: 0), let jobID = uuid(statement, column: 1),
+              let pipelineValue = text(statement, column: 2), let pipeline = DictationPipeline(rawValue: pipelineValue),
+              let stateValue = text(statement, column: 3), let state = ProcessingAttemptState(rawValue: stateValue),
+              let snapshotData = blob(statement, column: 4) else {
+            throw JobPersistenceError.invalidData("Malformed processing attempt row.")
+        }
+        let snapshot = try JSONDecoder().decode(DictationConfigurationSnapshot.self, from: snapshotData)
+        return DictationProcessingAttempt(
+            id: id, jobID: jobID, pipeline: pipeline, state: state, configuration: snapshot,
+            createdAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 5)),
+            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 6)),
+            checkpointStage: text(statement, column: 7),
+            checkpointOffset: sqlite3_column_int64(statement, 8),
+            failureMessage: text(statement, column: 9)
+        )
+    }
+
+    private func readAttempt(id: UUID) throws -> DictationProcessingAttempt {
+        let statement = try prepare("SELECT id, job_id, pipeline, state, config_snapshot, created_at, updated_at, checkpoint_stage, checkpoint_offset, failure_message FROM attempts WHERE id = ?")
+        defer { sqlite3_finalize(statement) }
+        try bind(id.uuidString, at: 1, to: statement, operation: "verify idempotent attempt")
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw JobPersistenceError.notFound(entity: "attempt", id: id)
+        }
+        return try decodeAttempt(statement)
+    }
+
+    private func withLock<Value>(_ operation: () throws -> Value) rethrows -> Value {
+        lock.lock()
+        defer { lock.unlock() }
+        return try operation()
+    }
+
+    private func prepare(_ sql: String) throws -> OpaquePointer {
+        var statement: OpaquePointer?
+        let result = sqlite3_prepare_v2(database, sql, -1, &statement, nil)
+        guard result == SQLITE_OK, let statement else { throw databaseError("prepare SQL") }
+        return statement
+    }
+
+    private func execute(_ sql: String, operation: String) throws {
+        var message: UnsafeMutablePointer<CChar>?
+        let result = sqlite3_exec(database, sql, nil, nil, &message)
+        guard result == SQLITE_OK else {
+            let detail = message.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(database))
+            sqlite3_free(message)
+            throw JobPersistenceError.database(code: result, message: detail, operation: operation)
+        }
+    }
+
+    private func stepDone(_ statement: OpaquePointer, operation: String) throws {
+        let result = sqlite3_step(statement)
+        guard result == SQLITE_DONE else {
+            throw JobPersistenceError.database(
+                code: result, message: String(cString: sqlite3_errmsg(database)), operation: operation
+            )
+        }
+    }
+
+    private func databaseError(_ operation: String) -> JobPersistenceError {
+        JobPersistenceError.database(
+            code: sqlite3_errcode(database), message: String(cString: sqlite3_errmsg(database)), operation: operation
+        )
+    }
+
+    private func bind(_ value: String, at index: Int32, to statement: OpaquePointer, operation: String) throws {
+        let result = sqlite3_bind_text(statement, index, value, -1, transient)
+        guard result == SQLITE_OK else { throw databaseError(operation) }
+    }
+
+    private func bind(_ value: String?, at index: Int32, to statement: OpaquePointer) {
+        guard let value else { sqlite3_bind_null(statement, index); return }
+        sqlite3_bind_text(statement, index, value, -1, transient)
+    }
+
+    private func bind(_ value: Data, at index: Int32, to statement: OpaquePointer) throws {
+        let result = value.withUnsafeBytes { bytes in
+            sqlite3_bind_blob(statement, index, bytes.baseAddress, Int32(bytes.count), transient)
+        }
+        guard result == SQLITE_OK else { throw databaseError("bind snapshot") }
+    }
+
+    private func text(_ statement: OpaquePointer, column: Int32) -> String? {
+        guard let value = sqlite3_column_text(statement, column) else { return nil }
+        return String(cString: value)
+    }
+
+    private func blob(_ statement: OpaquePointer, column: Int32) -> Data? {
+        let count = Int(sqlite3_column_bytes(statement, column))
+        guard count > 0, let bytes = sqlite3_column_blob(statement, column) else { return nil }
+        return Data(bytes: bytes, count: count)
+    }
+
+    private func uuid(_ statement: OpaquePointer, column: Int32) -> UUID? {
+        text(statement, column: column).flatMap(UUID.init(uuidString:))
+    }
+
+    private var transient: sqlite3_destructor_type {
+        unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    }
+}
