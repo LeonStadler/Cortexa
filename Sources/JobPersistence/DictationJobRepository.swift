@@ -232,6 +232,17 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                     throw JobPersistenceError.notFound(entity: "job", id: jobID)
                 }
 
+                let updateAttempt = try prepare("UPDATE attempts SET state = ?, updated_at = ?, failure_message = NULL WHERE id = ? AND job_id = ?")
+                defer { sqlite3_finalize(updateAttempt) }
+                try bind(ProcessingAttemptState.succeeded.rawValue, at: 1, to: updateAttempt, operation: "complete result attempt")
+                sqlite3_bind_double(updateAttempt, 2, createdAt.timeIntervalSince1970)
+                try bind(attemptID.uuidString, at: 3, to: updateAttempt, operation: "complete result attempt id")
+                try bind(jobID.uuidString, at: 4, to: updateAttempt, operation: "complete result attempt job id")
+                try stepDone(updateAttempt, operation: "complete result attempt")
+                guard sqlite3_changes(database) == 1 else {
+                    throw JobPersistenceError.notFound(entity: "attempt for job", id: attemptID)
+                }
+
                 try execute("COMMIT", operation: "commit result revision")
                 return DictationResultRevision(
                     id: revisionID,

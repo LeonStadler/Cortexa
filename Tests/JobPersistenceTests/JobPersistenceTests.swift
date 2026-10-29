@@ -66,6 +66,9 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(repository.resultRevisions(jobID: job.id).last).isActive)
         XCTAssertEqual(try repository.job(id: job.id).activeResultRevisionID, second.id)
         XCTAssertEqual(try repository.job(id: job.id).state, .completed)
+        let completedAttempt = try repository.attempt(id: attempt.id)
+        XCTAssertEqual(completedAttempt.state, .succeeded)
+        XCTAssertEqual(completedAttempt.updatedAt, secondDate)
     }
 
     func testDeleteCascadesToAttemptsAndResults() throws {
@@ -157,7 +160,7 @@ final class JobPersistenceTests: XCTestCase {
             aiPromptContext: "Use concise sentences"
         )
         return DictationProcessingAttempt(
-            id: UUID(), jobID: jobID, pipeline: .live, state: .interrupted,
+            id: UUID(), jobID: jobID, pipeline: .live, state: .running,
             configuration: snapshot, createdAt: now, updatedAt: now,
             checkpointStage: "transcription", checkpointOffset: 16_000, failureMessage: nil
         )
