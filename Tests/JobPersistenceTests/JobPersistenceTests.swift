@@ -21,6 +21,32 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(try reopened.listJobs(limit: 10), [job])
     }
 
+    #if os(macOS)
+    func testDatabaseDirectoryAndFileAreOwnerOnly() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("JobPersistencePermissions-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+        let databaseURL = directory.appendingPathComponent("jobs.sqlite")
+
+        do {
+            let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+            withExtendedLifetime(repository) {}
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: databaseURL.path)
+        do {
+            let reopenedRepository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+            withExtendedLifetime(reopenedRepository) {}
+        }
+
+        let directoryAttributes = try FileManager.default.attributesOfItem(atPath: directory.path)
+        let databaseAttributes = try FileManager.default.attributesOfItem(atPath: databaseURL.path)
+        XCTAssertEqual((directoryAttributes[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+        XCTAssertEqual((databaseAttributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+    }
+    #endif
+
     func testRepeatedIDsAreIdempotentAndConflictingReuseIsRejected() throws {
         let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
         let job = makeJob()

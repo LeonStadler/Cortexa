@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import SnippetCore
 
 public protocol DictationJobRepository: Sendable {
     func createJob(_ job: DictationJob) throws
@@ -25,6 +26,9 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
     private let lock = NSLock()
 
     public init(databaseURL: URL) throws {
+        try SecurePersistence.ensureParentDirectory(for: databaseURL)
+        try SecurePersistence.hardenFileIfPresent(at: databaseURL)
+
         var handle: OpaquePointer?
         let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
         let result = sqlite3_open_v2(databaseURL.path, &handle, flags, nil)
@@ -37,6 +41,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         sqlite3_busy_timeout(handle, 5_000)
 
         do {
+            try SecurePersistence.hardenFileIfPresent(at: databaseURL)
             try migrate()
         } catch {
             sqlite3_close(handle)

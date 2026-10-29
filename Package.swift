@@ -39,7 +39,7 @@ let package = Package(
             name: "SessionCore",
             dependencies: ["SnippetCore"]
         ),
-        .target(name: "JobPersistence"),
+        .target(name: "JobPersistence", dependencies: ["SnippetCore"]),
         .target(
             name: "TextTargetMac"
         ),
