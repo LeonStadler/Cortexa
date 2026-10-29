@@ -77,7 +77,10 @@ final class JobPersistenceTests: XCTestCase {
         let decoded = try JSONDecoder().decode(DictationConfigurationSnapshot.self, from: encoded)
 
         XCTAssertEqual(decoded, snapshot)
-        XCTAssertEqual(decoded.snapshotSchemaVersion, 2)
+        XCTAssertEqual(decoded.snapshotSchemaVersion, 3)
+        XCTAssertEqual(decoded.dictionaryTerms, ["Cortexa", "Cortex Audio"])
+        XCTAssertEqual(decoded.livePromptContext, "Shorten live text")
+        XCTAssertEqual(decoded.finalPromptContext, "Use concise final sentences")
         XCTAssertEqual(decoded.audioProcessing, SnapshotAudioProcessingOptions(
             inputLevelCompensationEnabled: true,
             silenceRemovalEnabled: true,
@@ -187,7 +190,7 @@ final class JobPersistenceTests: XCTestCase {
             formatAdaptationEnabled: false
         )
         let snapshot = DictationConfigurationSnapshot(
-            snapshotSchemaVersion: 2,
+            snapshotSchemaVersion: 3,
             pipelineVersion: 1,
             modelProviderID: "local",
             modelID: "whisper-small",
@@ -214,12 +217,11 @@ final class JobPersistenceTests: XCTestCase {
                 id: UUID(), trigger: "test", replacement: "passed",
                 caseSensitive: false, localeIdentifier: "de-AT"
             )],
-            dictionaryTerms: [SnapshotDictionaryTerm(
-                id: UUID(), term: "Cortexa", category: "companyJargon", languageCode: "de"
-            )],
+            dictionaryTerms: ["Cortexa", "Cortex Audio"],
             aiOptions: aiOptions,
             asrPrompt: "Cortexa",
-            aiPromptContext: "Use concise sentences"
+            livePromptContext: "Shorten live text",
+            finalPromptContext: "Use concise final sentences"
         )
         return DictationProcessingAttempt(
             id: UUID(), jobID: jobID, pipeline: .live, state: .running,

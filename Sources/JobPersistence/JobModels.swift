@@ -41,20 +41,6 @@ public struct SnapshotSnippetRule: Codable, Equatable, Sendable {
     }
 }
 
-public struct SnapshotDictionaryTerm: Codable, Equatable, Sendable {
-    public let id: UUID
-    public let term: String
-    public let category: String
-    public let languageCode: String?
-
-    public init(id: UUID, term: String, category: String, languageCode: String?) {
-        self.id = id
-        self.term = term
-        self.category = category
-        self.languageCode = languageCode
-    }
-}
-
 public struct SnapshotAudioProcessingOptions: Codable, Equatable, Sendable {
     public let inputLevelCompensationEnabled: Bool
     public let silenceRemovalEnabled: Bool
@@ -155,10 +141,11 @@ public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
     public let aiProviderID: String?
     public let aiModelID: String?
     public let snippetRules: [SnapshotSnippetRule]
-    public let dictionaryTerms: [SnapshotDictionaryTerm]
+    public let dictionaryTerms: [String]
     public let aiOptions: SnapshotAIOptions
     public let asrPrompt: String?
-    public let aiPromptContext: String?
+    public let livePromptContext: String?
+    public let finalPromptContext: String?
 
     public init(
         snapshotSchemaVersion: Int,
@@ -174,10 +161,11 @@ public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
         aiProviderID: String?,
         aiModelID: String?,
         snippetRules: [SnapshotSnippetRule],
-        dictionaryTerms: [SnapshotDictionaryTerm],
+        dictionaryTerms: [String],
         aiOptions: SnapshotAIOptions,
         asrPrompt: String?,
-        aiPromptContext: String?
+        livePromptContext: String?,
+        finalPromptContext: String?
     ) {
         self.snapshotSchemaVersion = snapshotSchemaVersion
         self.pipelineVersion = pipelineVersion
@@ -195,7 +183,8 @@ public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
         self.dictionaryTerms = dictionaryTerms
         self.aiOptions = aiOptions
         self.asrPrompt = asrPrompt
-        self.aiPromptContext = aiPromptContext
+        self.livePromptContext = livePromptContext
+        self.finalPromptContext = finalPromptContext
     }
 }
 
