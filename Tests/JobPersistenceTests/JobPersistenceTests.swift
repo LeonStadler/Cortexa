@@ -70,6 +70,29 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(try repository.attempt(id: attempt.id), attempt)
     }
 
+    func testConfigurationSnapshotEncodingRoundTripPreservesAudioAndASROptions() throws {
+        let snapshot = makeAttempt(jobID: UUID()).configuration
+
+        let encoded = try JSONEncoder().encode(snapshot)
+        let decoded = try JSONDecoder().decode(DictationConfigurationSnapshot.self, from: encoded)
+
+        XCTAssertEqual(decoded, snapshot)
+        XCTAssertEqual(decoded.snapshotSchemaVersion, 2)
+        XCTAssertEqual(decoded.audioProcessing, SnapshotAudioProcessingOptions(
+            inputLevelCompensationEnabled: true,
+            silenceRemovalEnabled: true,
+            dynamicNormalizationEnabled: false,
+            noiseSuppressionLevel: 0.73
+        ))
+        XCTAssertEqual(decoded.asrOptions, SnapshotASROptions(
+            effectiveLatencyProfile: "quality",
+            effectiveThreadCount: 7,
+            effectiveBeamSize: 4,
+            effectiveChunkMilliseconds: 560,
+            maximumRecordingDurationSeconds: 1_440
+        ))
+    }
+
     func testResultRevisionsAreTransactionalVersionedAndKeepOneActive() throws {
         let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
         let job = makeJob()
@@ -164,7 +187,7 @@ final class JobPersistenceTests: XCTestCase {
             formatAdaptationEnabled: false
         )
         let snapshot = DictationConfigurationSnapshot(
-            snapshotSchemaVersion: 1,
+            snapshotSchemaVersion: 2,
             pipelineVersion: 1,
             modelProviderID: "local",
             modelID: "whisper-small",
@@ -172,6 +195,19 @@ final class JobPersistenceTests: XCTestCase {
             languageCode: "de-AT",
             translationEnabled: false,
             preprocessingVersion: 1,
+            audioProcessing: SnapshotAudioProcessingOptions(
+                inputLevelCompensationEnabled: true,
+                silenceRemovalEnabled: true,
+                dynamicNormalizationEnabled: false,
+                noiseSuppressionLevel: 0.73
+            ),
+            asrOptions: SnapshotASROptions(
+                effectiveLatencyProfile: "quality",
+                effectiveThreadCount: 7,
+                effectiveBeamSize: 4,
+                effectiveChunkMilliseconds: 560,
+                maximumRecordingDurationSeconds: 1_440
+            ),
             aiProviderID: nil,
             aiModelID: nil,
             snippetRules: [SnapshotSnippetRule(

@@ -55,6 +55,47 @@ public struct SnapshotDictionaryTerm: Codable, Equatable, Sendable {
     }
 }
 
+public struct SnapshotAudioProcessingOptions: Codable, Equatable, Sendable {
+    public let inputLevelCompensationEnabled: Bool
+    public let silenceRemovalEnabled: Bool
+    public let dynamicNormalizationEnabled: Bool
+    public let noiseSuppressionLevel: Float
+
+    public init(
+        inputLevelCompensationEnabled: Bool,
+        silenceRemovalEnabled: Bool,
+        dynamicNormalizationEnabled: Bool,
+        noiseSuppressionLevel: Float
+    ) {
+        self.inputLevelCompensationEnabled = inputLevelCompensationEnabled
+        self.silenceRemovalEnabled = silenceRemovalEnabled
+        self.dynamicNormalizationEnabled = dynamicNormalizationEnabled
+        self.noiseSuppressionLevel = noiseSuppressionLevel
+    }
+}
+
+public struct SnapshotASROptions: Codable, Equatable, Sendable {
+    public let effectiveLatencyProfile: String
+    public let effectiveThreadCount: Int
+    public let effectiveBeamSize: Int
+    public let effectiveChunkMilliseconds: Int
+    public let maximumRecordingDurationSeconds: Int?
+
+    public init(
+        effectiveLatencyProfile: String,
+        effectiveThreadCount: Int,
+        effectiveBeamSize: Int,
+        effectiveChunkMilliseconds: Int,
+        maximumRecordingDurationSeconds: Int?
+    ) {
+        self.effectiveLatencyProfile = effectiveLatencyProfile
+        self.effectiveThreadCount = effectiveThreadCount
+        self.effectiveBeamSize = effectiveBeamSize
+        self.effectiveChunkMilliseconds = effectiveChunkMilliseconds
+        self.maximumRecordingDurationSeconds = maximumRecordingDurationSeconds
+    }
+}
+
 /// Explicit, secret-free options used to shape AI processing and prompts.
 public struct SnapshotAIOptions: Codable, Equatable, Sendable {
     public let enabled: Bool
@@ -109,6 +150,8 @@ public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
     public let languageCode: String
     public let translationEnabled: Bool
     public let preprocessingVersion: Int
+    public let audioProcessing: SnapshotAudioProcessingOptions
+    public let asrOptions: SnapshotASROptions
     public let aiProviderID: String?
     public let aiModelID: String?
     public let snippetRules: [SnapshotSnippetRule]
@@ -126,6 +169,8 @@ public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
         languageCode: String,
         translationEnabled: Bool,
         preprocessingVersion: Int,
+        audioProcessing: SnapshotAudioProcessingOptions,
+        asrOptions: SnapshotASROptions,
         aiProviderID: String?,
         aiModelID: String?,
         snippetRules: [SnapshotSnippetRule],
@@ -142,6 +187,8 @@ public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
         self.languageCode = languageCode
         self.translationEnabled = translationEnabled
         self.preprocessingVersion = preprocessingVersion
+        self.audioProcessing = audioProcessing
+        self.asrOptions = asrOptions
         self.aiProviderID = aiProviderID
         self.aiModelID = aiModelID
         self.snippetRules = snippetRules
