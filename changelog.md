@@ -114,6 +114,10 @@
 
 ## Docs
 
+- 2026-10-29: Architektur-Review und umfassenden Umsetzungsplan für das lokale Diktat-Fundament ergänzt.
+  - Dateien: `docs/architecture-review-and-roadmap.md`, `docs/README.md`, `changelog.md`.
+  - Funktionalität: Beschreibt den gegen `main` geprüften Modulaufbau einschließlich FluidASRMac/Phonon-2/Redux, bestehende Verhaltensverträge, Persistenz, Verarbeitung, Performance, Sicherheit und Datenlebenszyklus. Enthält Architekturentscheidungen, zwölf Arbeitspakete für Issue #28, Modell-Lifecycle, Concurrency, Migration, Recovery, Tests, Alt-Issue-Triage und offene Produktfragen. Meetings, RAG, MCP, Agenten und Synchronisierung bleiben außerhalb des Refactors. Kein Produktversionsbump, da ausschließlich Planungsdokumentation ergänzt wurde.
+
 - 2026-09-28: Release-Ablauf nach PR-Merge und direkten Änderungen auf `main` präzisiert.
   - Dateien: `AGENTS.md`, `changelog.md`.
   - Funktionalität: Dokumentiert, dass ein PR-Merge keinen automatischen Produktrelease auslöst; Release-Build und Tests müssen vom finalen `main`-Commit stammen, geänderte oder veraltete Branch-Builds werden neu erstellt, und Veröffentlichung erfolgt erst nach Installationstest und ausdrücklicher Freigabe. Der GitHub-Release-Befehl verwendet `--target main` und prüft danach die Tag-Zuordnung. Kein Produktversionsbump, da reine Prozessdokumentation.
