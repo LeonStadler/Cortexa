@@ -843,17 +843,14 @@ final class DictationRuntime: @unchecked Sendable {
             throw JobPersistenceError.invalidData(
                 "Das gespeicherte Sprachmodell \(snapshot.modelID) ist nicht mehr im Modellkatalog verfügbar.")
         }
-        let backend: ASRBackend
+        let backend = try SpeechRecognitionEngineFactory.backend(for: descriptor)
         let modelURL: URL
-        switch descriptor.providerID {
-        case VoiceProviderID.nvidiaParakeet.rawValue:
-            backend = .nemoSpeech
+        switch backend {
+        case .nemoSpeech:
             modelURL = try VoiceModelInstaller.parakeetModelURL(fileName: modelFileName)
-        case VoiceProviderID.fermionPhonon.rawValue, VoiceProviderID.moondreamRedux.rawValue:
-            backend = .fluidAudio
+        case .fluidAudio:
             modelURL = try VoiceModelInstaller.nativeModelURL(modelID: descriptor.id)
         default:
-            backend = .whisperCpp
             let runtime = try BundledWhisperRuntimeInstaller.syncRuntimeCLIOnly(
                 bundle: .main,
                 appName: "WisprLocal")
@@ -2324,7 +2321,10 @@ final class DictationRuntime: @unchecked Sendable {
         await pendingPreparation?.value
         try Task.checkCancellation()
 
-        if options.selectedVoiceModelID == "fermion.phonon2" || options.selectedVoiceModelID == "moondream.parakeet-redux" {
+        if let selectedDescriptor = LocalVoiceModelCatalog.model(
+            id: options.selectedVoiceModelID,
+            includeParakeet: true
+        ), try SpeechRecognitionEngineFactory.backend(for: selectedDescriptor) == .fluidAudio {
             try await configureFluidEngine(options: options, runtimeMode: runtimeMode)
             return
         }
@@ -2334,8 +2334,11 @@ final class DictationRuntime: @unchecked Sendable {
         let modelDescriptor = selectedVoiceModelDescriptor(for: options, runtime: runtime)
         let modelFile = modelDescriptor.localFileName ?? runtime.defaultModelFileName
         let modelURL: URL
-        if modelDescriptor.providerID == VoiceProviderID.nvidiaParakeet.rawValue {
+        let backend = try SpeechRecognitionEngineFactory.backend(for: modelDescriptor)
+        if backend == .nemoSpeech {
             modelURL = try VoiceModelInstaller.parakeetModelURL(fileName: modelFile)
+        } else if backend == .fluidAudio {
+            modelURL = try VoiceModelInstaller.nativeModelURL(modelID: modelDescriptor.id)
         } else {
             modelURL = runtime.modelsDirectoryURL.appendingPathComponent(modelFile)
         }
@@ -2351,7 +2354,7 @@ final class DictationRuntime: @unchecked Sendable {
             initialPrompt: options.asrInitialPrompt,
             translationMode: translationMode,
             modelID: modelFile,
-            backend: modelDescriptor.providerID == VoiceProviderID.nvidiaParakeet.rawValue ? .nemoSpeech : .whisperCpp,
+            backend: backend,
             maximumRecordingDurationSeconds: modelDescriptor.maximumRecordingDurationSeconds,
             latencyProfile: latencyProfile,
             threadCount: preset.threadCount,
@@ -2364,7 +2367,7 @@ final class DictationRuntime: @unchecked Sendable {
             return
         }
 
-        if loadedConfig?.backend == .fluidAudio {
+        if loadedConfig?.backend != nil, loadedConfig?.backend != config.backend {
             speechRecognitionEngine.releaseResources()
             speechRecognitionEngine = SpeechRecognitionEngineFactory.make(for: config.backend)
             bindEngineCallbacks()
@@ -2409,7 +2412,9 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func configureFluidEngine(options: DictationStartOptions, runtimeMode: DictationMode) async throws {
         guard let descriptor = LocalVoiceModelCatalog.model(id: options.selectedVoiceModelID, includeParakeet: true),
-              descriptor.localFileName != nil else { throw ASREngineError.modelNotLoaded }
+              descriptor.localFileName != nil,
+              try SpeechRecognitionEngineFactory.backend(for: descriptor) == .fluidAudio
+        else { throw ASREngineError.modelNotLoaded }
         guard model(descriptor, supports: options.language) else {
             throw ASREngineError.backendUnavailable("Choose a supported language or explicitly select another installed model.")
         }
@@ -2420,7 +2425,7 @@ final class DictationRuntime: @unchecked Sendable {
         if loadedModelPath == url, loadedConfig == config { return }
         publishStatus("Preparing speech model")
         publishDiagnostic("Preparing speech model for the Neural Engine. The first preparation can take several minutes.")
-        let engine = SpeechRecognitionEngineFactory.make(for: .fluidAudio)
+        let engine = try SpeechRecognitionEngineFactory.make(for: descriptor)
         do {
             try await Task.detached {
                 try await engine.prepare(modelAt: url, config: config)
