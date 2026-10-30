@@ -35,9 +35,11 @@ public protocol DictationJobRepository: Sendable {
 
 public final class SQLiteDictationJobRepository: DictationJobRepository, @unchecked Sendable {
     private let database: OpaquePointer
+    private let databaseURL: URL
     private let lock = NSLock()
 
     public init(databaseURL: URL) throws {
+        self.databaseURL = databaseURL
         try SecurePersistence.ensureParentDirectory(for: databaseURL)
         try SecurePersistence.hardenFileIfPresent(at: databaseURL)
 
@@ -327,6 +329,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     public func beginJobDeletion(id: UUID, updatedAt: Date) throws {
         try withLock {
+            try removeSchemaMigrationBackups()
             let statement = try prepare("UPDATE jobs SET state = ?, updated_at = ? WHERE id = ? AND state != ?")
             defer { sqlite3_finalize(statement) }
             try bind(DictationJobState.deleting.rawValue, at: 1, to: statement, operation: "mark job deleting")
@@ -626,6 +629,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     public func deleteJob(id: UUID) throws {
         try withLock {
+            try removeSchemaMigrationBackups()
             let statement = try prepare("DELETE FROM jobs WHERE id = ?")
             defer { sqlite3_finalize(statement) }
             try bind(id.uuidString, at: 1, to: statement, operation: "delete job id")
@@ -646,6 +650,24 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             }()
             guard version <= 4 else {
                 throw JobPersistenceError.invalidData("Database schema version \(version) is newer than this app supports.")
+            }
+            if version > 0 && version < 4 {
+                let directory = schemaMigrationBackupDirectory()
+                let backupURL = directory.appendingPathComponent("schema-v\(version)-\(UUID().uuidString).sqlite")
+                do {
+                    try SQLiteDatabaseSnapshot.copy(source: database, to: backupURL)
+                } catch let backupError {
+                    for path in [backupURL.path, backupURL.path + "-wal", backupURL.path + "-shm", backupURL.path + "-journal"] {
+                        if FileManager.default.fileExists(atPath: path) {
+                            do { try FileManager.default.removeItem(atPath: path) }
+                            catch let cleanupError {
+                                throw JobPersistenceError.invalidData(
+                                    "SQLite-Sicherung fehlgeschlagen: \(backupError.localizedDescription); unvollständige Sicherung konnte nicht entfernt werden: \(cleanupError.localizedDescription)")
+                            }
+                        }
+                    }
+                    throw backupError
+                }
             }
             try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
             try execute("PRAGMA journal_mode = WAL", operation: "enable WAL")
@@ -741,6 +763,35 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                     COMMIT;
                     """, operation: "migrate jobs v4")
             }
+        }
+    }
+
+    private func schemaMigrationBackupDirectory() -> URL {
+        databaseURL.deletingLastPathComponent()
+            .appendingPathComponent("sqlite-schema-backups", isDirectory: true)
+    }
+
+    private func removeSchemaMigrationBackups() throws {
+        let fileManager = FileManager.default
+        let directory = schemaMigrationBackupDirectory()
+        guard fileManager.fileExists(atPath: directory.path) else { return }
+        for url in try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            let name = url.lastPathComponent
+            let base: String
+            if name.hasSuffix("-wal") || name.hasSuffix("-shm") {
+                base = String(name.dropLast(4))
+            } else if name.hasSuffix("-journal") {
+                base = String(name.dropLast(8))
+            } else {
+                base = name
+            }
+            guard base.hasPrefix("schema-v"), base.hasSuffix(".sqlite") else { continue }
+            let stem = base.dropLast(".sqlite".count)
+            let versionStart = stem.index(stem.startIndex, offsetBy: "schema-v".count)
+            guard let separator = stem[versionStart...].firstIndex(of: "-"),
+                  Int(stem[versionStart..<separator]) != nil,
+                  UUID(uuidString: String(stem[stem.index(after: separator)...])) != nil else { continue }
+            try fileManager.removeItem(at: url)
         }
     }
 
@@ -1074,6 +1125,25 @@ private enum SQLiteDatabaseSnapshot {
                 code: stepResult == SQLITE_DONE ? finishResult : stepResult,
                 message: String(cString: sqlite3_errmsg(destination)),
                 operation: "copy database snapshot")
+        }
+        let checkpointResult = sqlite3_wal_checkpoint_v2(destination, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+        guard checkpointResult == SQLITE_OK else {
+            throw JobPersistenceError.database(
+                code: checkpointResult, message: String(cString: sqlite3_errmsg(destination)),
+                operation: "checkpoint database snapshot")
+        }
+        var journalStatement: OpaquePointer?
+        let journalResult = sqlite3_prepare_v2(destination, "PRAGMA journal_mode = DELETE", -1, &journalStatement, nil)
+        guard journalResult == SQLITE_OK, let journalStatement else {
+            throw JobPersistenceError.database(
+                code: journalResult, message: String(cString: sqlite3_errmsg(destination)),
+                operation: "prepare snapshot journal mode")
+        }
+        let journalStep = sqlite3_step(journalStatement)
+        let journalMode = sqlite3_column_text(journalStatement, 0).map { String(cString: $0) }
+        sqlite3_finalize(journalStatement)
+        guard journalStep == SQLITE_ROW, journalMode?.lowercased() == "delete" else {
+            throw JobPersistenceError.invalidData("SQLite-Sicherung konnte nicht als eigenständige Datei abgeschlossen werden.")
         }
         try verify(destination)
         try SecurePersistence.hardenFileIfPresent(at: destinationURL)

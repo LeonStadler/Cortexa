@@ -4,6 +4,62 @@ import XCTest
 @testable import JobPersistence
 
 final class JobPersistenceTests: XCTestCase {
+    func testSchemaMigrationCreatesVerifiedBackupAndDeletionRemovesIt() throws {
+        let url = try temporaryDatabaseURL()
+        let job = makeJob()
+        try createVersionThreeDatabase(at: url, job: job)
+        let repository = try SQLiteDictationJobRepository(databaseURL: url)
+        XCTAssertEqual(try repository.job(id: job.id), job)
+        let directory = url.deletingLastPathComponent().appendingPathComponent("sqlite-schema-backups")
+        let backups = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "sqlite" }
+        let backup = try XCTUnwrap(backups.first)
+        XCTAssertEqual(backups.count, 1)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: backup.path)[.posixPermissions] as? Int, 0o600)
+        let isolated = url.deletingLastPathComponent().appendingPathComponent("isolated-copy.sqlite")
+        try FileManager.default.copyItem(at: backup, to: isolated)
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(isolated.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        var statement: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(database, "PRAGMA user_version", -1, &statement, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_column_int(statement, 0), 3)
+        sqlite3_finalize(statement)
+        statement = nil
+        XCTAssertEqual(sqlite3_prepare_v2(database, "SELECT COUNT(*) FROM jobs", -1, &statement, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_column_int(statement, 0), 1)
+        sqlite3_finalize(statement)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+        for suffix in ["-wal", "-shm", "-journal"] {
+            try Data("stale".utf8).write(to: URL(fileURLWithPath: backup.path + suffix))
+        }
+        let unrelated = directory.appendingPathComponent("keep.txt")
+        try Data("keep".utf8).write(to: unrelated)
+        try repository.beginJobDeletion(id: job.id, updatedAt: Date())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backup.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["keep.txt"])
+    }
+
+    func testSchemaMigrationStopsIfBackupCannotBeCreated() throws {
+        let url = try temporaryDatabaseURL()
+        let job = makeJob()
+        try createVersionThreeDatabase(at: url, job: job)
+        let blockedDirectory = url.deletingLastPathComponent().appendingPathComponent("sqlite-schema-backups")
+        try Data("occupied".utf8).write(to: blockedDirectory)
+        XCTAssertThrowsError(try SQLiteDictationJobRepository(databaseURL: url))
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        var statement: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(database, "PRAGMA user_version", -1, &statement, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_column_int(statement, 0), 3)
+        sqlite3_finalize(statement)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+    }
     func testHistoryProjectionReturnsOnlyActiveResultAndExcludesDeletingJobs() throws {
         let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
         let job = makeJob()
@@ -480,6 +536,24 @@ final class JobPersistenceTests: XCTestCase {
         ))
         XCTAssertEqual(try repository.job(id: job.id), job)
         XCTAssertTrue(try repository.resultRevisions(jobID: job.id).isEmpty)
+    }
+
+    private func createVersionThreeDatabase(at url: URL, job: DictationJob) throws {
+        do {
+            let repository = try SQLiteDictationJobRepository(databaseURL: url)
+            try repository.createJob(job)
+        }
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        let sql = """
+            DROP TRIGGER jobs_deletion_is_terminal;
+            DROP TRIGGER attempts_reject_deleting_jobs;
+            DROP TRIGGER results_reject_deleting_jobs;
+            PRAGMA user_version = 3;
+            """
+        XCTAssertEqual(sqlite3_exec(database, sql, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
     }
 
     private func temporaryDatabaseURL() throws -> URL {
