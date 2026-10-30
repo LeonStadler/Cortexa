@@ -999,9 +999,10 @@ final class DictationRuntime: @unchecked Sendable {
         let repository = try openJobRepository()
         let jobs = try repository.listJobs(limit: 10_000)
         var entries: [TranscriptHistoryEntry] = []
-        for job in jobs where job.state == .completed {
+        for job in jobs where job.state != .deleting {
+            guard let activeRevisionID = job.activeResultRevisionID else { continue }
             guard let revision = try repository.resultRevisions(jobID: job.id)
-                .first(where: \.isActive) else {
+                .first(where: { $0.isActive && $0.id == activeRevisionID }) else {
                 continue
             }
             let attempts = try repository.listAttempts(jobID: job.id)

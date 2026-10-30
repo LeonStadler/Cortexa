@@ -363,6 +363,39 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertEqual(try repository.job(id: jobID).state, .interrupted)
     }
 
+    func testHistoryRetainsPreviousResultDuringAndAfterInterruptedReprocessing() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("history-reprocess-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try SQLiteDictationJobRepository(
+            databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root))
+        let jobID = UUID()
+        let originalDate = Date(timeIntervalSince1970: 1_700_000_000)
+        _ = try repository.importLegacyHistory([
+            LegacyTranscriptRecord(
+                id: jobID, createdAt: originalDate, transcript: "Erhaltenes Ergebnis",
+                languageCode: "de", mode: "finalize")
+        ])
+        let originalAttempt = try XCTUnwrap(repository.listAttempts(jobID: jobID).first)
+        let now = Date()
+        let reprocessAttempt = DictationProcessingAttempt(
+            id: UUID(), jobID: jobID, pipeline: .reprocess, state: .running,
+            configuration: originalAttempt.configuration, createdAt: now, updatedAt: now,
+            checkpointStage: "asr", checkpointOffset: 0, failureMessage: nil)
+        try repository.beginAttempt(reprocessAttempt, updatedAt: now)
+
+        let runtime = DictationRuntime(storageRootDirectory: root)
+        XCTAssertEqual(try runtime.loadCompletedHistoryEntries().map(\.text), ["Erhaltenes Ergebnis"])
+        XCTAssertEqual(try runtime.markOrphanedJobsInterrupted(), [jobID])
+        XCTAssertEqual(try repository.attempt(id: reprocessAttempt.id).state, .interrupted)
+        XCTAssertEqual(try runtime.loadCompletedHistoryEntries().map(\.text), ["Erhaltenes Ergebnis"])
+        XCTAssertEqual(try runtime.loadRecoverableDictations().first?.state, .interrupted)
+        XCTAssertTrue(try runtime.markOrphanedJobsInterrupted().isEmpty)
+
+        try repository.beginJobDeletion(id: jobID, updatedAt: Date())
+        XCTAssertTrue(try runtime.loadCompletedHistoryEntries().isEmpty)
+    }
+
     func testRuntimeRemovesOnlyOrphanJournalsAndRecognizedTemporaryWAVs() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("audio-orphans-\(UUID().uuidString)", isDirectory: true)
