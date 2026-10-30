@@ -401,6 +401,7 @@ final class DictationRuntime: @unchecked Sendable {
     private var runtimePrepared = false
     private var latestInsertedPreview = ""
     private var stableCommitter = StreamingCommitStabilizer(stabilityThreshold: 2)
+    private let textProcessor = DictationTextProcessor()
     private var snippetMatcher: DefaultSnippetMatcher?
     private var loadedModelPath: URL?
     private var loadedConfig: ASRConfig?
@@ -829,7 +830,7 @@ final class DictationRuntime: @unchecked Sendable {
             let recognition = try await engine.transcribeFile(
                 url: temporaryWAVURL,
                 configuration: config)
-            var transcript = normalizeText(recognition.text)
+            var transcript = textProcessor.normalize(recognition.text)
             let snapshot = sourceAttempt.configuration
             let locale = reprocessingLocale(snapshot.languageCode)
             let snippetMatcher = DefaultSnippetMatcher(
@@ -859,7 +860,7 @@ final class DictationRuntime: @unchecked Sendable {
                     text: transcript,
                     reason: "Final AI processing is disabled in the saved attempt settings.")
             }
-            transcript = sanitizeTranscriptArtifacts(in: processingOutcome.text, stage: .final)
+            transcript = textProcessor.sanitize(processingOutcome.text, stage: .final)
             guard !transcript.isEmpty else {
                 throw JobPersistenceError.invalidData("Die Wiederverarbeitung ergab keinen Transkripttext.")
             }
@@ -1685,8 +1686,8 @@ final class DictationRuntime: @unchecked Sendable {
             try ensureSessionActive(sessionID)
             let detectedLanguageCode = resolvedLanguageCode(from: final)
             let effectiveLocale = locale(for: detectedLanguageCode) ?? runningLocale
-            let normalized = sanitizeTranscriptArtifacts(
-                in: normalizeText(final.text), stage: .final)
+            let normalized = textProcessor.sanitize(
+                textProcessor.normalize(final.text), stage: .final)
             let snippetAdjustedText = applySnippetsToFinalText(normalized, locale: effectiveLocale)
             let processingService = withSessionLock { aiProcessingService }
             let finalProcessingOutcome: AIProcessingOutcome
@@ -1708,8 +1709,8 @@ final class DictationRuntime: @unchecked Sendable {
                 )
             }
             try ensureSessionActive(sessionID)
-            let finalText = sanitizeTranscriptArtifacts(
-                in: finalProcessingOutcome.text, stage: .final)
+            let finalText = textProcessor.sanitize(
+                finalProcessingOutcome.text, stage: .final)
             if let sessionID = withSessionLock({ sessionState.snapshot().sessionID }) {
                 _ = handleSessionEvent(.finalSegment(sessionID: sessionID, text: finalText))
             }
@@ -1863,7 +1864,8 @@ final class DictationRuntime: @unchecked Sendable {
             guard runtimeSnapshot.speechActivityDetected else { return }
         }
 
-        let normalized = sanitizeTranscriptArtifacts(in: normalizeText(partial.text), stage: .live)
+        let normalized = textProcessor.sanitize(
+            textProcessor.normalize(partial.text), stage: .live)
         guard !normalized.isEmpty else { return }
 
         insertionQueue.async { [weak self] in
@@ -1886,8 +1888,8 @@ final class DictationRuntime: @unchecked Sendable {
 
                 let committedWithSnippets = self.applySnippetsToFinalText(
                     stable.committedPrefix, locale: self.runningLocale)
-                let mergedPatchText = self.sanitizeTranscriptArtifacts(
-                    in: self.normalizeText(committedWithSnippets + stable.tail),
+                let mergedPatchText = self.textProcessor.sanitize(
+                    self.textProcessor.normalize(committedWithSnippets + stable.tail),
                     stage: .live)
                 let version = LiveInsertionVersion(
                     generation: runtimeSnapshot.generation,
@@ -2303,53 +2305,6 @@ final class DictationRuntime: @unchecked Sendable {
         return false
     }
 
-    private func sanitizeTranscriptArtifacts(in text: String, stage: AIProcessingStage) -> String {
-        guard !text.isEmpty else { return "" }
-
-        var cleaned = text
-        let artifactPatterns = [
-            #"\((?:music|musik|silence|stille|noise|rauschen|background noise|husten|cough|laughing|laughter|applause|beep)\)"#,
-            #"\[(?:music|musik|silence|stille|noise|rauschen|background noise|husten|cough|laughing|laughter|applause|beep)\]"#,
-            #"\*(?:music|musik|noise|rauschen|cough|husten|laughing|laughter)\*"#,
-        ]
-
-        for pattern in artifactPatterns {
-            cleaned = cleaned.replacingOccurrences(
-                of: pattern,
-                with: "",
-                options: [.regularExpression, .caseInsensitive]
-            )
-        }
-
-        cleaned = cleaned.replacingOccurrences(
-            of: #"\s{2,}"#, with: " ", options: .regularExpression)
-        cleaned = cleaned.replacingOccurrences(
-            of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
-        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let lowered = cleaned.lowercased()
-        let standaloneArtifacts: Set<String> = [
-            "music", "musik", "silence", "stille", "background noise", "noise", "rauschen",
-            "cough", "husten", "laughing", "laughter", "applause",
-        ]
-
-        if standaloneArtifacts.contains(lowered) {
-            return ""
-        }
-
-        if stage == .live,
-            cleaned.count <= 24,
-            standaloneArtifacts.contains(
-                lowered.replacingOccurrences(
-                    of: "[^a-zA-ZäöüÄÖÜß ]", with: "", options: .regularExpression
-                ).trimmingCharacters(in: .whitespacesAndNewlines))
-        {
-            return ""
-        }
-
-        return cleaned
-    }
-
     private func replaceInsertedText(
         _ text: String,
         in lockedTarget: LockedTextTarget,
@@ -2759,13 +2714,6 @@ final class DictationRuntime: @unchecked Sendable {
     private func applySnippetsToFinalText(_ text: String, locale: Locale) -> String {
         guard let snippetMatcher else { return text }
         return snippetMatcher.applyToFinal(text, locale: locale)
-    }
-
-    private func normalizeText(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func currentAIProcessingConfiguration() -> AIProcessingConfiguration {

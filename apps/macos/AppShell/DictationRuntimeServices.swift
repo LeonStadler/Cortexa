@@ -6,6 +6,62 @@ import Carbon
 import Foundation
 import TextTargetMac
 
+struct DictationTextProcessor {
+    func normalize(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func sanitize(_ text: String, stage: AIProcessingStage) -> String {
+        guard !text.isEmpty else { return "" }
+
+        var cleaned = text
+        let artifactPatterns = [
+            #"\((?:music|musik|silence|stille|noise|rauschen|background noise|husten|cough|laughing|laughter|applause|beep)\)"#,
+            #"\[(?:music|musik|silence|stille|noise|rauschen|background noise|husten|cough|laughing|laughter|applause|beep)\]"#,
+            #"\*(?:music|musik|noise|rauschen|cough|husten|laughing|laughter)\*"#,
+        ]
+
+        for pattern in artifactPatterns {
+            cleaned = cleaned.replacingOccurrences(
+                of: pattern,
+                with: "",
+                options: [.regularExpression, .caseInsensitive]
+            )
+        }
+
+        cleaned = cleaned.replacingOccurrences(
+            of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        cleaned = cleaned.replacingOccurrences(
+            of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let lowered = cleaned.lowercased()
+        let standaloneArtifacts: Set<String> = [
+            "music", "musik", "silence", "stille", "background noise", "noise", "rauschen",
+            "cough", "husten", "laughing", "laughter", "applause",
+        ]
+
+        if standaloneArtifacts.contains(lowered) {
+            return ""
+        }
+
+        if stage == .live,
+            cleaned.count <= 24,
+            standaloneArtifacts.contains(
+                lowered.replacingOccurrences(
+                    of: "[^a-zA-ZäöüÄÖÜß ]", with: "", options: .regularExpression
+                ).trimmingCharacters(in: .whitespacesAndNewlines))
+        {
+            return ""
+        }
+
+        return cleaned
+    }
+}
+
 private func runOnMainThread<T>(_ work: () throws -> T) rethrows -> T {
     if Thread.isMainThread {
         return try work()
