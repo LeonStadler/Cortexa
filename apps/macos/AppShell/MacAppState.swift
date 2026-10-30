@@ -103,6 +103,7 @@ protocol DictationRuntimeControlling: AnyObject {
     func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int
     func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy)
     func cleanupPendingJobDeletions() throws -> [UUID]
+    func cleanupOrphanedAudioArtifacts() throws -> Int
     func reprocessDictation(jobID: UUID) async throws
     func prepareRuntime()
     func prepareRuntimeIfModelAvailable()
@@ -127,6 +128,7 @@ extension DictationRuntimeControlling {
     func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int { 0 }
     func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {}
     func cleanupPendingJobDeletions() throws -> [UUID] { [] }
+    func cleanupOrphanedAudioArtifacts() throws -> Int { 0 }
     func reprocessDictation(jobID: UUID) async throws {}
 }
 
@@ -1789,6 +1791,15 @@ final class MacAppState: ObservableObject {
             }
         } catch {
             appendDiagnostic(error.localizedDescription)
+        }
+        do {
+            let removedCount = try self.dictationRuntime.cleanupOrphanedAudioArtifacts()
+            if removedCount > 0 {
+                appendDiagnostic(
+                    "\(removedCount) verwaiste Audioartefakte wurden beim Start entfernt.")
+            }
+        } catch {
+            appendDiagnostic("Verwaiste Audioartefakte konnten nicht bereinigt werden: \(error.localizedDescription)")
         }
         self.dictationRuntime.setAudioRetentionPolicy(self.audioRetentionPolicy)
         do {

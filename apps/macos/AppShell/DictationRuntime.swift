@@ -359,6 +359,7 @@ final class DictationRuntime: @unchecked Sendable {
     private var activeJobID: UUID?
     private var activeAttemptID: UUID?
     private var activeReprocessJobID: UUID?
+    private var audioArtifactCleanupInProgress = false
     private var abortInProgress = false
     private var audioJournalWriter: PCMJournalWriter?
     private var audioJournalBuffer: [Float] = []
@@ -654,6 +655,64 @@ final class DictationRuntime: @unchecked Sendable {
         return completedIDs
     }
 
+    func cleanupOrphanedAudioArtifacts() throws -> Int {
+        let cleanupStarted = withSessionLock { () -> Bool in
+            let session = sessionState.snapshot()
+            guard !isRunning(state: session.state), !isStarting(state: session.state),
+                  activeJobID == nil, activeReprocessJobID == nil,
+                  !audioArtifactCleanupInProgress
+            else { return false }
+            audioArtifactCleanupInProgress = true
+            return true
+        }
+        guard cleanupStarted else {
+            throw JobPersistenceError.invalidData(
+                "Audioartefakte können während eines aktiven Diktats nicht bereinigt werden.")
+        }
+        defer { withSessionLock { audioArtifactCleanupInProgress = false } }
+        guard FileManager.default.fileExists(atPath: audioJournalDirectoryURL.path) else {
+            return 0
+        }
+
+        let repository = try openJobRepository()
+        let jobIDs = Set(try repository.listJobs(limit: Int.max).map(\.id))
+        let files = try FileManager.default.contentsOfDirectory(
+            at: audioJournalDirectoryURL,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles])
+        var removedCount = 0
+
+        for fileURL in files {
+            switch fileURL.pathExtension.lowercased() {
+            case "f32":
+                let fileName = fileURL.deletingPathExtension().lastPathComponent
+                guard let jobID = UUID(uuidString: fileName), !jobIDs.contains(jobID) else {
+                    continue
+                }
+                try FileManager.default.removeItem(at: fileURL)
+                removedCount += 1
+            case "wav":
+                let fileName = fileURL.deletingPathExtension().lastPathComponent
+                guard isTemporaryFinalizationWAV(fileName) else { continue }
+                try FileManager.default.removeItem(at: fileURL)
+                removedCount += 1
+            default:
+                continue
+            }
+        }
+        return removedCount
+    }
+
+    private func isTemporaryFinalizationWAV(_ fileName: String) -> Bool {
+        let jobIDEnd = fileName.index(fileName.startIndex, offsetBy: min(36, fileName.count))
+        guard fileName.distance(from: fileName.startIndex, to: jobIDEnd) == 36,
+              UUID(uuidString: String(fileName[..<jobIDEnd])) != nil
+        else { return false }
+        let suffix = fileName[jobIDEnd...]
+        guard suffix.first == "-" else { return false }
+        return UUID(uuidString: String(suffix.dropFirst())) != nil
+    }
+
     func markOrphanedJobsInterrupted() throws -> [UUID] {
         let repository = try openJobRepository()
         let jobs = try repository.listJobs(limit: 10_000)
@@ -712,7 +771,8 @@ final class DictationRuntime: @unchecked Sendable {
     func reprocessDictation(jobID: UUID) async throws {
         let active = withSessionLock { () -> Bool in
             let session = sessionState.snapshot()
-            guard activeReprocessJobID == nil, activeJobID == nil,
+            guard !audioArtifactCleanupInProgress,
+                  activeReprocessJobID == nil, activeJobID == nil,
                   !isStarting(state: session.state), !isRunning(state: session.state)
             else {
                 return false
@@ -1416,6 +1476,9 @@ final class DictationRuntime: @unchecked Sendable {
         )
         let startPermissionMessage = withSessionLock { () -> String? in
             let sessionSnapshot = sessionState.snapshot()
+            if audioArtifactCleanupInProgress {
+                return "Die lokale Wiederherstellung wird noch vorbereitet. Bitte kurz warten."
+            }
             if isRunning(state: sessionSnapshot.state) {
                 return DictationRuntimeError.alreadyRunning.localizedDescription
             }

@@ -363,6 +363,44 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertEqual(try repository.job(id: jobID).state, .interrupted)
     }
 
+    func testRuntimeRemovesOnlyOrphanJournalsAndRecognizedTemporaryWAVs() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audio-orphans-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let currentJobID = UUID()
+        let now = Date()
+        try repository.createJob(
+            DictationJob(
+                id: currentJobID,
+                createdAt: now,
+                updatedAt: now,
+                state: .interrupted,
+                activeResultRevisionID: nil))
+
+        let retainedJournal = audioDirectory.appendingPathComponent("\(currentJobID.uuidString).f32")
+        let orphanJournal = audioDirectory.appendingPathComponent("\(UUID().uuidString).f32")
+        let temporaryWAV = audioDirectory.appendingPathComponent(
+            "\(currentJobID.uuidString)-\(UUID().uuidString).wav")
+        let unknownFloatFile = audioDirectory.appendingPathComponent("partial.f32")
+        let unknownWAVFile = audioDirectory.appendingPathComponent("export.wav")
+        for fileURL in [retainedJournal, orphanJournal, temporaryWAV, unknownFloatFile, unknownWAVFile] {
+            try Data([1, 2, 3]).write(to: fileURL)
+        }
+
+        let runtime = DictationRuntime(storageRootDirectory: root)
+
+        XCTAssertEqual(try runtime.cleanupOrphanedAudioArtifacts(), 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: retainedJournal.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanJournal.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temporaryWAV.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unknownFloatFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unknownWAVFile.path))
+    }
+
     func testAudioRetentionRemovesOnlyExpiredCompletedAudio() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("audio-retention-\(UUID().uuidString)", isDirectory: true)
