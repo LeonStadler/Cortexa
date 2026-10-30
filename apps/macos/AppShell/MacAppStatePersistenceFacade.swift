@@ -37,7 +37,6 @@ final class MacAppStatePersistenceFacade {
     private let loadSnippetsBlock: () -> Void
     private let persistSnippetsBlock: () -> Void
     private let loadHistoryBlock: () -> Void
-    private let persistHistoryBlock: () -> Void
     private let loadDictionarySnapshot: () throws -> PersonalDictionarySnapshot
     private let saveDictionarySnapshot: ([DictionaryTerm], [DictionaryReviewCandidate]) throws -> Void
     private let importDictionarySnapshot: (URL) throws -> PersonalDictionarySnapshot
@@ -54,7 +53,6 @@ final class MacAppStatePersistenceFacade {
         loadSnippets: @escaping () -> Void,
         persistSnippets: @escaping () -> Void,
         loadHistory: @escaping () -> Void,
-        persistHistory: @escaping () -> Void,
         loadDictionarySnapshot: @escaping () throws -> PersonalDictionarySnapshot,
         saveDictionarySnapshot: @escaping ([DictionaryTerm], [DictionaryReviewCandidate]) throws -> Void,
         importDictionarySnapshot: @escaping (URL) throws -> PersonalDictionarySnapshot,
@@ -70,7 +68,6 @@ final class MacAppStatePersistenceFacade {
         self.loadSnippetsBlock = loadSnippets
         self.persistSnippetsBlock = persistSnippets
         self.loadHistoryBlock = loadHistory
-        self.persistHistoryBlock = persistHistory
         self.loadDictionarySnapshot = loadDictionarySnapshot
         self.saveDictionarySnapshot = saveDictionarySnapshot
         self.importDictionarySnapshot = importDictionarySnapshot
@@ -96,9 +93,6 @@ final class MacAppStatePersistenceFacade {
         loadHistoryBlock()
     }
 
-    func persistHistory() {
-        persistHistoryBlock()
-    }
 
     func addDictionaryTerm(
         _ rawTerm: String,
@@ -404,10 +398,6 @@ extension MacAppState {
 
     func loadHistory() {
         persistenceFacade.loadHistory()
-    }
-
-    func persistHistory() {
-        persistenceFacade.persistHistory()
     }
 
     func loadDictionary() {

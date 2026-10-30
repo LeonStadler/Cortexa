@@ -908,6 +908,20 @@ final class DictationRuntime: @unchecked Sendable {
         return entries
     }
 
+    func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int {
+        let repository = try openJobRepository()
+        let records = entries.map {
+            LegacyTranscriptRecord(
+                id: $0.id,
+                createdAt: $0.createdAt,
+                transcript: $0.text,
+                languageCode: $0.languageCode,
+                mode: $0.mode
+            )
+        }
+        return try repository.importLegacyHistory(records)
+    }
+
     private func discardDurableJob() throws {
         guard let (repository, jobID) = withSessionLock({ () -> (any DictationJobRepository, UUID)? in
             guard let repository = jobRepository, let jobID = activeJobID else { return nil }

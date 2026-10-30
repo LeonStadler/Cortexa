@@ -7,7 +7,7 @@ import XCTest
 
 @MainActor
 final class TranscriptHistoryControllerTests: XCTestCase {
-    func testLoadHistoryPrunesExpiredEntriesAndPersistsTheRemainingSnapshot() {
+    func testLoadHistoryPrunesExpiredEntriesAfterLegacyImport() {
         let oldEntry = TranscriptHistoryEntry(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
             createdAt: Date().addingTimeInterval(-10 * 24 * 60 * 60),
@@ -33,6 +33,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             currentTranscriptHistory: { currentHistory },
             setTranscriptHistory: { currentHistory = $0 },
             currentHistoryRetentionPolicy: { retentionPolicy },
+            loadPersistentHistory: { [oldEntry, freshEntry] },
             appendDiagnostic: { diagnostics.append($0) },
             appendAudit: { audits.append($0) }
         )
@@ -40,7 +41,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         controller.loadHistory()
 
         XCTAssertEqual(currentHistory, [freshEntry])
-        XCTAssertEqual(store.savedSnapshots.last, [freshEntry])
+        XCTAssertEqual(store.retiredLegacyHistoryCallCount, 1)
         XCTAssertTrue(diagnostics.contains("History geladen: 1"))
         XCTAssertTrue(audits.isEmpty)
     }
@@ -64,6 +65,55 @@ final class TranscriptHistoryControllerTests: XCTestCase {
 
         XCTAssertEqual(currentHistory, [])
         XCTAssertTrue(diagnostics.first?.hasPrefix("History-Load fehlgeschlagen:") == true)
+    }
+
+    func testLoadHistoryKeepsReadableLegacyEntriesWhenImportFails() {
+        let legacyEntry = TranscriptHistoryEntry(text: "still available", languageCode: "de", mode: "finalize")
+        let store = AppShellTestHistoryStore(loadResult: [legacyEntry])
+        var currentHistory: [TranscriptHistoryEntry] = []
+        var diagnostics: [String] = []
+        let controller = makeController(
+            historyStore: store,
+            currentTranscriptHistory: { currentHistory },
+            setTranscriptHistory: { currentHistory = $0 },
+            importLegacyHistory: { _ in throw AppShellTestHistoryStoreError.importFailed },
+            appendDiagnostic: { diagnostics.append($0) }
+        )
+
+        controller.loadHistory()
+
+        XCTAssertEqual(currentHistory, [legacyEntry])
+        XCTAssertEqual(store.retiredLegacyHistoryCallCount, 0)
+        XCTAssertTrue(diagnostics.first?.hasPrefix("History-Load fehlgeschlagen:") == true)
+    }
+
+    func testLegacyHistoryCanBeRetriedWhenRetirementFailsAfterImport() {
+        let legacyEntry = TranscriptHistoryEntry(text: "imported once", languageCode: "de", mode: "finalize")
+        let store = AppShellTestHistoryStore(loadResult: [legacyEntry])
+        store.retireError = AppShellTestHistoryStoreError.deleteFailed
+        var currentHistory: [TranscriptHistoryEntry] = []
+        var importCallCount = 0
+        let controller = makeController(
+            historyStore: store,
+            currentTranscriptHistory: { currentHistory },
+            setTranscriptHistory: { currentHistory = $0 },
+            loadPersistentHistory: { [legacyEntry] },
+            importLegacyHistory: { entries in
+                importCallCount += 1
+                return importCallCount == 1 ? entries.count : 0
+            }
+        )
+
+        controller.loadHistory()
+        XCTAssertEqual(currentHistory, [legacyEntry])
+        XCTAssertEqual(importCallCount, 1)
+        XCTAssertEqual(store.retiredLegacyHistoryCallCount, 0)
+
+        store.retireError = nil
+        controller.loadHistory()
+        XCTAssertEqual(currentHistory, [legacyEntry])
+        XCTAssertEqual(importCallCount, 2)
+        XCTAssertEqual(store.retiredLegacyHistoryCallCount, 1)
     }
 
     func testLoadHistoryReconcilesCompletedJobResultsAndUsesPersistentTextAsCanonical() {
@@ -103,11 +153,11 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         controller.loadHistory()
 
         XCTAssertEqual(currentHistory, [recoveredEntry, persistentVersion])
-        XCTAssertEqual(store.savedSnapshots.last, [recoveredEntry, persistentVersion])
+        XCTAssertEqual(store.retiredLegacyHistoryCallCount, 1)
         XCTAssertTrue(diagnostics.contains("1 abgeschlossene Diktate aus dem Job-Speicher wiederhergestellt."))
     }
 
-    func testHandleFinalTranscriptTrimsTextPersistsEntryAndLogsOutcome() {
+    func testHandleFinalTranscriptTrimsTextAndLogsOutcome() {
         let store = AppShellTestHistoryStore(loadResult: [])
         var currentHistory: [TranscriptHistoryEntry] = []
         var diagnostics: [String] = []
@@ -132,7 +182,6 @@ final class TranscriptHistoryControllerTests: XCTestCase {
 
         XCTAssertEqual(currentHistory.first?.text, "Hallo Welt")
         XCTAssertEqual(currentHistory.first?.mode, "streaming")
-        XCTAssertEqual(store.savedSnapshots.last?.first?.text, "Hallo Welt")
         XCTAssertTrue(
             diagnostics.contains("Finales Transkript ohne Ziel nur in der History gespeichert.")
         )
@@ -206,7 +255,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertTrue(diagnostics.contains("Gesamte History in Zwischenablage kopiert"))
     }
 
-    func testRemoveHistoryEntryAndClearHistoryPersistSnapshots() {
+    func testRemoveHistoryEntryAndClearHistoryUseDurableRepository() {
         let firstEntry = TranscriptHistoryEntry(
             text: "first",
             languageCode: "de",
@@ -231,16 +280,14 @@ final class TranscriptHistoryControllerTests: XCTestCase {
 
         controller.removeHistoryEntry(firstEntry.id)
         XCTAssertEqual(currentHistory, [secondEntry])
-        XCTAssertEqual(store.savedSnapshots.last, [secondEntry])
 
         controller.clearHistory()
         XCTAssertEqual(currentHistory, [])
-        XCTAssertEqual(store.savedSnapshots.last, [])
         XCTAssertTrue(diagnostics.contains("History geleert"))
         XCTAssertTrue(audits.contains("history.clear"))
     }
 
-    func testDeleteFailureRetainsHistoryEntryAndPersistsSuccessfulBatchRemovals() {
+    func testDeleteFailureRetainsHistoryEntryAndSuccessfulBatchRemovals() {
         let failedEntry = TranscriptHistoryEntry(text: "keep", languageCode: "de", mode: "finalize")
         let removedEntry = TranscriptHistoryEntry(text: "remove", languageCode: "de", mode: "finalize")
         var currentHistory = [failedEntry, removedEntry]
@@ -251,7 +298,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             currentTranscriptHistory: { currentHistory },
             setTranscriptHistory: { currentHistory = $0 },
             deletePersistentJob: { id in
-                if id == failedEntry.id { throw AppShellTestHistoryStoreError.saveFailed }
+                if id == failedEntry.id { throw AppShellTestHistoryStoreError.deleteFailed }
             },
             appendDiagnostic: { diagnostics.append($0) }
         )
@@ -259,7 +306,6 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         controller.clearHistory()
 
         XCTAssertEqual(currentHistory, [failedEntry])
-        XCTAssertEqual(store.savedSnapshots.last, [failedEntry])
         XCTAssertTrue(diagnostics.contains { $0.contains("konnte nicht gelöscht werden") })
     }
 
@@ -279,7 +325,6 @@ final class TranscriptHistoryControllerTests: XCTestCase {
 
         XCTAssertEqual(deletedIDs, [legacyEntry.id])
         XCTAssertTrue(currentHistory.isEmpty)
-        XCTAssertEqual(store.savedSnapshots.last, [])
     }
 
     func testRuntimeTreatsMissingDurableJobAsLegacyAndRemovesItsAudioJournal() throws {
@@ -326,6 +371,8 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         currentHistoryRetentionPolicy: @escaping () -> HistoryRetentionPolicy = { .forever },
         deletePersistentJob: @escaping (UUID) throws -> Void = { _ in },
         loadPersistentHistory: @escaping () throws -> [TranscriptHistoryEntry] = { [] },
+        importLegacyHistory: @escaping ([TranscriptHistoryEntry]) throws -> Int = { $0.count },
+        retireLegacyHistory: (() throws -> Void)? = nil,
         appendDiagnostic: @escaping (String) -> Void = { _ in },
         appendAudit: @escaping (String) -> Void = { _ in }
     ) -> TranscriptHistoryController {
@@ -337,6 +384,8 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             currentHistoryRetentionPolicy: currentHistoryRetentionPolicy,
             deletePersistentJob: deletePersistentJob,
             loadPersistentHistory: loadPersistentHistory,
+            importLegacyHistory: importLegacyHistory,
+            retireLegacyHistory: retireLegacyHistory ?? { try historyStore.retireLegacyHistory() },
             appendDiagnostic: appendDiagnostic,
             appendAudit: appendAudit
         )

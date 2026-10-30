@@ -1,6 +1,17 @@
 import AppKit
 import Foundation
 
+private enum HistoryMigrationError: Error, LocalizedError {
+    case incompleteImport(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case let .incompleteImport(count):
+            return "Die alte History kann nicht entfernt werden: Für \(count) Einträge fehlt noch ein bestätigter SQLite-Datensatz."
+        }
+    }
+}
+
 protocol HistoryClipboardWriting: AnyObject {
     @discardableResult
     func clearContents() -> Int
@@ -36,6 +47,8 @@ final class TranscriptHistoryController {
     private let currentHistoryRetentionPolicy: () -> HistoryRetentionPolicy
     private let deletePersistentJob: (UUID) throws -> Void
     private let loadPersistentHistory: () throws -> [TranscriptHistoryEntry]
+    private let importLegacyHistory: ([TranscriptHistoryEntry]) throws -> Int
+    private let retireLegacyHistory: () throws -> Void
     private let appendDiagnostic: (String) -> Void
     private let appendAudit: (String) -> Void
 
@@ -47,6 +60,8 @@ final class TranscriptHistoryController {
         currentHistoryRetentionPolicy: @escaping () -> HistoryRetentionPolicy,
         deletePersistentJob: @escaping (UUID) throws -> Void = { _ in },
         loadPersistentHistory: @escaping () throws -> [TranscriptHistoryEntry] = { [] },
+        importLegacyHistory: @escaping ([TranscriptHistoryEntry]) throws -> Int,
+        retireLegacyHistory: @escaping () throws -> Void,
         appendDiagnostic: @escaping (String) -> Void,
         appendAudit: @escaping (String) -> Void
     ) {
@@ -57,38 +72,36 @@ final class TranscriptHistoryController {
         self.currentHistoryRetentionPolicy = currentHistoryRetentionPolicy
         self.deletePersistentJob = deletePersistentJob
         self.loadPersistentHistory = loadPersistentHistory
+        self.importLegacyHistory = importLegacyHistory
+        self.retireLegacyHistory = retireLegacyHistory
         self.appendDiagnostic = appendDiagnostic
         self.appendAudit = appendAudit
     }
 
     func loadHistory() {
+        var retainedLegacyEntries: [TranscriptHistoryEntry]?
         do {
             let savedEntries = try historyStore.load()
-            let savedIDs = Set(savedEntries.map(\.id))
-            let persistentEntries: [TranscriptHistoryEntry]
-            do {
-                persistentEntries = try loadPersistentHistory()
-            } catch {
-                persistentEntries = []
-                appendDiagnostic(
-                    "Dauerhafte Diktatjobs konnten nicht mit der History abgeglichen werden: \(error.localizedDescription)"
-                )
+            retainedLegacyEntries = savedEntries
+            let importedCount = try importLegacyHistory(savedEntries)
+            let persistentEntries = try loadPersistentHistory()
+            let persistentIDs = Set(persistentEntries.map(\.id))
+            let missingLegacyIDs = savedEntries.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                .map(\.id)
+                .filter { !persistentIDs.contains($0) }
+            guard missingLegacyIDs.isEmpty else {
+                throw HistoryMigrationError.incompleteImport(missingLegacyIDs.count)
             }
-            let persistentByID = Dictionary(uniqueKeysWithValues: persistentEntries.map { ($0.id, $0) })
+            try retireLegacyHistory()
+            let savedIDs = Set(savedEntries.map(\.id))
             let recoveredEntries = persistentEntries.filter { !savedIDs.contains($0.id) }
-            let mergedEntries: [TranscriptHistoryEntry]
-            if persistentEntries.isEmpty {
-                mergedEntries = savedEntries
-            } else {
-                mergedEntries = (savedEntries.map { persistentByID[$0.id] ?? $0 } + recoveredEntries)
-                    .sorted {
-                        if $0.createdAt == $1.createdAt { return $0.id.uuidString < $1.id.uuidString }
-                        return $0.createdAt > $1.createdAt
-                    }
+            let mergedEntries = persistentEntries.sorted {
+                if $0.createdAt == $1.createdAt { return $0.id.uuidString < $1.id.uuidString }
+                return $0.createdAt > $1.createdAt
             }
             setTranscriptHistory(mergedEntries)
-            if mergedEntries != savedEntries {
-                persistHistory()
+            if importedCount > 0 {
+                appendDiagnostic("\(importedCount) Einträge aus der bisherigen History dauerhaft übernommen.")
             }
             if !recoveredEntries.isEmpty {
                 appendDiagnostic("\(recoveredEntries.count) abgeschlossene Diktate aus dem Job-Speicher wiederhergestellt.")
@@ -97,15 +110,7 @@ final class TranscriptHistoryController {
             appendDiagnostic("History geladen: \(currentTranscriptHistory().count)")
         } catch {
             appendDiagnostic("History-Load fehlgeschlagen: \(error.localizedDescription)")
-            setTranscriptHistory([])
-        }
-    }
-
-    func persistHistory() {
-        do {
-            try historyStore.save(currentTranscriptHistory())
-        } catch {
-            appendDiagnostic("History-Save fehlgeschlagen: \(error.localizedDescription)")
+            setTranscriptHistory(retainedLegacyEntries ?? [])
         }
     }
 
@@ -114,7 +119,6 @@ final class TranscriptHistoryController {
         let remaining = applyingRetentionAndLimit(to: oldEntries)
         guard remaining != oldEntries else { return }
         setTranscriptHistory(remaining)
-        persistHistory()
         appendDiagnostic(
             "History bereinigt: \(remaining.count) Einträge verbleiben; fehlgeschlagene Löschungen bleiben erhalten."
         )
@@ -135,7 +139,6 @@ final class TranscriptHistoryController {
         entries.insert(entry, at: 0)
         entries = applyingRetentionAndLimit(to: entries)
         setTranscriptHistory(entries)
-        persistHistory()
         appendDiagnostic("History gespeichert (\(currentTranscriptHistory().count) Einträge)")
         switch event.deliveryOutcome {
         case .inserted:
@@ -202,13 +205,11 @@ final class TranscriptHistoryController {
             return
         }
         setTranscriptHistory(entries.filter { $0.id != entryID })
-        persistHistory()
     }
 
     func clearHistory() {
         let remaining = deletingPersistentJobs(for: currentTranscriptHistory())
         setTranscriptHistory(remaining)
-        persistHistory()
         if remaining.isEmpty {
             appendDiagnostic("History geleert")
             appendAudit("history.clear")

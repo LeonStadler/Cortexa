@@ -100,6 +100,7 @@ protocol DictationRuntimeControlling: AnyObject {
     func markOrphanedJobsInterrupted() throws -> [UUID]
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary]
     func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry]
+    func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int
     func reprocessDictation(jobID: UUID) async throws
     func prepareRuntime()
     func prepareRuntimeIfModelAvailable()
@@ -121,6 +122,7 @@ extension DictationRuntimeControlling {
     func markOrphanedJobsInterrupted() throws -> [UUID] { [] }
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary] { [] }
     func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] { [] }
+    func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int { 0 }
     func reprocessDictation(jobID: UUID) async throws {}
 }
 
@@ -1229,9 +1231,6 @@ final class MacAppState: ObservableObject {
         loadHistory: { [unowned self] in
             self.transcriptHistoryController.loadHistory()
         },
-        persistHistory: { [unowned self] in
-            self.transcriptHistoryController.persistHistory()
-        },
         loadDictionarySnapshot: { [unowned self] in
             try self.dictionaryStore.load()
         },
@@ -1562,6 +1561,19 @@ final class MacAppState: ObservableObject {
                     )
                 }
                 return try runtime.loadCompletedHistoryEntries()
+            },
+            importLegacyHistory: { [weak runtime = self.dictationRuntime] entries in
+                guard let runtime else {
+                    throw NSError(
+                        domain: "AppShell.TranscriptHistory",
+                        code: 3,
+                        userInfo: [NSLocalizedDescriptionKey: "Diktatlaufzeit ist nicht verfügbar."]
+                    )
+                }
+                return try runtime.importLegacyHistoryEntries(entries)
+            },
+            retireLegacyHistory: { [historyStore = self.historyStore] in
+                try historyStore.retireLegacyHistory()
             },
             appendDiagnostic: { [weak self] line in
                 self?.appendDiagnostic(line)

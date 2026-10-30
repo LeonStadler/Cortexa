@@ -93,14 +93,15 @@ final class AppShellTestDictationRuntime: DictationRuntimeControlling {
 
 enum AppShellTestHistoryStoreError: Error {
     case loadFailed
-    case saveFailed
+    case deleteFailed
+    case importFailed
 }
 
 final class AppShellTestHistoryStore: TranscriptHistoryStoring {
     var loadResult: [TranscriptHistoryEntry]
     var loadError: Error?
-    var saveError: Error?
-    private(set) var savedSnapshots: [[TranscriptHistoryEntry]] = []
+    var retireError: Error?
+    private(set) var retiredLegacyHistoryCallCount = 0
     private(set) var exportedSnapshots: [(entries: [TranscriptHistoryEntry], destinationURL: URL)] = []
 
     init(loadResult: [TranscriptHistoryEntry]) {
@@ -114,11 +115,9 @@ final class AppShellTestHistoryStore: TranscriptHistoryStoring {
         return loadResult
     }
 
-    func save(_ entries: [TranscriptHistoryEntry]) throws {
-        if let saveError {
-            throw saveError
-        }
-        savedSnapshots.append(entries)
+    func retireLegacyHistory() throws {
+        if let retireError { throw retireError }
+        retiredLegacyHistoryCallCount += 1
     }
 
     func exportText(entries: [TranscriptHistoryEntry], to destinationURL: URL) throws {

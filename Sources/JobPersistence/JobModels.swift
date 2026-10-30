@@ -188,6 +188,57 @@ public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+extension DictationConfigurationSnapshot {
+    /// Marks history that predates stored settings and audio. These records are displayable
+    /// but intentionally do not claim to be reproducible processing attempts.
+    static func legacyHistoryImport(languageCode: String) -> DictationConfigurationSnapshot {
+        DictationConfigurationSnapshot(
+            snapshotSchemaVersion: 1,
+            pipelineVersion: 0,
+            modelProviderID: "legacy-history",
+            modelID: "unavailable",
+            modelRevision: nil,
+            languageCode: languageCode,
+            translationEnabled: false,
+            preprocessingVersion: 0,
+            audioProcessing: SnapshotAudioProcessingOptions(
+                inputLevelCompensationEnabled: false,
+                silenceRemovalEnabled: false,
+                dynamicNormalizationEnabled: false,
+                noiseSuppressionLevel: 0
+            ),
+            asrOptions: SnapshotASROptions(
+                effectiveLatencyProfile: "legacy",
+                effectiveThreadCount: 0,
+                effectiveBeamSize: 0,
+                effectiveChunkMilliseconds: 0,
+                maximumRecordingDurationSeconds: nil
+            ),
+            aiProviderID: nil,
+            aiModelID: nil,
+            snippetRules: [],
+            dictionaryTerms: [],
+            aiOptions: SnapshotAIOptions(
+                enabled: false,
+                applyDuringLiveInsertion: false,
+                applyToFinalResult: false,
+                revisionGoal: "",
+                formattingMode: "",
+                writingStyle: "",
+                salutation: "",
+                cleanupEnabled: false,
+                cleanupIntensity: 0,
+                toneAdjustmentEnabled: false,
+                salutationAdjustmentEnabled: false,
+                formatAdaptationEnabled: false
+            ),
+            asrPrompt: nil,
+            livePromptContext: nil,
+            finalPromptContext: nil
+        )
+    }
+}
+
 public struct DictationJob: Equatable, Sendable {
     public let id: UUID
     public let createdAt: Date
@@ -272,6 +323,23 @@ public struct DictationResultRevision: Equatable, Sendable {
         self.transcript = transcript
         self.createdAt = createdAt
         self.isActive = isActive
+    }
+}
+
+/// A completed entry read from the pre-SQLite macOS history file.
+public struct LegacyTranscriptRecord: Equatable, Sendable {
+    public let id: UUID
+    public let createdAt: Date
+    public let transcript: String
+    public let languageCode: String
+    public let mode: String
+
+    public init(id: UUID, createdAt: Date, transcript: String, languageCode: String, mode: String) {
+        self.id = id
+        self.createdAt = createdAt
+        self.transcript = transcript
+        self.languageCode = languageCode
+        self.mode = mode
     }
 }
 

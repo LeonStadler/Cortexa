@@ -3,6 +3,61 @@ import XCTest
 @testable import JobPersistence
 
 final class JobPersistenceTests: XCTestCase {
+    func testLegacyHistoryImportPreservesIdentityAndIsIdempotent() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let id = UUID()
+        let createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let records = [
+            LegacyTranscriptRecord(
+                id: id,
+                createdAt: createdAt,
+                transcript: "  retained text  ",
+                languageCode: "de-AT",
+                mode: "streaming"
+            )
+        ]
+
+        XCTAssertFalse(try repository.didImportLegacyHistory())
+        XCTAssertEqual(try repository.importLegacyHistory(records), 1)
+        XCTAssertTrue(try repository.didImportLegacyHistory())
+        XCTAssertEqual(try repository.importLegacyHistory(records), 0)
+
+        let job = try repository.job(id: id)
+        XCTAssertEqual(job.state, .completed)
+        XCTAssertEqual(job.createdAt, createdAt)
+        let revision = try XCTUnwrap(repository.resultRevisions(jobID: id).first)
+        XCTAssertEqual(revision.transcript, "retained text")
+        XCTAssertTrue(revision.isActive)
+        let attempt = try XCTUnwrap(repository.listAttempts(jobID: id).first)
+        XCTAssertEqual(attempt.pipeline, .live)
+        XCTAssertEqual(attempt.configuration.languageCode, "de-AT")
+        XCTAssertEqual(try repository.listJobs(limit: 10).count, 1)
+    }
+
+    func testLegacyHistoryImportRejectsConflictingContentForExistingID() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        try repository.createJobAndAttempt(job: job, attempt: attempt)
+        _ = try repository.appendResultRevision(
+            jobID: job.id,
+            attemptID: attempt.id,
+            transcript: "canonical text",
+            createdAt: job.createdAt
+        )
+        let legacyRecord = LegacyTranscriptRecord(
+            id: job.id,
+            createdAt: job.createdAt,
+            transcript: "different legacy text",
+            languageCode: "de-AT",
+            mode: "streaming"
+        )
+
+        XCTAssertThrowsError(try repository.importLegacyHistory([legacyRecord]))
+        XCTAssertFalse(try repository.didImportLegacyHistory())
+        XCTAssertEqual(try repository.resultRevisions(jobID: job.id).first?.transcript, "canonical text")
+    }
+
     func testJobsAndAttemptsSurviveCloseAndReopen() throws {
         let databaseURL = try temporaryDatabaseURL()
         let job = makeJob()

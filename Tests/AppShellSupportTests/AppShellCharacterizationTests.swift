@@ -127,12 +127,11 @@ final class AppShellCharacterizationTests: XCTestCase {
         let historyStore = MemoryHistoryStore(loadResult: [oldEntry, freshEntry])
         let state = makeState(historyStore: historyStore)
 
-        XCTAssertEqual(state.transcriptHistory, [oldEntry, freshEntry])
+        XCTAssertEqual(state.transcriptHistory, [freshEntry, oldEntry])
 
         state.historyRetentionPolicy = .sevenDays
 
         XCTAssertEqual(state.transcriptHistory, [freshEntry])
-        XCTAssertEqual(historyStore.savedSnapshots.last, [freshEntry])
     }
 
     func testFinalTranscriptEventIsPersistedIntoHistory() async {
@@ -155,7 +154,6 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertTrue(persisted)
         XCTAssertEqual(state.transcriptHistory.first?.text, "Hallo Welt")
         XCTAssertEqual(state.transcriptHistory.first?.mode, "streaming")
-        XCTAssertEqual(historyStore.savedSnapshots.last?.first?.text, "Hallo Welt")
     }
 
     func testMacAppStateConnectsRuntimeThroughInjectedBridge() {
@@ -483,9 +481,16 @@ private final class StubDictationRuntime: DictationRuntimeControlling {
     private(set) var openMicrophoneSettingsCallCount = 0
     private(set) var openAccessibilitySettingsCallCount = 0
     private(set) var promptAccessibilityTrustCallCount = 0
+    private(set) var importedHistoryEntries: [TranscriptHistoryEntry] = []
+    private(set) var deletedHistoryJobIDs: [UUID] = []
 
     func releaseModelBeforeRemoval(modelID: String) throws {}
-    func deleteHistoryJob(id: UUID) throws {}
+    func deleteHistoryJob(id: UUID) throws { deletedHistoryJobIDs.append(id) }
+    func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] { importedHistoryEntries }
+    func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int {
+        importedHistoryEntries = entries
+        return entries.count
+    }
     func prepareRuntime() {
         prepareRuntimeCallCount += 1
     }
@@ -555,7 +560,7 @@ private final class StubSecretStore: AIRemoteProviderSecretStoring {
 
 private final class MemoryHistoryStore: TranscriptHistoryStoring {
     var loadResult: [TranscriptHistoryEntry]
-    private(set) var savedSnapshots: [[TranscriptHistoryEntry]] = []
+    private(set) var retiredLegacyHistoryCallCount = 0
 
     init(loadResult: [TranscriptHistoryEntry]) {
         self.loadResult = loadResult
@@ -565,8 +570,8 @@ private final class MemoryHistoryStore: TranscriptHistoryStoring {
         loadResult
     }
 
-    func save(_ entries: [TranscriptHistoryEntry]) throws {
-        savedSnapshots.append(entries)
+    func retireLegacyHistory() throws {
+        retiredLegacyHistoryCallCount += 1
     }
 
     func exportText(entries: [TranscriptHistoryEntry], to destinationURL: URL) throws {

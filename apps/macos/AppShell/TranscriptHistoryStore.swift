@@ -3,8 +3,19 @@ import SnippetCore
 
 protocol TranscriptHistoryStoring {
     func load() throws -> [TranscriptHistoryEntry]
-    func save(_ entries: [TranscriptHistoryEntry]) throws
+    func retireLegacyHistory() throws
     func exportText(entries: [TranscriptHistoryEntry], to destinationURL: URL) throws
+}
+
+private enum TranscriptHistoryStoreError: Error, LocalizedError {
+    case couldNotQuarantineCorruptedFile(URL, String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .couldNotQuarantineCorruptedFile(url, reason):
+            return "Die beschädigte History-Datei unter \(url.path) konnte nicht gesichert werden: \(reason)"
+        }
+    }
 }
 
 struct TranscriptHistoryStore: TranscriptHistoryStoring {
@@ -21,18 +32,18 @@ struct TranscriptHistoryStore: TranscriptHistoryStoring {
             return []
         }
 
+        let data = try Data(contentsOf: fileURL)
         do {
-            let data = try Data(contentsOf: fileURL)
             return try JSONDecoder().decode([TranscriptHistoryEntry].self, from: data)
-        } catch {
-            quarantineCorruptedHistory(reason: "corrupt")
+        } catch let decodingError {
+            try quarantineCorruptedHistory(reason: "corrupt", originalError: decodingError)
             return []
         }
     }
 
-    func save(_ entries: [TranscriptHistoryEntry]) throws {
-        let data = try JSONEncoder().encode(entries)
-        try SecurePersistence.writeData(data, to: fileURL, fileManager: fileManager)
+    func retireLegacyHistory() throws {
+        guard fileManager.fileExists(atPath: fileURL.path) else { return }
+        try fileManager.removeItem(at: fileURL)
     }
 
     func exportText(entries: [TranscriptHistoryEntry], to destinationURL: URL) throws {
@@ -50,9 +61,12 @@ struct TranscriptHistoryStore: TranscriptHistoryStoring {
         return formatter
     }()
 
-    private func quarantineCorruptedHistory(reason: String) {
+    private func quarantineCorruptedHistory(reason: String, originalError: Error) throws {
         guard fileManager.fileExists(atPath: fileURL.path) else {
-            return
+            throw TranscriptHistoryStoreError.couldNotQuarantineCorruptedFile(
+                fileURL,
+                "Die Quelldatei ist vor dem Quarantäneschritt verschwunden. Ursprünglicher Fehler: \(originalError.localizedDescription)"
+            )
         }
 
         let parent = fileURL.deletingLastPathComponent()
@@ -63,13 +77,13 @@ struct TranscriptHistoryStore: TranscriptHistoryStoring {
 
         do {
             try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
-            if fileManager.fileExists(atPath: quarantineURL.path) {
-                try fileManager.removeItem(at: quarantineURL)
-            }
             try fileManager.moveItem(at: fileURL, to: quarantineURL)
             try SecurePersistence.hardenFileIfPresent(at: quarantineURL, fileManager: fileManager)
-        } catch {
-            // Best-effort quarantine only.
+        } catch let quarantineError {
+            throw TranscriptHistoryStoreError.couldNotQuarantineCorruptedFile(
+                fileURL,
+                "\(quarantineError.localizedDescription). Ursprünglicher Fehler: \(originalError.localizedDescription)"
+            )
         }
     }
 }

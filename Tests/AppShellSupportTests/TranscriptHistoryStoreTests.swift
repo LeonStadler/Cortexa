@@ -4,7 +4,7 @@ import XCTest
 @testable import AppShellSupport
 
 final class TranscriptHistoryStoreTests: XCTestCase {
-    func testSaveAndLoadRoundTrip() throws {
+    func testLegacyHistoryLoadAndRetirement() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("app_shell_history_round_trip_\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -28,10 +28,13 @@ final class TranscriptHistoryStoreTests: XCTestCase {
             ),
         ]
 
-        try store.save(entries)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(entries).write(to: fileURL, options: [.atomic])
         let loaded = try store.load()
 
         XCTAssertEqual(loaded, entries)
+        try store.retireLegacyHistory()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
     }
 
     func testLoadQuarantinesCorruptedStoreAndReturnsEmptyArray() throws {

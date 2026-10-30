@@ -20,6 +20,8 @@ public protocol DictationJobRepository: Sendable {
         createdAt: Date
     ) throws -> DictationResultRevision
     func resultRevisions(jobID: UUID) throws -> [DictationResultRevision]
+    func importLegacyHistory(_ records: [LegacyTranscriptRecord]) throws -> Int
+    func didImportLegacyHistory() throws -> Bool
     func deleteJob(id: UUID) throws
 }
 
@@ -367,6 +369,43 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         }
     }
 
+    /// Imports the pre-SQLite JSON history as completed, text-only jobs in one transaction.
+    /// IDs are preserved, and the transaction marker makes retries idempotent.
+    public func importLegacyHistory(_ records: [LegacyTranscriptRecord]) throws -> Int {
+        try withLock {
+            if try legacyHistoryImportExists() { return 0 }
+            try execute("BEGIN IMMEDIATE", operation: "begin legacy history import")
+            do {
+                var importedCount = 0
+                for record in records {
+                    if try insertLegacyTranscript(record) { importedCount += 1 }
+                }
+                let marker = try prepare("INSERT INTO completed_imports(name, completed_at, record_count) VALUES (?, ?, ?)")
+                defer { sqlite3_finalize(marker) }
+                try bind("macos-transcript-history-v1", at: 1, to: marker, operation: "record legacy import")
+                sqlite3_bind_double(marker, 2, Date().timeIntervalSince1970)
+                sqlite3_bind_int64(marker, 3, Int64(importedCount))
+                try stepDone(marker, operation: "record legacy import")
+                try execute("COMMIT", operation: "commit legacy history import")
+                return importedCount
+            } catch let operationError {
+                do {
+                    try execute("ROLLBACK", operation: "rollback legacy history import")
+                } catch let rollbackError {
+                    throw JobPersistenceError.transactionRollbackFailed(
+                        originalError: String(describing: operationError),
+                        rollbackError: String(describing: rollbackError)
+                    )
+                }
+                throw operationError
+            }
+        }
+    }
+
+    public func didImportLegacyHistory() throws -> Bool {
+        try withLock { try legacyHistoryImportExists() }
+    }
+
     public func deleteJob(id: UUID) throws {
         try withLock {
             let statement = try prepare("DELETE FROM jobs WHERE id = ?")
@@ -388,7 +427,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             defer { sqlite3_finalize(versionStatement) }
             guard sqlite3_step(versionStatement) == SQLITE_ROW else { throw databaseError("read schema version") }
             var version = Int(sqlite3_column_int(versionStatement, 0))
-            guard version <= 2 else {
+            guard version <= 3 else {
                 throw JobPersistenceError.invalidData("Database schema version \(version) is newer than this app supports.")
             }
 
@@ -440,8 +479,114 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                     PRAGMA user_version = 2;
                     COMMIT;
                     """, operation: "migrate jobs v2")
+                version = 2
+            }
+
+            if version == 2 {
+                try execute("""
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE completed_imports (
+                        name TEXT PRIMARY KEY NOT NULL,
+                        completed_at REAL NOT NULL,
+                        record_count INTEGER NOT NULL CHECK(record_count >= 0)
+                    );
+                    PRAGMA user_version = 3;
+                    COMMIT;
+                    """, operation: "migrate jobs v3")
             }
         }
+    }
+
+    private func legacyHistoryImportExists() throws -> Bool {
+        let statement = try prepare("SELECT 1 FROM completed_imports WHERE name = ?")
+        defer { sqlite3_finalize(statement) }
+        try bind("macos-transcript-history-v1", at: 1, to: statement, operation: "check legacy import")
+        let result = sqlite3_step(statement)
+        guard result == SQLITE_ROW || result == SQLITE_DONE else { throw databaseError("check legacy import") }
+        return result == SQLITE_ROW
+    }
+
+    private func insertLegacyTranscript(_ record: LegacyTranscriptRecord) throws -> Bool {
+        let transcript = record.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !transcript.isEmpty else { return false }
+        let existingJob = try prepare("""
+            SELECT result_revisions.transcript, result_revisions.created_at,
+                   attempts.pipeline, attempts.config_snapshot
+            FROM jobs
+            LEFT JOIN result_revisions
+                ON result_revisions.id = jobs.active_result_revision_id
+            LEFT JOIN attempts ON attempts.id = result_revisions.attempt_id
+            WHERE jobs.id = ?
+            """)
+        defer { sqlite3_finalize(existingJob) }
+        try bind(record.id.uuidString, at: 1, to: existingJob, operation: "check existing legacy job")
+        let existingResult = sqlite3_step(existingJob)
+        if existingResult == SQLITE_ROW {
+            let existingCreatedAt: Date?
+            if sqlite3_column_type(existingJob, 1) == SQLITE_NULL {
+                existingCreatedAt = nil
+            } else {
+                existingCreatedAt = Date(timeIntervalSince1970: sqlite3_column_double(existingJob, 1))
+            }
+            guard let existingTranscript = text(existingJob, column: 0),
+                  let pipeline = text(existingJob, column: 2),
+                  let snapshotData = blob(existingJob, column: 3),
+                  let existingCreatedAt else {
+                throw JobPersistenceError.idempotencyConflict(entity: "legacy transcript", id: record.id)
+            }
+            let snapshot = try JSONDecoder().decode(DictationConfigurationSnapshot.self, from: snapshotData)
+            let expectedPipeline = record.mode == "streaming" ? DictationPipeline.live : .finalize
+            let timestampsMatch = abs(existingCreatedAt.timeIntervalSince(record.createdAt)) < 5
+            guard existingTranscript == transcript,
+                  snapshot.languageCode == record.languageCode,
+                  pipeline == expectedPipeline.rawValue,
+                  timestampsMatch else {
+                throw JobPersistenceError.idempotencyConflict(entity: "legacy transcript", id: record.id)
+            }
+            return false
+        }
+        guard existingResult == SQLITE_DONE else {
+            throw databaseError("check existing legacy job")
+        }
+        let attemptID = UUID()
+        let job = DictationJob(
+            id: record.id,
+            createdAt: record.createdAt,
+            updatedAt: record.createdAt,
+            state: .completed,
+            activeResultRevisionID: nil
+        )
+        let attempt = DictationProcessingAttempt(
+            id: attemptID,
+            jobID: record.id,
+            pipeline: record.mode == "streaming" ? .live : .finalize,
+            state: .succeeded,
+            configuration: .legacyHistoryImport(languageCode: record.languageCode),
+            createdAt: record.createdAt,
+            updatedAt: record.createdAt,
+            checkpointStage: "legacy-history-import",
+            checkpointOffset: 0,
+            failureMessage: nil
+        )
+        try insertJob(job)
+        try insertAttempt(attempt)
+
+        let revisionID = UUID()
+        let result = try prepare("INSERT INTO result_revisions(id, job_id, attempt_id, version, transcript, created_at, is_active) VALUES (?, ?, ?, 1, ?, ?, 1)")
+        defer { sqlite3_finalize(result) }
+        try bind(revisionID.uuidString, at: 1, to: result, operation: "insert legacy result id")
+        try bind(record.id.uuidString, at: 2, to: result, operation: "insert legacy job id")
+        try bind(attemptID.uuidString, at: 3, to: result, operation: "insert legacy attempt id")
+        try bind(transcript, at: 4, to: result, operation: "insert legacy transcript")
+        sqlite3_bind_double(result, 5, record.createdAt.timeIntervalSince1970)
+        try stepDone(result, operation: "insert legacy result")
+
+        let update = try prepare("UPDATE jobs SET active_result_revision_id = ? WHERE id = ?")
+        defer { sqlite3_finalize(update) }
+        try bind(revisionID.uuidString, at: 1, to: update, operation: "set legacy active result")
+        try bind(record.id.uuidString, at: 2, to: update, operation: "find legacy job")
+        try stepDone(update, operation: "set legacy active result")
+        return true
     }
 
     private func decodeJob(_ statement: OpaquePointer) throws -> DictationJob {
@@ -687,7 +832,7 @@ private enum SQLiteDatabaseSnapshot {
             throw JobPersistenceError.invalidData("Database snapshot has no schema version.")
         }
         let version = Int(sqlite3_column_int(versionStatement, 0))
-        guard version > 0, version <= 2 else {
+        guard version > 0, version <= 3 else {
             throw JobPersistenceError.invalidData("Database snapshot has unsupported schema version \(version).")
         }
     }
