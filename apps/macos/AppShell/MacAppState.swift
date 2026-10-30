@@ -102,6 +102,7 @@ protocol DictationRuntimeControlling: AnyObject {
     func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry]
     func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int
     func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy)
+    func cleanupPendingJobDeletions() throws -> [UUID]
     func reprocessDictation(jobID: UUID) async throws
     func prepareRuntime()
     func prepareRuntimeIfModelAvailable()
@@ -125,6 +126,7 @@ extension DictationRuntimeControlling {
     func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] { [] }
     func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int { 0 }
     func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {}
+    func cleanupPendingJobDeletions() throws -> [UUID] { [] }
     func reprocessDictation(jobID: UUID) async throws {}
 }
 
@@ -1780,6 +1782,14 @@ final class MacAppState: ObservableObject {
 
         loadSnippets()
         loadDictionary()
+        do {
+            let deletedIDs = try self.dictationRuntime.cleanupPendingJobDeletions()
+            if !deletedIDs.isEmpty {
+                appendDiagnostic("\(deletedIDs.count) ausstehende Diktatlöschungen wurden beim Start abgeschlossen.")
+            }
+        } catch {
+            appendDiagnostic(error.localizedDescription)
+        }
         self.dictationRuntime.setAudioRetentionPolicy(self.audioRetentionPolicy)
         do {
             let interruptedIDs = try self.dictationRuntime.markOrphanedJobsInterrupted()

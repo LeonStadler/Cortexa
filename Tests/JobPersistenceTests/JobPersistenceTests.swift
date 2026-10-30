@@ -272,6 +272,37 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertTrue(try repository.resultRevisions(jobID: job.id).isEmpty)
     }
 
+    func testDeletingJobCannotBeReactivatedOrReceiveNewAttemptsOrResults() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        try repository.createJob(job)
+        try repository.createAttempt(attempt)
+
+        try repository.beginJobDeletion(id: job.id, updatedAt: job.updatedAt.addingTimeInterval(1))
+        try repository.beginJobDeletion(id: job.id, updatedAt: job.updatedAt.addingTimeInterval(2))
+        XCTAssertEqual(try repository.job(id: job.id).state, .deleting)
+
+        var lateJobUpdate = try repository.job(id: job.id)
+        lateJobUpdate.state = .completed
+        XCTAssertThrowsError(try repository.updateJob(lateJobUpdate))
+
+        let lateAttempt = makeAttempt(jobID: job.id)
+        XCTAssertThrowsError(try repository.createAttempt(lateAttempt))
+        XCTAssertThrowsError(
+            try repository.appendResultRevision(
+                jobID: job.id,
+                attemptID: attempt.id,
+                transcript: "Late result",
+                createdAt: Date()
+            )
+        )
+        XCTAssertTrue(try repository.resultRevisions(jobID: job.id).isEmpty)
+
+        try repository.deleteJob(id: job.id)
+        XCTAssertThrowsError(try repository.job(id: job.id))
+    }
+
     func testBackupAndRestorePreserveCommittedJobsAndResultRevisions() throws {
         let databaseURL = try temporaryDatabaseURL()
         let directory = databaseURL.deletingLastPathComponent()

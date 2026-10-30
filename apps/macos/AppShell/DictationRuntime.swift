@@ -300,6 +300,7 @@ enum DictationRuntimeError: LocalizedError {
     case invalidAudioPipeline
     case unsafePasteFallback
     case audioRetentionCleanupFailed([String])
+    case pendingDeletionCleanupFailed([String])
 
     var errorDescription: String? {
         switch self {
@@ -322,6 +323,8 @@ enum DictationRuntimeError: LocalizedError {
                 "Paste-Fallback wurde blockiert, weil der Fokus nicht mehr auf der ursprünglichen Ziel-App liegt."
         case let .audioRetentionCleanupFailed(failures):
             return "Audio-Aufbewahrung konnte nicht vollständig bereinigt werden: \(failures.joined(separator: "; "))"
+        case let .pendingDeletionCleanupFailed(failures):
+            return "Ausstehende Diktatlöschungen konnten nicht vollständig abgeschlossen werden: \(failures.joined(separator: "; "))"
         }
     }
 }
@@ -619,23 +622,43 @@ final class DictationRuntime: @unchecked Sendable {
             throw JobPersistenceError.invalidData("Ein aktives Diktat kann nicht aus der History gelöscht werden.")
         }
 
+        let hasDurableJob: Bool
+        do {
+            try repository.beginJobDeletion(id: id, updatedAt: Date())
+            hasDurableJob = true
+        } catch JobPersistenceError.notFound {
+            hasDurableJob = false
+        }
+
+        try removeAudioJournalThrowing(jobID: id)
+        guard hasDurableJob else { return }
         do {
             try repository.deleteJob(id: id)
         } catch JobPersistenceError.notFound {
-            // Existing JSON history predates durable jobs.
+            // A concurrent recovery sweep may have completed this idempotent deletion.
         }
+    }
 
-        let audioURL = audioJournalDirectoryURL
-            .appendingPathComponent("\(id.uuidString).f32", isDirectory: false)
-        if FileManager.default.fileExists(atPath: audioURL.path) {
+    func cleanupPendingJobDeletions() throws -> [UUID] {
+        let repository = try openJobRepository()
+        let pendingJobs = try repository.listJobs(limit: Int.max).filter { $0.state == .deleting }
+        var completedIDs: [UUID] = []
+        var failures: [String] = []
+        for job in pendingJobs {
             do {
-                try FileManager.default.removeItem(at: audioURL)
+                try removeAudioJournalThrowing(jobID: job.id)
+                try repository.deleteJob(id: job.id)
+                completedIDs.append(job.id)
+            } catch JobPersistenceError.notFound {
+                completedIDs.append(job.id)
             } catch {
-                throw JobPersistenceError.invalidData(
-                    "Audiojournal \(id.uuidString) konnte nicht entfernt werden: \(error.localizedDescription)"
-                )
+                failures.append("\(job.id.uuidString): \(error.localizedDescription)")
             }
         }
+        guard failures.isEmpty else {
+            throw DictationRuntimeError.pendingDeletionCleanupFailed(failures)
+        }
+        return completedIDs
     }
 
     func markOrphanedJobsInterrupted() throws -> [UUID] {

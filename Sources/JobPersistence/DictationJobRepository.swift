@@ -8,6 +8,7 @@ public protocol DictationJobRepository: Sendable {
     func beginAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws
     func job(id: UUID) throws -> DictationJob
     func listJobs(limit: Int) throws -> [DictationJob]
+    func beginJobDeletion(id: UUID, updatedAt: Date) throws
     func updateJob(_ job: DictationJob) throws
     func createAttempt(_ attempt: DictationProcessingAttempt) throws
     func attempt(id: UUID) throws -> DictationProcessingAttempt
@@ -202,6 +203,28 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             guard sqlite3_changes(database) == 1 else {
                 throw JobPersistenceError.notFound(entity: "job", id: job.id)
             }
+        }
+    }
+
+    public func beginJobDeletion(id: UUID, updatedAt: Date) throws {
+        try withLock {
+            let statement = try prepare("UPDATE jobs SET state = ?, updated_at = ? WHERE id = ? AND state != ?")
+            defer { sqlite3_finalize(statement) }
+            try bind(DictationJobState.deleting.rawValue, at: 1, to: statement, operation: "mark job deleting")
+            sqlite3_bind_double(statement, 2, updatedAt.timeIntervalSince1970)
+            try bind(id.uuidString, at: 3, to: statement, operation: "mark job deleting id")
+            try bind(DictationJobState.deleting.rawValue, at: 4, to: statement, operation: "check job deletion state")
+            try stepDone(statement, operation: "mark job deleting")
+            if sqlite3_changes(database) == 1 { return }
+
+            let existing = try prepare("SELECT state FROM jobs WHERE id = ?")
+            defer { sqlite3_finalize(existing) }
+            try bind(id.uuidString, at: 1, to: existing, operation: "verify deleting job")
+            let result = sqlite3_step(existing)
+            if result == SQLITE_ROW, text(existing, column: 0) == DictationJobState.deleting.rawValue { return }
+            if result == SQLITE_DONE { throw JobPersistenceError.notFound(entity: "job", id: id) }
+            if result != SQLITE_ROW { throw databaseError("verify deleting job") }
+            throw JobPersistenceError.invalidData("Job \(id.uuidString) could not enter deletion state.")
         }
     }
 
@@ -427,7 +450,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             defer { sqlite3_finalize(versionStatement) }
             guard sqlite3_step(versionStatement) == SQLITE_ROW else { throw databaseError("read schema version") }
             var version = Int(sqlite3_column_int(versionStatement, 0))
-            guard version <= 3 else {
+            guard version <= 4 else {
                 throw JobPersistenceError.invalidData("Database schema version \(version) is newer than this app supports.")
             }
 
@@ -493,6 +516,33 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                     PRAGMA user_version = 3;
                     COMMIT;
                     """, operation: "migrate jobs v3")
+                version = 3
+            }
+
+            if version == 3 {
+                try execute("""
+                    BEGIN IMMEDIATE;
+                    CREATE TRIGGER jobs_deletion_is_terminal
+                    BEFORE UPDATE OF state ON jobs
+                    WHEN OLD.state = 'deleting' AND NEW.state != 'deleting'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'job deletion in progress');
+                    END;
+                    CREATE TRIGGER attempts_reject_deleting_jobs
+                    BEFORE INSERT ON attempts
+                    WHEN (SELECT state FROM jobs WHERE id = NEW.job_id) = 'deleting'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'job deletion in progress');
+                    END;
+                    CREATE TRIGGER results_reject_deleting_jobs
+                    BEFORE INSERT ON result_revisions
+                    WHEN (SELECT state FROM jobs WHERE id = NEW.job_id) = 'deleting'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'job deletion in progress');
+                    END;
+                    PRAGMA user_version = 4;
+                    COMMIT;
+                    """, operation: "migrate jobs v4")
             }
         }
     }
@@ -832,7 +882,7 @@ private enum SQLiteDatabaseSnapshot {
             throw JobPersistenceError.invalidData("Database snapshot has no schema version.")
         }
         let version = Int(sqlite3_column_int(versionStatement, 0))
-        guard version > 0, version <= 3 else {
+        guard version > 0, version <= 4 else {
             throw JobPersistenceError.invalidData("Database snapshot has unsupported schema version \(version).")
         }
     }

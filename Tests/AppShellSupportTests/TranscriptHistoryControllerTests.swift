@@ -425,6 +425,66 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         ))
     }
 
+    func testPendingJobDeletionRemovesAudioAndCascadesMetadata() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pending-job-deletion-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let jobID = UUID()
+        let timestamp = Date(timeIntervalSince1970: 1_800_000_000)
+        try repository.createJob(
+            DictationJob(
+                id: jobID,
+                createdAt: timestamp,
+                updatedAt: timestamp,
+                state: .deleting,
+                activeResultRevisionID: nil
+            )
+        )
+        let audioURL = audioDirectory.appendingPathComponent("\(jobID.uuidString).f32")
+        try Data([1, 2, 3, 4]).write(to: audioURL)
+
+        XCTAssertEqual(
+            try DictationRuntime(storageRootDirectory: root).cleanupPendingJobDeletions(),
+            [jobID]
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audioURL.path))
+        XCTAssertThrowsError(try repository.job(id: jobID))
+    }
+
+    func testDeleteHistoryJobMarksDurableJobAndRemovesItsAudio() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("delete-history-job-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let jobID = UUID()
+        let timestamp = Date(timeIntervalSince1970: 1_800_000_000)
+        try repository.createJob(
+            DictationJob(
+                id: jobID,
+                createdAt: timestamp,
+                updatedAt: timestamp,
+                state: .completed,
+                activeResultRevisionID: nil
+            )
+        )
+        let audioURL = audioDirectory.appendingPathComponent("\(jobID.uuidString).f32")
+        try Data([1, 2, 3, 4]).write(to: audioURL)
+
+        try DictationRuntime(storageRootDirectory: root).deleteHistoryJob(id: jobID)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audioURL.path))
+        XCTAssertThrowsError(try repository.job(id: jobID))
+    }
+
     private func makeController(
         historyStore: TranscriptHistoryStoring = AppShellTestHistoryStore(loadResult: []),
         clipboard: HistoryClipboardWriting = StubHistoryClipboard(),
