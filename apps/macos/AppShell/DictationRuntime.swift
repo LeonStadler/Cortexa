@@ -402,9 +402,6 @@ final class DictationRuntime: @unchecked Sendable {
     private var waitingForInsertionTarget = false
     private var pendingStreamingInsertionTask: Task<Void, Never>?
     /// A single worker consumes the newest pending update; it never blocks audio callbacks.
-    private var liveInsertionTask: Task<Void, Never>?
-    private var pendingLiveInsertionText: String?
-    private var liveInsertionWorkerRunning = false
     private var runtimeUnloadTask: Task<Void, Never>?
     private var speechActivityDetected = false
     private var speechChunkStreak = 0
@@ -412,7 +409,24 @@ final class DictationRuntime: @unchecked Sendable {
     private var maxObservedPeak: Float = 0
     private var lastRecoverableInsertDiagnosticAt: Date?
     private var liveAIProcessingCooldownUntil: Date?
-    private var liveInsertionGeneration = UUID()
+    private var liveInsertionGeneration: UInt64 = 0
+    private var liveInsertionSubmissionTask: Task<Void, Never>?
+    private lazy var liveInsertionCoordinator = LiveInsertionCoordinator(
+        process: { [weak self] request in
+            guard let self else {
+                return LiveInsertionResult(
+                    generation: request.generation,
+                    sequence: request.sequence,
+                    text: request.text)
+            }
+            return await self.processLiveTextIfNeeded(request)
+        },
+        deliver: { [weak self] result in
+            guard let self,
+                  self.isLiveInsertionGenerationCurrent(result.generation)
+            else { return }
+            await self.enqueueLivePatchInsertion(result)
+        })
     private var lastLiveAIFailureDiagnosticAt: Date?
     private var lastLiveAIFailureMessage: String?
     private var accessibilityPermissionGranted = false
@@ -1718,7 +1732,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    private func handlePartialText(_ text: String) {
+    private func handlePartialText(_ partial: PartialTranscript) {
         let snapshot = withSessionLock {
             (
                 isRunning: isRunning,
@@ -1729,7 +1743,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
         guard snapshot.isRunning, snapshot.runningMode == .streaming else { return }
         if let sessionID = withSessionLock({ sessionStateMachine.sessionID }) {
-            _ = handleSessionEvent(.partialSegment(sessionID: sessionID, text: text))
+            _ = handleSessionEvent(.partialSegment(sessionID: sessionID, text: partial.text))
         }
         // Ohne gesichertes Textziel: RMS-Gate, sonst „Warten auf Ziel“ nur durch echten Sprachbeginn auslösen.
         // Mit Ziel: Partials sofort einfügen (sonst wirken leise Anfänge/Fernfeld-Mikros hackelig oder leer).
@@ -1737,7 +1751,7 @@ final class DictationRuntime: @unchecked Sendable {
             guard snapshot.speechActivityDetected else { return }
         }
 
-        let normalized = sanitizeTranscriptArtifacts(in: normalizeText(text), stage: .live)
+        let normalized = sanitizeTranscriptArtifacts(in: normalizeText(partial.text), stage: .live)
         guard !normalized.isEmpty else { return }
 
         insertionQueue.async { [weak self] in
@@ -1761,18 +1775,22 @@ final class DictationRuntime: @unchecked Sendable {
                     in: self.normalizeText(committedWithSnippets + stable.tail),
                     stage: .live
                 )
-                let generation = self.withSessionLock { () -> UUID? in
-                    self.pendingLiveInsertionText = mergedPatchText
-                    guard !self.liveInsertionWorkerRunning else { return nil }
-                    self.liveInsertionWorkerRunning = true
-                    return self.liveInsertionGeneration
+                let generation = self.withSessionLock {
+                    self.liveInsertionGeneration
                 }
-                guard let generation else { return }
-                let task = Task { [weak self] in
+                let request = LiveInsertionRequest(
+                    generation: generation,
+                    sequence: UInt64(max(partial.sequenceNumber, 0)),
+                    text: mergedPatchText)
+                let previousSubmission = self.withSessionLock {
+                    self.liveInsertionSubmissionTask
+                }
+                let submission = Task { [weak self] in
                     guard let self else { return }
-                    await self.drainLiveInsertionUpdates(generation: generation)
+                    await previousSubmission?.value
+                    await self.liveInsertionCoordinator.submit(request)
                 }
-                self.withSessionLock { self.liveInsertionTask = task }
+                self.withSessionLock { self.liveInsertionSubmissionTask = submission }
             } catch {
                 if self.handleRecoverableStreamingInsertionFailure(
                     error, patchText: normalized)
@@ -2382,7 +2400,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func bindEngineCallbacks() {
-        speechRecognitionEngine.onPartial = { [weak self] partial in self?.handlePartialText(partial.text) }
+        speechRecognitionEngine.onPartial = { [weak self] partial in self?.handlePartialText(partial) }
         speechRecognitionEngine.onFailure = { [weak self] error in
             self?.publishDiagnostic("Live transcription failed: \(error.localizedDescription)")
         }
@@ -2648,15 +2666,26 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    private func processLiveTextIfNeeded(_ text: String) async -> String {
+    private func processLiveTextIfNeeded(
+        _ liveRequest: LiveInsertionRequest
+    ) async -> LiveInsertionResult {
+        guard isLiveInsertionGenerationCurrent(liveRequest.generation) else {
+            return LiveInsertionResult(
+                generation: liveRequest.generation,
+                sequence: liveRequest.sequence,
+                text: liveRequest.text)
+        }
         if let cooldownUntil = withSessionLock({ liveAIProcessingCooldownUntil }),
             cooldownUntil > Date()
         {
-            return text
+            return LiveInsertionResult(
+                generation: liveRequest.generation,
+                sequence: liveRequest.sequence,
+                text: liveRequest.text)
         }
 
-        let request = AIProcessingRequest(
-            text: text,
+        let aiRequest = AIProcessingRequest(
+            text: liveRequest.text,
             stage: .live,
             locale: runningLocale,
             configuration: currentAIProcessingConfiguration(),
@@ -2665,7 +2694,13 @@ final class DictationRuntime: @unchecked Sendable {
         )
         let processingService = withSessionLock { aiProcessingService }
 
-        let outcome = await processingService.process(request)
+        let outcome = await processingService.process(aiRequest)
+        guard isLiveInsertionGenerationCurrent(liveRequest.generation) else {
+            return LiveInsertionResult(
+                generation: liveRequest.generation,
+                sequence: liveRequest.sequence,
+                text: liveRequest.text)
+        }
         if case .failedFallback(_, _, let reason) = outcome,
             isTransientAILiveFailure(reason: reason)
         {
@@ -2674,17 +2709,29 @@ final class DictationRuntime: @unchecked Sendable {
             }
         }
         emitProcessingDiagnosticIfNeeded(outcome, stage: .live)
-        return outcome.text
+        return LiveInsertionResult(
+            generation: liveRequest.generation,
+            sequence: liveRequest.sequence,
+            text: outcome.text)
     }
 
-    private func enqueueLivePatchInsertion(_ patchText: String) async {
+    private func enqueueLivePatchInsertion(_ result: LiveInsertionResult) async {
         await withCheckedContinuation { continuation in
             insertionQueue.async { [weak self] in
                 guard let self else {
                     continuation.resume()
                     return
                 }
-                self.insertLivePatch(patchText)
+                let shouldInsert = self.withSessionLock {
+                    self.liveInsertionGeneration == result.generation
+                        && self.isRunning
+                        && self.runningMode == .streaming
+                }
+                guard shouldInsert else {
+                    continuation.resume()
+                    return
+                }
+                self.insertLivePatch(result.text)
                 continuation.resume()
             }
         }
@@ -2773,53 +2820,20 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func waitForLiveInsertionTasks() async {
-        let task = withSessionLock { liveInsertionTask }
-        await task?.value
+        let (generation, submission) = withSessionLock {
+            (liveInsertionGeneration, liveInsertionSubmissionTask)
+        }
+        await submission?.value
+        await liveInsertionCoordinator.waitUntilIdle(generation: generation)
     }
 
-    private func drainLiveInsertionUpdates(generation: UUID) async {
-        while isLiveInsertionGenerationCurrent(generation) {
-            let text = withSessionLock { () -> String? in
-                guard liveInsertionGeneration == generation else {
-                    pendingLiveInsertionText = nil
-                    liveInsertionWorkerRunning = false
-                    return nil
-                }
-                guard let text = pendingLiveInsertionText else {
-                    liveInsertionWorkerRunning = false
-                    liveInsertionTask = nil
-                    return nil
-                }
-                pendingLiveInsertionText = nil
-                return text
-            }
-            guard let text else { return }
-
-            let patchText = await processLiveTextIfNeeded(text)
-            let shouldInsert = withSessionLock {
-                liveInsertionGeneration == generation && pendingLiveInsertionText == nil
-            }
-            if shouldInsert {
-                await enqueueLivePatchInsertion(patchText)
-            }
-        }
-        withSessionLock {
-            if liveInsertionGeneration == generation {
-                liveInsertionWorkerRunning = false
-                liveInsertionTask = nil
-            }
-        }
-    }
-
-    private func isLiveInsertionGenerationCurrent(_ generation: UUID) -> Bool {
+    private func isLiveInsertionGenerationCurrent(_ generation: UInt64) -> Bool {
         withSessionLock { liveInsertionGeneration == generation }
     }
 
     private func invalidateLiveInsertionTasks() {
         withSessionLock {
-            liveInsertionGeneration = UUID()
-            pendingLiveInsertionText = nil
-            liveInsertionWorkerRunning = false
+            liveInsertionGeneration += 1
         }
     }
 
@@ -2896,10 +2910,7 @@ final class DictationRuntime: @unchecked Sendable {
             self.lastLiveAIFailureDiagnosticAt = nil
             self.lastLiveAIFailureMessage = nil
             self.pendingStreamingInsertionTask = nil
-            self.liveInsertionGeneration = UUID()
-            self.pendingLiveInsertionText = nil
-            self.liveInsertionWorkerRunning = false
-            self.liveInsertionTask = nil
+            self.liveInsertionGeneration += 1
             self.speechActivityDetected = false
             self.speechChunkStreak = 0
             self.maxObservedRMS = 0

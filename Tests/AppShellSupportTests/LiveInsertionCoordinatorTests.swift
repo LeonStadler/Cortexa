@@ -1,0 +1,128 @@
+import XCTest
+@testable import AppShellSupport
+
+final class LiveInsertionCoordinatorTests: XCTestCase {
+    func testNewerPartialSupersedesAnOlderSlowAIResult() async {
+        let firstStarted = LiveInsertionTestLatch()
+        let releaseFirst = LiveInsertionTestLatch()
+        let delivered = LiveInsertionTestRecorder()
+        let generation: UInt64 = 1
+        let coordinator = LiveInsertionCoordinator(
+            process: { request in
+                if request.sequence == 1 {
+                    await firstStarted.open()
+                    await releaseFirst.wait()
+                }
+                return LiveInsertionResult(
+                    generation: request.generation,
+                    sequence: request.sequence,
+                    text: "processed \(request.sequence)")
+            },
+            deliver: { result in await delivered.append(result) }
+        )
+
+        await coordinator.submit(request(generation: generation, sequence: 1))
+        await firstStarted.wait()
+        await coordinator.submit(request(generation: generation, sequence: 2))
+        await releaseFirst.open()
+        await coordinator.waitUntilIdle(generation: generation)
+
+        let results = await delivered.recordedResults()
+        XCTAssertEqual(results.map(\.sequence), [2])
+        XCTAssertEqual(results.map(\.text), ["processed 2"])
+    }
+
+    func testOldGenerationCannotDeliverAfterSessionChanges() async {
+        let oldStarted = LiveInsertionTestLatch()
+        let releaseOld = LiveInsertionTestLatch()
+        let oldFinished = LiveInsertionTestLatch()
+        let delivered = LiveInsertionTestRecorder()
+        let oldGeneration: UInt64 = 1
+        let newGeneration: UInt64 = 2
+        let coordinator = LiveInsertionCoordinator(
+            process: { request in
+                if request.generation == oldGeneration {
+                    await oldStarted.open()
+                    await releaseOld.wait()
+                    await oldFinished.open()
+                }
+                return LiveInsertionResult(
+                    generation: request.generation,
+                    sequence: request.sequence,
+                    text: "processed \(request.text)")
+            },
+            deliver: { result in await delivered.append(result) }
+        )
+
+        await coordinator.submit(request(generation: oldGeneration, sequence: 1, text: "old"))
+        await oldStarted.wait()
+        await coordinator.submit(request(generation: newGeneration, sequence: 1, text: "new"))
+        await coordinator.waitUntilIdle(generation: newGeneration)
+        await releaseOld.open()
+        await oldFinished.wait()
+
+        let results = await delivered.recordedResults()
+        XCTAssertEqual(results.map(\.generation), [newGeneration])
+        XCTAssertEqual(results.map(\.text), ["processed new"])
+    }
+
+    func testLateSubmissionFromOlderGenerationCannotReplaceCurrentSession() async {
+        let delivered = LiveInsertionTestRecorder()
+        let coordinator = LiveInsertionCoordinator(
+            process: { request in
+                LiveInsertionResult(
+                    generation: request.generation,
+                    sequence: request.sequence,
+                    text: "processed \(request.text)")
+            },
+            deliver: { result in await delivered.append(result) }
+        )
+
+        await coordinator.submit(request(generation: 2, sequence: 1, text: "current"))
+        await coordinator.waitUntilIdle(generation: 2)
+        await coordinator.submit(request(generation: 1, sequence: 99, text: "stale"))
+        await coordinator.waitUntilIdle(generation: 2)
+
+        let results = await delivered.recordedResults()
+        XCTAssertEqual(results.map(\.generation), [2])
+        XCTAssertEqual(results.map(\.text), ["processed current"])
+    }
+
+    private func request(
+        generation: UInt64,
+        sequence: UInt64,
+        text: String = "partial"
+    ) -> LiveInsertionRequest {
+        LiveInsertionRequest(generation: generation, sequence: sequence, text: text)
+    }
+}
+
+private actor LiveInsertionTestLatch {
+    private var isOpen = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+        }
+    }
+
+    func open() {
+        isOpen = true
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
+private actor LiveInsertionTestRecorder {
+    private(set) var results: [LiveInsertionResult] = []
+
+    func append(_ result: LiveInsertionResult) {
+        results.append(result)
+    }
+
+    func recordedResults() -> [LiveInsertionResult] {
+        results
+    }
+}
