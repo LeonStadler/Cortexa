@@ -477,6 +477,36 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertEqual(recoverable.first?.state, .interrupted)
     }
 
+    func testRecoveryListUsesConfirmedAudioAndKeepsInterruptedJobsWithoutAudio() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("recovery-journal-inventory-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try SQLiteDictationJobRepository(
+            databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root))
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+        let completeID = UUID(), missingID = UUID(), shortID = UUID(), interruptedID = UUID()
+        let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+        _ = try repository.importLegacyHistory([completeID, missingID, shortID, interruptedID].map {
+            LegacyTranscriptRecord(id: $0, createdAt: timestamp, transcript: "saved", languageCode: "de", mode: "finalize")
+        })
+        for id in [completeID, shortID] {
+            var attempt = try XCTUnwrap(repository.listAttempts(jobID: id).first)
+            attempt.checkpointOffset = 2
+            try repository.updateAttempt(attempt)
+        }
+        var interrupted = try repository.job(id: interruptedID)
+        interrupted.state = .interrupted
+        try repository.updateJob(interrupted)
+        try Data(repeating: 0, count: 8).write(to: audioDirectory.appendingPathComponent("\(completeID.uuidString).f32"))
+        try Data(repeating: 0, count: 4).write(to: audioDirectory.appendingPathComponent("\(shortID.uuidString).f32"))
+
+        let entries = try DictationRuntime(storageRootDirectory: root).loadRecoverableDictations()
+        XCTAssertEqual(Set(entries.map(\.id)), Set([completeID, interruptedID]))
+        XCTAssertEqual(entries.first(where: { $0.id == completeID })?.hasConfirmedAudio, true)
+        XCTAssertEqual(entries.first(where: { $0.id == interruptedID })?.hasConfirmedAudio, false)
+    }
+
     func testHistoryIncludesResultBehindTenThousandUnfinishedJobs() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("history-large-recovery-\(UUID().uuidString)", isDirectory: true)

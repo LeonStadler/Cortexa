@@ -729,18 +729,26 @@ final class DictationRuntime: @unchecked Sendable {
 
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary] {
         let repository = try openJobRepository()
+        let fileManager = FileManager.default
+        let journalNames: Set<String>
+        if fileManager.fileExists(atPath: audioJournalDirectoryURL.path) {
+            journalNames = Set(try fileManager.contentsOfDirectory(atPath: audioJournalDirectoryURL.path))
+        } else {
+            journalNames = []
+        }
         return try repository.listRecoveryJobs().compactMap { job in
+            let journalName = "\(job.id.uuidString).f32"
             let audioURL = audioJournalDirectoryURL
-                .appendingPathComponent("\(job.id.uuidString).f32", isDirectory: false)
-            if job.state == .completed && !FileManager.default.fileExists(atPath: audioURL.path) {
+                .appendingPathComponent(journalName, isDirectory: false)
+            if job.state == .completed && !journalNames.contains(journalName) {
                 return nil
             }
             let attempts = try repository.listAttempts(jobID: job.id)
             guard let attempt = attempts.max(by: { $0.updatedAt < $1.updatedAt }) else { return nil }
             let byteOffset = attempt.checkpointOffset.multipliedReportingOverflow(by: 4)
             let audioAvailable: Bool
-            if !byteOffset.overflow,
-               let attributes = try? FileManager.default.attributesOfItem(atPath: audioURL.path),
+            if !byteOffset.overflow, journalNames.contains(journalName),
+               let attributes = try? fileManager.attributesOfItem(atPath: audioURL.path),
                let fileSize = attributes[.size] as? NSNumber {
                 audioAvailable = fileSize.int64Value >= byteOffset.partialValue && byteOffset.partialValue > 0
             } else {
