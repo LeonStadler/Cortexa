@@ -51,6 +51,7 @@ struct MacAppPreferencesSnapshot {
     let soundEffectsEnabled: Bool
     let soundEffectsVolume: Double
     let historyRetentionPolicy: HistoryRetentionPolicy
+    let audioRetentionPolicy: AudioRetentionPolicy
     let autoSendAfterPaste: Bool
     let restoreClipboardAfterPaste: Bool
     let simulateKeypresses: Bool
@@ -142,6 +143,7 @@ struct MacAppPreferencesStore {
             soundEffectsEnabled: bool(Keys.soundEffectsEnabled, default: false),
             soundEffectsVolume: loadSteppedSoundVolume(),
             historyRetentionPolicy: enumValue(Keys.historyRetentionPolicy, default: .forever),
+            audioRetentionPolicy: enumValue(Keys.audioRetentionPolicy, default: .immediately),
             autoSendAfterPaste: bool(Keys.autoSendAfterPaste, default: false),
             restoreClipboardAfterPaste: bool(Keys.restoreClipboardAfterPaste, default: false),
             simulateKeypresses: bool(Keys.simulateKeypresses, default: false),
@@ -294,6 +296,7 @@ struct MacAppPreferencesStore {
         static let soundEffectsEnabled = "wispr.settings.soundEffectsEnabled"
         static let soundEffectsVolume = "wispr.settings.soundEffectsVolume"
         static let historyRetentionPolicy = "wispr.settings.historyRetentionPolicy"
+        static let audioRetentionPolicy = "wispr.settings.audioRetentionPolicy"
         static let autoSendAfterPaste = "wispr.settings.autoSendAfterPaste"
         static let restoreClipboardAfterPaste = "wispr.settings.restoreClipboardAfterPaste"
         static let simulateKeypresses = "wispr.settings.simulateKeypresses"

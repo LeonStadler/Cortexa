@@ -299,6 +299,7 @@ enum DictationRuntimeError: LocalizedError {
     case unsupportedTextTarget
     case invalidAudioPipeline
     case unsafePasteFallback
+    case audioRetentionCleanupFailed([String])
 
     var errorDescription: String? {
         switch self {
@@ -319,6 +320,8 @@ enum DictationRuntimeError: LocalizedError {
         case .unsafePasteFallback:
             return
                 "Paste-Fallback wurde blockiert, weil der Fokus nicht mehr auf der ursprünglichen Ziel-App liegt."
+        case let .audioRetentionCleanupFailed(failures):
+            return "Audio-Aufbewahrung konnte nicht vollständig bereinigt werden: \(failures.joined(separator: "; "))"
         }
     }
 }
@@ -348,6 +351,7 @@ final class DictationRuntime: @unchecked Sendable {
     private let jobDatabaseURL: URL
     private let audioJournalDirectoryURL: URL
     private var jobRepository: (any DictationJobRepository)?
+    private var audioRetentionPolicy: AudioRetentionPolicy = .immediately
     private var activeJobID: UUID?
     private var activeAttemptID: UUID?
     private var activeReprocessJobID: UUID?
@@ -601,7 +605,7 @@ final class DictationRuntime: @unchecked Sendable {
             attemptID: attemptID,
             transcript: transcript,
             createdAt: Date())
-        removeAudioJournal(jobID: jobID)
+        applyAudioRetention(jobID: jobID)
         withSessionLock {
             activeJobID = nil
             activeAttemptID = nil
@@ -783,7 +787,7 @@ final class DictationRuntime: @unchecked Sendable {
                 attemptID: attempt.id,
                 transcript: transcript,
                 createdAt: Date())
-            removeAudioJournal(jobID: jobID)
+            applyAudioRetention(jobID: jobID)
             publishFinalTranscript(
                 FinalTranscriptEvent(
                     text: transcript,
@@ -922,6 +926,41 @@ final class DictationRuntime: @unchecked Sendable {
         return try repository.importLegacyHistory(records)
     }
 
+    func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {
+        withSessionLock { audioRetentionPolicy = policy }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try self.cleanupCompletedAudioJournals(policy: policy, now: Date())
+            } catch {
+                self.publishDiagnostic(error.localizedDescription)
+            }
+        }
+    }
+
+    func cleanupCompletedAudioJournals(policy: AudioRetentionPolicy, now: Date) throws {
+        let repository = try openJobRepository()
+        let completedJobs = try repository.listJobs(limit: Int.max).filter { $0.state == .completed }
+        var failures: [String] = []
+        for job in completedJobs {
+            guard let activeRevision = try repository.resultRevisions(jobID: job.id)
+                .first(where: \.isActive)
+            else {
+                failures.append("\(job.id.uuidString): abgeschlossener Job ohne aktive Ergebnisversion")
+                continue
+            }
+            guard !policy.retainsAudio(completedAt: activeRevision.createdAt, now: now) else { continue }
+            do {
+                try removeAudioJournalThrowing(jobID: job.id)
+            } catch {
+                failures.append("\(job.id.uuidString): \(error.localizedDescription)")
+            }
+        }
+        guard failures.isEmpty else {
+            throw DictationRuntimeError.audioRetentionCleanupFailed(failures)
+        }
+    }
+
     private func discardDurableJob() throws {
         guard let (repository, jobID) = withSessionLock({ () -> (any DictationJobRepository, UUID)? in
             guard let repository = jobRepository, let jobID = activeJobID else { return nil }
@@ -936,15 +975,25 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func removeAudioJournal(jobID: UUID) {
-        let audioURL = audioJournalDirectoryURL
-            .appendingPathComponent("\(jobID.uuidString).f32", isDirectory: false)
         do {
-            if FileManager.default.fileExists(atPath: audioURL.path) {
-                try FileManager.default.removeItem(at: audioURL)
-            }
+            try removeAudioJournalThrowing(jobID: jobID)
         } catch {
             publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
         }
+    }
+
+    private func removeAudioJournalThrowing(jobID: UUID) throws {
+        let audioURL = audioJournalDirectoryURL
+            .appendingPathComponent("\(jobID.uuidString).f32", isDirectory: false)
+        if FileManager.default.fileExists(atPath: audioURL.path) {
+            try FileManager.default.removeItem(at: audioURL)
+        }
+    }
+
+    private func applyAudioRetention(jobID: UUID) {
+        let policy = withSessionLock { audioRetentionPolicy }
+        guard !policy.retainsAudio(completedAt: Date(), now: Date()) else { return }
+        removeAudioJournal(jobID: jobID)
     }
 
     private func handleAudioJournalFailure(_ error: PCMJournalWriterError) {

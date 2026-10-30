@@ -363,6 +363,68 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertEqual(try repository.job(id: jobID).state, .interrupted)
     }
 
+    func testAudioRetentionRemovesOnlyExpiredCompletedAudio() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audio-retention-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let oldCompletedID = UUID()
+        let recentCompletedID = UUID()
+        let interruptedID = UUID()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let recentCreatedAt = now.addingTimeInterval(-6 * 24 * 60 * 60)
+        let oldCreatedAt = now.addingTimeInterval(-8 * 24 * 60 * 60)
+        _ = try repository.importLegacyHistory([
+            LegacyTranscriptRecord(
+                id: oldCompletedID,
+                createdAt: oldCreatedAt,
+                transcript: "old complete",
+                languageCode: "de",
+                mode: "finalize"
+            ),
+            LegacyTranscriptRecord(
+                id: recentCompletedID,
+                createdAt: recentCreatedAt,
+                transcript: "recent complete",
+                languageCode: "de",
+                mode: "finalize"
+            )
+        ])
+        try repository.createJob(
+            DictationJob(
+                id: interruptedID,
+                createdAt: oldCreatedAt,
+                updatedAt: oldCreatedAt,
+                state: .interrupted,
+                activeResultRevisionID: nil
+            )
+        )
+
+        for jobID in [oldCompletedID, recentCompletedID, interruptedID] {
+            try Data([1, 2, 3, 4]).write(
+                to: audioDirectory.appendingPathComponent("\(jobID.uuidString).f32"),
+                options: [.atomic]
+            )
+        }
+
+        try DictationRuntime(storageRootDirectory: root)
+            .cleanupCompletedAudioJournals(policy: .sevenDays, now: now)
+
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: audioDirectory.appendingPathComponent("\(oldCompletedID.uuidString).f32").path
+        ))
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: audioDirectory.appendingPathComponent("\(recentCompletedID.uuidString).f32").path
+        ))
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: audioDirectory.appendingPathComponent("\(interruptedID.uuidString).f32").path
+        ))
+    }
+
     private func makeController(
         historyStore: TranscriptHistoryStoring = AppShellTestHistoryStore(loadResult: []),
         clipboard: HistoryClipboardWriting = StubHistoryClipboard(),

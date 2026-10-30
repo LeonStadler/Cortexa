@@ -22,6 +22,7 @@ final class MacAppPreferencesStoreTests: XCTestCase {
         userDefaults.set(true, forKey: "wispr.settings.autoResolveVoiceModelConflicts")
         userDefaults.set("test-model", forKey: "wispr.settings.selectedAIModelID")
         userDefaults.set(85.0, forKey: "wispr.settings.soundEffectsVolume")
+        userDefaults.set(AudioRetentionPolicy.thirtyDays.rawValue, forKey: "wispr.settings.audioRetentionPolicy")
         userDefaults.set(
             try? JSONEncoder().encode([
                 AIRemoteProviderConfiguration.template(for: .ollama)
@@ -42,6 +43,7 @@ final class MacAppPreferencesStoreTests: XCTestCase {
         XCTAssertTrue(snapshot.autoResolveVoiceModelConflicts)
         XCTAssertEqual(snapshot.selectedAIModelID, "test-model")
         XCTAssertEqual(snapshot.soundEffectsVolume, 85)
+        XCTAssertEqual(snapshot.audioRetentionPolicy, .thirtyDays)
         XCTAssertEqual(snapshot.remoteProviders.count, 1)
         XCTAssertEqual(snapshot.selectedRemoteProviderID, snapshot.remoteProviders.first?.id)
     }
@@ -60,6 +62,7 @@ final class MacAppPreferencesStoreTests: XCTestCase {
         XCTAssertEqual(snapshot.selectedLanguage, .german)
         XCTAssertEqual(snapshot.translationOutputMode, .original)
         XCTAssertFalse(snapshot.autoResolveVoiceModelConflicts)
+        XCTAssertEqual(snapshot.audioRetentionPolicy, .immediately)
     }
 }
 #endif

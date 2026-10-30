@@ -101,6 +101,7 @@ protocol DictationRuntimeControlling: AnyObject {
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary]
     func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry]
     func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int
+    func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy)
     func reprocessDictation(jobID: UUID) async throws
     func prepareRuntime()
     func prepareRuntimeIfModelAvailable()
@@ -123,6 +124,7 @@ extension DictationRuntimeControlling {
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary] { [] }
     func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] { [] }
     func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int { 0 }
+    func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {}
     func reprocessDictation(jobID: UUID) async throws {}
 }
 
@@ -656,6 +658,13 @@ final class MacAppState: ObservableObject {
         }
     }
 
+    @Published var audioRetentionPolicy: AudioRetentionPolicy {
+        didSet {
+            userDefaults.set(audioRetentionPolicy.rawValue, forKey: UserDefaultsKeys.audioRetentionPolicy)
+            dictationRuntime.setAudioRetentionPolicy(audioRetentionPolicy)
+        }
+    }
+
     @Published var autoSendAfterPaste: Bool {
         didSet {
             userDefaults.set(autoSendAfterPaste, forKey: UserDefaultsKeys.autoSendAfterPaste)
@@ -1180,6 +1189,7 @@ final class MacAppState: ObservableObject {
         static let soundEffectsEnabled = "wispr.settings.soundEffectsEnabled"
         static let soundEffectsVolume = "wispr.settings.soundEffectsVolume"
         static let historyRetentionPolicy = "wispr.settings.historyRetentionPolicy"
+        static let audioRetentionPolicy = "wispr.settings.audioRetentionPolicy"
         static let autoSendAfterPaste = "wispr.settings.autoSendAfterPaste"
         static let restoreClipboardAfterPaste = "wispr.settings.restoreClipboardAfterPaste"
         static let simulateKeypresses = "wispr.settings.simulateKeypresses"
@@ -1354,6 +1364,7 @@ final class MacAppState: ObservableObject {
         self.soundEffectsEnabled = preferences.soundEffectsEnabled
         self.soundEffectsVolume = preferences.soundEffectsVolume
         self.historyRetentionPolicy = preferences.historyRetentionPolicy
+        self.audioRetentionPolicy = preferences.audioRetentionPolicy
         self.autoSendAfterPaste = preferences.autoSendAfterPaste
         self.restoreClipboardAfterPaste = preferences.restoreClipboardAfterPaste
         self.simulateKeypresses = preferences.simulateKeypresses
@@ -1769,6 +1780,7 @@ final class MacAppState: ObservableObject {
 
         loadSnippets()
         loadDictionary()
+        self.dictationRuntime.setAudioRetentionPolicy(self.audioRetentionPolicy)
         do {
             let interruptedIDs = try self.dictationRuntime.markOrphanedJobsInterrupted()
             if !interruptedIDs.isEmpty {

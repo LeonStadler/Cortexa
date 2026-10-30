@@ -134,29 +134,56 @@ extension SettingsView {
     @ViewBuilder
     var historyRetentionContent: some View {
         if historyHasMatches {
-            LabeledContent {
-                Picker(
-                    text("Verlauf aufbewahren", "Keep history"),
-                    selection: $appState.historyRetentionPolicy
-                ) {
-                    ForEach(HistoryRetentionPolicy.allCases) { policy in
-                        Text(
-                            policy.localizedDisplayName(
-                                interfaceLanguageCode: effectiveLanguage.embeddedInterfaceCode)
-                        ).tag(policy)
+            VStack(alignment: .leading, spacing: 12) {
+                LabeledContent {
+                    Picker(
+                        text("Verlauf aufbewahren", "Keep history"),
+                        selection: $appState.historyRetentionPolicy
+                    ) {
+                        ForEach(HistoryRetentionPolicy.allCases) { policy in
+                            Text(
+                                policy.localizedDisplayName(
+                                    interfaceLanguageCode: effectiveLanguage.embeddedInterfaceCode)
+                            ).tag(policy)
+                        }
                     }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .settingsFormMenuPickerSlot(minWidth: 180)
-            } label: {
-                SettingsFieldLabel(
-                    title: text("Verlauf aufbewahren", "Keep history"),
-                    helpText: text(
-                        "Bereinigt nur den lokalen Transkriptverlauf. Systemdateien oder Roh-Audio werden dabei nicht verändert.",
-                        "Prunes only the local transcript history. System files or raw audio are not changed."
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .settingsFormMenuPickerSlot(minWidth: 180)
+                } label: {
+                    SettingsFieldLabel(
+                        title: text("Verlauf aufbewahren", "Keep history"),
+                        helpText: text(
+                            "Legt fest, wie lange fertige Transkripte in der lokalen History bleiben.",
+                            "Controls how long completed transcripts remain in the local history."
+                        )
                     )
-                )
+                }
+
+                LabeledContent {
+                    Picker(
+                        text("Audio nach Verarbeitung", "Audio after processing"),
+                        selection: $appState.audioRetentionPolicy
+                    ) {
+                        ForEach(AudioRetentionPolicy.allCases) { policy in
+                            Text(
+                                policy.localizedDisplayName(
+                                    interfaceLanguageCode: effectiveLanguage.embeddedInterfaceCode)
+                            ).tag(policy)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .settingsFormMenuPickerSlot(minWidth: 180)
+                } label: {
+                    SettingsFieldLabel(
+                        title: text("Audio nach Verarbeitung", "Audio after processing"),
+                        helpText: text(
+                            "Steuert nur Audio erfolgreicher Diktate. Unterbrochene oder fehlgeschlagene Aufnahmen bleiben bis zur Verarbeitung oder zum Verwerfen erhalten.",
+                            "Applies only to successfully processed dictations. Interrupted or failed recordings remain until processed or discarded."
+                        )
+                    )
+                }
             }
         }
     }
