@@ -8,9 +8,10 @@ import TextTargetMac
 
 final class AudioCaptureBufferGate: @unchecked Sendable {
     enum Reservation: Equatable { case accepted, overflow, closed }
-    private let lock = NSLock()
+    private let lock = NSCondition()
     private let maximumFrames: Int
     private var pendingFrames = 0
+    private var pendingSubmissions = 0
     private var closed = false
 
     init(maximumFrames: Int) { self.maximumFrames = maximumFrames }
@@ -24,7 +25,22 @@ final class AudioCaptureBufferGate: @unchecked Sendable {
             return .overflow
         }
         pendingFrames += frames
+        pendingSubmissions += 1
         return .accepted
+    }
+
+    func submissionFinished() {
+        lock.lock()
+        pendingSubmissions -= 1
+        if pendingSubmissions == 0 { lock.broadcast() }
+        lock.unlock()
+    }
+
+    func closeAndWaitForSubmissions() {
+        lock.lock()
+        closed = true
+        while pendingSubmissions > 0 { lock.wait() }
+        lock.unlock()
     }
 
     func release(frames: Int) {

@@ -45,9 +45,27 @@ final class DictationRuntimeServicesTests: XCTestCase {
         XCTAssertEqual(gate.reserve(frames: 5), .accepted)
         XCTAssertEqual(gate.reserve(frames: 3), .accepted)
         XCTAssertEqual(gate.reserve(frames: 1), .overflow)
+        gate.submissionFinished()
         gate.release(frames: 5)
         XCTAssertEqual(gate.reserve(frames: 1), .closed)
+        gate.submissionFinished()
         gate.release(frames: 3)
+    }
+
+    func testCaptureStopWaitsForAcceptedCallbackToSubmit() {
+        let gate = AudioCaptureBufferGate(maximumFrames: 8)
+        XCTAssertEqual(gate.reserve(frames: 4), .accepted)
+        XCTAssertTrue(gate.close())
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            gate.closeAndWaitForSubmissions()
+            finished.signal()
+        }
+        XCTAssertEqual(finished.wait(timeout: .now() + 0.1), .timedOut)
+        XCTAssertEqual(gate.reserve(frames: 1), .closed)
+        gate.submissionFinished()
+        XCTAssertEqual(finished.wait(timeout: .now() + 2), .success)
+        gate.release(frames: 4)
     }
 
     func testCapturedAudioCopyOwnsNoninterleavedAndInterleavedSamples() throws {

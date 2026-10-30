@@ -377,6 +377,7 @@ final class DictationRuntime: @unchecked Sendable {
     private let audioJournalBatchSampleCount = 16_000
 
     private let audioEngine = AVAudioEngine()
+    private var captureBufferGate: AudioCaptureBufferGate?
     private var converter: AVAudioConverter?
     private var audioPreprocessor = AudioPreprocessor()
     private let sessionState = SynchronizedSessionState()
@@ -2135,6 +2136,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
 
         let bufferGate = AudioCaptureBufferGate(maximumFrames: max(1024, Int(inputFormat.sampleRate * 2)))
+        withSessionLock { captureBufferGate = bufferGate }
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
             guard let self else { return }
@@ -2152,6 +2154,7 @@ final class DictationRuntime: @unchecked Sendable {
             case .accepted:
                 break
             }
+            defer { bufferGate.submissionFinished() }
             let ownedBuffer: AVAudioPCMBuffer
             do {
                 ownedBuffer = try copyCapturedAudio(buffer)
@@ -2180,6 +2183,8 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func stopAudioCapture() {
+        let bufferGate = withSessionLock { captureBufferGate }
+        bufferGate?.closeAndWaitForSubmissions()
         audioEngine.inputNode.removeTap(onBus: 0)
         audioEngine.stop()
         publishDebug("audio.capture.stopped")
