@@ -200,10 +200,7 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             throw ASREngineError.engineNotRunning
         }
 
-        let finalConfig = makeFinalDecodeConfig(from: snapshot.1)
-        emitDebug(
-            "engine.stopStreaming samples=\(snapshot.0.count) beamLive=\(snapshot.1.beamSize) beamFinal=\(finalConfig.beamSize) chunkLive=\(snapshot.1.chunkMilliseconds) chunkFinal=\(finalConfig.chunkMilliseconds)"
-        )
+        let finalConfig = snapshot.1.finalizationConfiguration()
         let final = try transcribe(
             samples: snapshot.0,
             config: finalConfig,
@@ -265,9 +262,22 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
     }
 
     public func transcribeFile(url: URL) async throws -> FinalTranscript {
+        guard let config = stateQueue.sync(execute: { self.config }) else {
+            throw ASREngineError.modelNotLoaded
+        }
+        return try await transcribeFile(url: url, configuration: config)
+    }
+
+    public func transcribeFile(
+        url: URL,
+        configuration: ASRConfig
+    ) async throws -> FinalTranscript {
         let snapshot = stateQueue.sync { () -> (ASRConfig, URL, URL, Int)? in
-            guard let config, let modelPath, let cliPath = resolvedCLIPath else { return nil }
-            return (config, modelPath, cliPath, sessionGeneration)
+            guard let config, config.modelID == configuration.modelID,
+                  config.backend == configuration.backend,
+                  let modelPath, let cliPath = resolvedCLIPath
+            else { return nil }
+            return (configuration, modelPath, cliPath, sessionGeneration)
         }
         guard let snapshot else {
             throw ASREngineError.modelNotLoaded
@@ -455,26 +465,6 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
         }
         let chunkMilliseconds = max(160, config.chunkMilliseconds)
         return max(16_000, Int((Double(chunkMilliseconds) / 1000.0) * 16_000.0))
-    }
-
-    private func makeFinalDecodeConfig(from baseConfig: ASRConfig) -> ASRConfig {
-        let boostedBeam = max(baseConfig.beamSize, baseConfig.latencyProfile == .streaming ? 3 : 5)
-        let boostedChunk = max(
-            baseConfig.chunkMilliseconds,
-            baseConfig.latencyProfile == .streaming ? 420 : 560
-        )
-
-        return ASRConfig(
-            languageHint: baseConfig.languageHint,
-            initialPrompt: baseConfig.initialPrompt,
-            translationMode: baseConfig.translationMode,
-            modelID: baseConfig.modelID,
-            backend: baseConfig.backend,
-            latencyProfile: .quality,
-            threadCount: baseConfig.threadCount,
-            beamSize: boostedBeam,
-            chunkMilliseconds: boostedChunk
-        )
     }
 
     private func makeTempDirectory(prefix: String) throws -> URL {

@@ -32,6 +32,7 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
     private var offset = 0
     private var committed: [WordTiming] = []
     private var language: Language?
+    private var config: ASRCore.ASRConfig?
     private var sequence = 0
     private var partialTask: Task<Void, Never>?
 
@@ -45,6 +46,7 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
             committed = []
             manager = nil
             language = nil
+            self.config = nil
             partialTask?.cancel()
             return generation
         }
@@ -78,6 +80,7 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
             guard generation == preparationGeneration else { return false }
             manager = loaded
             language = selectedLanguage
+            self.config = config
             return true
         }
         guard installed else {
@@ -215,14 +218,27 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
             committed = []
             manager = nil
             language = nil
+            config = nil
             return partialTask
         }
         pending?.cancel()
     }
 
     public func transcribeFile(url: URL) async throws -> FinalTranscript {
+        guard let config = locked({ self.config }) else { throw ASREngineError.modelNotLoaded }
+        return try await transcribeFile(url: url, configuration: config)
+    }
+
+    public func transcribeFile(
+        url: URL,
+        configuration: ASRCore.ASRConfig
+    ) async throws -> FinalTranscript {
         let snapshot = try locked { () throws -> (AsrManager, Language?, UInt64) in
-            guard let manager else { throw ASREngineError.modelNotLoaded }
+            guard let manager,
+                  let storedConfig = config,
+                  storedConfig.modelID == configuration.modelID,
+                  storedConfig.backend == configuration.backend
+            else { throw ASREngineError.modelNotLoaded }
             return (manager, language, generation)
         }
         var state = try TdtDecoderState()

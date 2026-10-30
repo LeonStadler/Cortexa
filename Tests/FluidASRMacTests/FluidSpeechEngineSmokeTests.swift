@@ -161,7 +161,10 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
             }
             await fulfillment(of: [live], timeout: 30)
             try await Task.sleep(for: .milliseconds(750))
-            let final = try await engine.stopStreaming()
+            try await engine.finishStreamingForFileTranscription()
+            let final = try await engine.transcribeFile(
+                url: URL(fileURLWithPath: audio),
+                configuration: config.finalizationConfiguration())
             XCTAssertTrue(final.text.localizedCaseInsensitiveContains(expected), final.text)
             XCTAssertFalse(final.segments.isEmpty)
             let timestamps = partialRecorder.snapshot()

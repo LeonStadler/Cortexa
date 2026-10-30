@@ -26,7 +26,12 @@ final class JournalFinalTranscriptionServiceTests: XCTestCase {
             journalURL: journalURL,
             confirmedSampleCount: Int64(confirmedSamples.count),
             temporaryWAVURL: temporaryWAVURL,
-            audioConfiguration: AudioProcessingConfiguration())
+            audioConfiguration: AudioProcessingConfiguration(),
+            asrConfiguration: ASRConfig(
+                languageHint: "de",
+                modelID: "test-model",
+                backend: .whisperCpp,
+                latencyProfile: .streaming))
 
         XCTAssertTrue(engine.didFinishStreaming)
         XCTAssertTrue(engine.didTranscribeFile)
@@ -59,5 +64,12 @@ private final class JournalFinalTranscriptionTestEngine: SpeechRecognitionEngine
         didTranscribeFile = true
         transcribedURL = url
         return FinalTranscript(text: "journal result", segments: [], language: "de")
+    }
+
+    func transcribeFile(url: URL, configuration: ASRConfig) async throws -> FinalTranscript {
+        XCTAssertEqual(configuration.latencyProfile, .quality)
+        XCTAssertEqual(configuration.beamSize, 3)
+        XCTAssertEqual(configuration.chunkMilliseconds, 420)
+        return try await transcribeFile(url: url)
     }
 }

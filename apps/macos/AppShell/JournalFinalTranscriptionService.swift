@@ -8,7 +8,8 @@ struct JournalFinalTranscriptionService {
         journalURL: URL,
         confirmedSampleCount: Int64,
         temporaryWAVURL: URL,
-        audioConfiguration: AudioProcessingConfiguration
+        audioConfiguration: AudioProcessingConfiguration,
+        asrConfiguration: ASRConfig
     ) async throws -> FinalTranscript {
         try await engine.finishStreamingForFileTranscription()
         try PCMJournalWAVConverter.convert(
@@ -17,6 +18,8 @@ struct JournalFinalTranscriptionService {
             destinationURL: temporaryWAVURL,
             audioConfiguration: audioConfiguration,
             encoding: .float32)
-        return try await engine.transcribeFile(url: temporaryWAVURL)
+        return try await engine.transcribeFile(
+            url: temporaryWAVURL,
+            configuration: asrConfiguration.finalizationConfiguration())
     }
 }

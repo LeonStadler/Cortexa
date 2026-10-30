@@ -754,7 +754,9 @@ final class DictationRuntime: @unchecked Sendable {
             defer { engine.releaseResources() }
             try await engine.prepare(modelAt: modelURL, config: config)
             try Task.checkCancellation()
-            let recognition = try await engine.transcribeFile(url: temporaryWAVURL)
+            let recognition = try await engine.transcribeFile(
+                url: temporaryWAVURL,
+                configuration: config)
             var transcript = normalizeText(recognition.text)
             let snapshot = sourceAttempt.configuration
             let locale = reprocessingLocale(snapshot.languageCode)
@@ -1086,14 +1088,15 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func transcribeFinalizedAudioJournal() async throws -> FinalTranscript {
-        guard let (repository, jobID, attemptID, engine) = withSessionLock({ () -> (
-            any DictationJobRepository, UUID, UUID, any SpeechRecognitionEngine
+        guard let (repository, jobID, attemptID, engine, asrConfig) = withSessionLock({ () -> (
+            any DictationJobRepository, UUID, UUID, any SpeechRecognitionEngine, ASRConfig
         )? in
             guard let repository = jobRepository,
                   let jobID = activeJobID,
-                  let attemptID = activeAttemptID
+                  let attemptID = activeAttemptID,
+                  let asrConfig = loadedConfig
             else { return nil }
-            return (repository, jobID, attemptID, speechRecognitionEngine)
+            return (repository, jobID, attemptID, speechRecognitionEngine, asrConfig)
         }) else {
             throw DictationRuntimeError.invalidAudioPipeline
         }
@@ -1121,7 +1124,8 @@ final class DictationRuntime: @unchecked Sendable {
                 inputLevelCompensationEnabled: savedAudio.inputLevelCompensationEnabled,
                 silenceRemovalEnabled: savedAudio.silenceRemovalEnabled,
                 dynamicNormalizationEnabled: savedAudio.dynamicNormalizationEnabled,
-                noiseSuppressionLevel: savedAudio.noiseSuppressionLevel))
+                noiseSuppressionLevel: savedAudio.noiseSuppressionLevel),
+            asrConfiguration: asrConfig)
     }
 
     private func finishJournalAndClearSession() {

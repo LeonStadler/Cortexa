@@ -52,6 +52,24 @@ public struct ASRConfig: Sendable, Codable, Equatable {
         self.beamSize = beamSize ?? (latencyProfile == .streaming ? 1 : 5)
         self.chunkMilliseconds = chunkMilliseconds ?? (latencyProfile == .streaming ? 280 : 600)
     }
+
+    public func finalizationConfiguration() -> ASRConfig {
+        let boostedBeam = max(beamSize, latencyProfile == .streaming ? 3 : 5)
+        let boostedChunk = max(
+            chunkMilliseconds,
+            latencyProfile == .streaming ? 420 : 560)
+        return ASRConfig(
+            languageHint: languageHint,
+            initialPrompt: initialPrompt,
+            translationMode: translationMode,
+            modelID: modelID,
+            backend: backend,
+            maximumRecordingDurationSeconds: maximumRecordingDurationSeconds,
+            latencyProfile: .quality,
+            threadCount: threadCount,
+            beamSize: boostedBeam,
+            chunkMilliseconds: boostedChunk)
+    }
 }
 
 public struct PartialTranscript: Sendable, Equatable {

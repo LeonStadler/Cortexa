@@ -18,6 +18,7 @@ public protocol SpeechRecognitionEngine: AnyObject {
     func cancelStreaming()
     func releaseResources()
     func transcribeFile(url: URL) async throws -> FinalTranscript
+    func transcribeFile(url: URL, configuration: ASRConfig) async throws -> FinalTranscript
     var onFailure: ((Error) -> Void)? { get set }
     var onDiagnostic: ((String) -> Void)? { get set }
     var onPartial: ((PartialTranscript) -> Void)? { get set }
