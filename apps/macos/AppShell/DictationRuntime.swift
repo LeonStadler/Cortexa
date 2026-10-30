@@ -410,6 +410,7 @@ final class DictationRuntime: @unchecked Sendable {
     private var lastRecoverableInsertDiagnosticAt: Date?
     private var liveAIProcessingCooldownUntil: Date?
     private var liveInsertionGeneration: UInt64 = 0
+    private var latestLiveInsertionVersion: LiveInsertionVersion?
     private var liveInsertionSubmissionTask: Task<Void, Never>?
     private lazy var liveInsertionCoordinator = LiveInsertionCoordinator(
         process: { [weak self] request in
@@ -1776,7 +1777,14 @@ final class DictationRuntime: @unchecked Sendable {
                     stage: .live
                 )
                 let generation = self.withSessionLock {
-                    self.liveInsertionGeneration
+                    let currentGeneration = self.liveInsertionGeneration
+                    let version = LiveInsertionVersion(
+                        generation: currentGeneration,
+                        sequence: UInt64(max(partial.sequenceNumber, 0)))
+                    if self.latestLiveInsertionVersion.map({ $0.generation == currentGeneration && $0.sequence >= version.sequence }) != true {
+                        self.latestLiveInsertionVersion = version
+                    }
+                    return currentGeneration
                 }
                 let request = LiveInsertionRequest(
                     generation: generation,
@@ -2724,6 +2732,7 @@ final class DictationRuntime: @unchecked Sendable {
                 }
                 let shouldInsert = self.withSessionLock {
                     self.liveInsertionGeneration == result.generation
+                        && self.latestLiveInsertionVersion?.accepts(result) == true
                         && self.isRunning
                         && self.runningMode == .streaming
                 }
@@ -2834,6 +2843,7 @@ final class DictationRuntime: @unchecked Sendable {
     private func invalidateLiveInsertionTasks() {
         withSessionLock {
             liveInsertionGeneration += 1
+            latestLiveInsertionVersion = nil
         }
     }
 
@@ -2911,6 +2921,7 @@ final class DictationRuntime: @unchecked Sendable {
             self.lastLiveAIFailureMessage = nil
             self.pendingStreamingInsertionTask = nil
             self.liveInsertionGeneration += 1
+            self.latestLiveInsertionVersion = nil
             self.speechActivityDetected = false
             self.speechChunkStreak = 0
             self.maxObservedRMS = 0

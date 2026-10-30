@@ -12,6 +12,15 @@ struct LiveInsertionResult: Equatable, Sendable {
     let text: String
 }
 
+struct LiveInsertionVersion: Equatable, Sendable {
+    let generation: UInt64
+    let sequence: UInt64
+
+    func accepts(_ result: LiveInsertionResult) -> Bool {
+        generation == result.generation && sequence == result.sequence
+    }
+}
+
 actor LiveInsertionCoordinator {
     typealias Processor = @Sendable (LiveInsertionRequest) async -> LiveInsertionResult
     typealias Delivery = @Sendable (LiveInsertionResult) async -> Void

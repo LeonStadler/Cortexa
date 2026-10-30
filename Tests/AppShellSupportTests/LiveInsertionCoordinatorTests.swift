@@ -2,6 +2,14 @@ import XCTest
 @testable import AppShellSupport
 
 final class LiveInsertionCoordinatorTests: XCTestCase {
+    func testDeliveryVersionRejectsSupersededSequenceAndOldGeneration() {
+        let latest = LiveInsertionVersion(generation: 3, sequence: 9)
+
+        XCTAssertTrue(latest.accepts(LiveInsertionResult(generation: 3, sequence: 9, text: "current")))
+        XCTAssertFalse(latest.accepts(LiveInsertionResult(generation: 3, sequence: 8, text: "stale")))
+        XCTAssertFalse(latest.accepts(LiveInsertionResult(generation: 2, sequence: 9, text: "old session")))
+    }
+
     func testNewerPartialSupersedesAnOlderSlowAIResult() async {
         let firstStarted = LiveInsertionTestLatch()
         let releaseFirst = LiveInsertionTestLatch()
