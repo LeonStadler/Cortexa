@@ -470,9 +470,15 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
     /// IDs are preserved, and the transaction marker makes retries idempotent.
     public func importLegacyHistory(_ records: [LegacyTranscriptRecord]) throws -> Int {
         try withLock {
-            if try legacyHistoryImportExists() { return 0 }
             try execute("BEGIN IMMEDIATE", operation: "begin legacy history import")
             do {
+                if try legacyHistoryImportExists() {
+                    for record in records {
+                        try validatePreviouslyImportedLegacyTranscript(record)
+                    }
+                    try execute("COMMIT", operation: "verify legacy history import")
+                    return 0
+                }
                 var importedCount = 0
                 for record in records {
                     if try insertLegacyTranscript(record) { importedCount += 1 }
@@ -628,6 +634,36 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         let result = sqlite3_step(statement)
         guard result == SQLITE_ROW || result == SQLITE_DONE else { throw databaseError("check legacy import") }
         return result == SQLITE_ROW
+    }
+
+    private func validatePreviouslyImportedLegacyTranscript(_ record: LegacyTranscriptRecord) throws {
+        let transcript = record.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !transcript.isEmpty else { return }
+        let statement = try prepare("""
+            SELECT result_revisions.transcript, result_revisions.created_at,
+                   attempts.pipeline, attempts.config_snapshot
+            FROM jobs
+            JOIN result_revisions ON result_revisions.job_id = jobs.id
+            JOIN attempts ON attempts.id = result_revisions.attempt_id
+            WHERE jobs.id = ? AND jobs.state != 'deleting'
+            """)
+        defer { sqlite3_finalize(statement) }
+        try bind(record.id.uuidString, at: 1, to: statement, operation: "verify legacy transcript id")
+        let expectedPipeline = record.mode == "streaming" ? DictationPipeline.live : .finalize
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { break }
+            guard result == SQLITE_ROW else { throw databaseError("verify legacy transcript") }
+            guard text(statement, column: 0) == transcript,
+                  abs(sqlite3_column_double(statement, 1) - record.createdAt.timeIntervalSince1970) < 5,
+                  text(statement, column: 2) == expectedPipeline.rawValue,
+                  let snapshotData = blob(statement, column: 3)
+            else { continue }
+            let snapshot = try JSONDecoder().decode(DictationConfigurationSnapshot.self, from: snapshotData)
+            if snapshot.languageCode == record.languageCode { return }
+        }
+        throw JobPersistenceError.invalidData(
+            "Der alte Verlauf enthält einen neuen oder abweichenden Eintrag (\(record.id.uuidString)). Die Quelldatei bleibt erhalten; ein Abgleich ist erforderlich.")
     }
 
     private func insertLegacyTranscript(_ record: LegacyTranscriptRecord) throws -> Bool {

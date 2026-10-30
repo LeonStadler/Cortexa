@@ -350,3 +350,20 @@ public enum JobPersistenceError: Error, Equatable, Sendable {
     case transactionRollbackFailed(originalError: String, rollbackError: String)
     case invalidData(String)
 }
+
+extension JobPersistenceError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case let .database(code, message, operation):
+            return "Datenbankfehler bei \(operation) (\(code)): \(message)"
+        case let .notFound(entity, id):
+            return "\(entity) \(id.uuidString) wurde nicht gefunden."
+        case let .idempotencyConflict(entity, id):
+            return "Widersprüchliche Daten für \(entity) \(id.uuidString)."
+        case let .transactionRollbackFailed(originalError, rollbackError):
+            return "Datenbankvorgang fehlgeschlagen: \(originalError). Rollback fehlgeschlagen: \(rollbackError)"
+        case let .invalidData(message):
+            return message
+        }
+    }
+}

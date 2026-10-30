@@ -58,6 +58,36 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(try repository.resultRevisions(jobID: job.id).first?.transcript, "canonical text")
     }
 
+    func testRepeatedLegacyImportRejectsOldWriterChangesAndAcceptsPriorRevision() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let record = LegacyTranscriptRecord(
+            id: UUID(), createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            transcript: "Original", languageCode: "de", mode: "finalize")
+        XCTAssertEqual(try repository.importLegacyHistory([record]), 1)
+        let source = try XCTUnwrap(repository.listAttempts(jobID: record.id).first)
+        let attempt = DictationProcessingAttempt(
+            id: UUID(), jobID: record.id, pipeline: .reprocess, state: .running,
+            configuration: source.configuration, createdAt: Date(), updatedAt: Date(),
+            checkpointStage: "asr", checkpointOffset: 0, failureMessage: nil)
+        try repository.beginAttempt(attempt, updatedAt: Date())
+        _ = try repository.appendResultRevision(
+            jobID: record.id, attemptID: attempt.id, transcript: "Aktuelle Version", createdAt: Date())
+
+        XCTAssertEqual(try repository.importLegacyHistory([record]), 0)
+        let changed = LegacyTranscriptRecord(
+            id: record.id, createdAt: record.createdAt, transcript: "Ältere App hat dies geändert",
+            languageCode: record.languageCode, mode: record.mode)
+        let newRecord = LegacyTranscriptRecord(
+            id: UUID(), createdAt: record.createdAt, transcript: "Neuer alter Eintrag",
+            languageCode: record.languageCode, mode: record.mode)
+        XCTAssertThrowsError(try repository.importLegacyHistory([changed]))
+        XCTAssertThrowsError(try repository.importLegacyHistory([newRecord]))
+        let revisions = try repository.resultRevisions(jobID: record.id)
+        XCTAssertEqual(revisions.count, 2)
+        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "Aktuelle Version")
+        XCTAssertThrowsError(try repository.job(id: newRecord.id))
+    }
+
     func testJobsAndAttemptsSurviveCloseAndReopen() throws {
         let databaseURL = try temporaryDatabaseURL()
         let job = makeJob()

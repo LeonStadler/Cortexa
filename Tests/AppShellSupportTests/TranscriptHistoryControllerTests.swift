@@ -116,6 +116,41 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertEqual(store.retiredLegacyHistoryCallCount, 1)
     }
 
+    func testLegacyFileChangedByOlderAppIsPreservedAfterPriorImport() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("history-old-writer-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let sourceURL = AppShellStoragePaths.historyStorageURL(rootDirectory: root)
+        let runtime = DictationRuntime(storageRootDirectory: root)
+        let id = UUID()
+        let original = TranscriptHistoryEntry(
+            id: id, createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            text: "Original", languageCode: "de", mode: "finalize")
+        _ = try runtime.importLegacyHistoryEntries([original])
+        let changed = TranscriptHistoryEntry(
+            id: id, createdAt: original.createdAt,
+            text: "Änderung der alten App", languageCode: "de", mode: "finalize")
+        let sourceData = try JSONEncoder().encode([changed])
+        try sourceData.write(to: sourceURL)
+        var history: [TranscriptHistoryEntry] = []
+        var diagnostics: [String] = []
+        let controller = makeController(
+            historyStore: TranscriptHistoryStore(fileURL: sourceURL),
+            currentTranscriptHistory: { history },
+            setTranscriptHistory: { history = $0 },
+            loadPersistentHistory: { try runtime.loadCompletedHistoryEntries() },
+            importLegacyHistory: { try runtime.importLegacyHistoryEntries($0) },
+            appendDiagnostic: { diagnostics.append($0) })
+
+        controller.loadHistory()
+
+        XCTAssertEqual(try Data(contentsOf: sourceURL), sourceData)
+        XCTAssertEqual(history, [changed])
+        XCTAssertEqual(try runtime.loadCompletedHistoryEntries().map(\.text), ["Original"])
+        XCTAssertTrue(diagnostics.contains { $0.contains("Abgleich ist erforderlich") })
+    }
+
     func testLoadHistoryReconcilesCompletedJobResultsAndUsesPersistentTextAsCanonical() {
         let sharedID = UUID()
         let savedEntry = TranscriptHistoryEntry(
