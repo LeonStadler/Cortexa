@@ -8,6 +8,7 @@ public protocol DictationJobRepository: Sendable {
     func beginAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws
     func job(id: UUID) throws -> DictationJob
     func listJobs(limit: Int) throws -> [DictationJob]
+    func interruptOrphanedJobs(updatedAt: Date) throws -> [UUID]
     func beginJobDeletion(id: UUID, updatedAt: Date) throws
     func updateJob(_ job: DictationJob) throws
     func createAttempt(_ attempt: DictationProcessingAttempt) throws
@@ -206,6 +207,55 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             try stepDone(statement, operation: "update job")
             guard sqlite3_changes(database) == 1 else {
                 throw JobPersistenceError.notFound(entity: "job", id: job.id)
+            }
+        }
+    }
+
+    public func interruptOrphanedJobs(updatedAt: Date) throws -> [UUID] {
+        try withLock {
+            try execute("BEGIN IMMEDIATE", operation: "begin interrupted job recovery")
+            do {
+                let query = try prepare("""
+                    SELECT id FROM jobs WHERE state IN ('capturing', 'processing')
+                    OR (state = 'interrupted' AND EXISTS
+                        (SELECT 1 FROM attempts WHERE attempts.job_id = jobs.id AND state IN ('running', 'queued')))
+                    ORDER BY created_at DESC, id
+                    """)
+                defer { sqlite3_finalize(query) }
+                var ids: [UUID] = []
+                while true {
+                    let result = sqlite3_step(query)
+                    if result == SQLITE_DONE { break }
+                    guard result == SQLITE_ROW, let id = uuid(query, column: 0) else {
+                        throw JobPersistenceError.invalidData("Ungültige Job-ID beim Wiederherstellen.")
+                    }
+                    ids.append(id)
+                }
+                let attempts = try prepare("""
+                    UPDATE attempts SET state = 'interrupted', updated_at = MAX(updated_at, ?)
+                    WHERE state IN ('running', 'queued') AND job_id IN
+                        (SELECT id FROM jobs WHERE state IN ('capturing', 'processing', 'interrupted'))
+                    """)
+                defer { sqlite3_finalize(attempts) }
+                sqlite3_bind_double(attempts, 1, updatedAt.timeIntervalSince1970)
+                try stepDone(attempts, operation: "interrupt orphaned attempts")
+                let jobs = try prepare("""
+                    UPDATE jobs SET state = 'interrupted', updated_at = MAX(updated_at, ?)
+                    WHERE state IN ('capturing', 'processing')
+                    """)
+                defer { sqlite3_finalize(jobs) }
+                sqlite3_bind_double(jobs, 1, updatedAt.timeIntervalSince1970)
+                try stepDone(jobs, operation: "interrupt orphaned jobs")
+                try execute("COMMIT", operation: "commit interrupted job recovery")
+                return ids
+            } catch let operationError {
+                do { try execute("ROLLBACK", operation: "rollback interrupted job recovery") }
+                catch let rollbackError {
+                    throw JobPersistenceError.transactionRollbackFailed(
+                        originalError: String(describing: operationError),
+                        rollbackError: String(describing: rollbackError))
+                }
+                throw operationError
             }
         }
     }

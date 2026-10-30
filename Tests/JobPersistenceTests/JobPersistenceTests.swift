@@ -4,6 +4,44 @@ import XCTest
 @testable import JobPersistence
 
 final class JobPersistenceTests: XCTestCase {
+    func testStartupRecoveryIncludesJobsOlderThanTenThousandEntries() throws {
+        let url = try temporaryDatabaseURL()
+        let repository = try SQLiteDictationJobRepository(databaseURL: url)
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        let sql = """
+            WITH RECURSIVE numbers(n) AS (VALUES(0) UNION ALL SELECT n + 1 FROM numbers WHERE n < 10000)
+            INSERT INTO jobs(id, created_at, updated_at, state, active_result_revision_id)
+            SELECT printf('00000000-0000-0000-0000-%012d', n), n, n,
+                   CASE WHEN n = 0 THEN 'capturing' ELSE 'completed' END, NULL FROM numbers;
+            """
+        XCTAssertEqual(sqlite3_exec(database, sql, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+        let oldID = try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000000"))
+
+        XCTAssertEqual(try repository.interruptOrphanedJobs(updatedAt: Date()), [oldID])
+        XCTAssertEqual(try repository.job(id: oldID).state, .interrupted)
+        XCTAssertTrue(try repository.interruptOrphanedJobs(updatedAt: Date()).isEmpty)
+    }
+
+    func testStartupRecoveryRollsBackJobWhenAttemptUpdateFails() throws {
+        let url = try temporaryDatabaseURL()
+        let repository = try SQLiteDictationJobRepository(databaseURL: url)
+        var job = makeJob()
+        job.state = .capturing
+        let attempt = makeAttempt(jobID: job.id)
+        try repository.createJobAndAttempt(job: job, attempt: attempt)
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        XCTAssertEqual(sqlite3_exec(database, "CREATE TRIGGER fail_recovery BEFORE UPDATE ON attempts BEGIN SELECT RAISE(ABORT, 'injected'); END;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+
+        XCTAssertThrowsError(try repository.interruptOrphanedJobs(updatedAt: Date()))
+        XCTAssertEqual(try repository.job(id: job.id).state, .capturing)
+        XCTAssertEqual(try repository.attempt(id: attempt.id).state, .running)
+    }
     func testNewerDatabaseIsRejectedWithoutChangingItsBytes() throws {
         let url = try temporaryDatabaseURL()
         var database: OpaquePointer?

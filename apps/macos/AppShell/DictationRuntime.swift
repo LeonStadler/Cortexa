@@ -724,27 +724,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func markOrphanedJobsInterrupted() throws -> [UUID] {
-        let repository = try openJobRepository()
-        let jobs = try repository.listJobs(limit: 10_000)
-        var interruptedIDs: [UUID] = []
-        for var job in jobs where
-            job.state == .capturing || job.state == .processing || job.state == .interrupted
-        {
-            if job.state == .capturing || job.state == .processing {
-                job.state = .interrupted
-                job.updatedAt = Date()
-                try repository.updateJob(job)
-                interruptedIDs.append(job.id)
-            }
-            for var attempt in try repository.listAttempts(jobID: job.id)
-            where attempt.state == .running || attempt.state == .queued {
-                attempt.state = .interrupted
-                attempt.updatedAt = Date()
-                try repository.updateAttempt(attempt)
-                if !interruptedIDs.contains(job.id) { interruptedIDs.append(job.id) }
-            }
-        }
-        return interruptedIDs
+        try openJobRepository().interruptOrphanedJobs(updatedAt: Date())
     }
 
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary] {
