@@ -39,6 +39,22 @@ enum AppShellStoragePaths {
             .appendingPathComponent("transcript-history.json", isDirectory: false)
     }
 
+    static func dictationJobsDatabaseURL(
+        fileManager: FileManager = .default,
+        rootDirectory: URL? = nil
+    ) -> URL {
+        appSupportDirectory(fileManager: fileManager, rootDirectory: rootDirectory)
+            .appendingPathComponent("dictation-jobs.sqlite", isDirectory: false)
+    }
+
+    static func audioJournalDirectoryURL(
+        fileManager: FileManager = .default,
+        rootDirectory: URL? = nil
+    ) -> URL {
+        appSupportDirectory(fileManager: fileManager, rootDirectory: rootDirectory)
+            .appendingPathComponent("dictation-audio", isDirectory: true)
+    }
+
     static func dictionaryStorageURL(
         fileManager: FileManager = .default,
         rootDirectory: URL? = nil

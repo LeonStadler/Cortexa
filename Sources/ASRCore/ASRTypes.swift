@@ -118,9 +118,11 @@ public enum AudioInterruptionEvent: Sendable, Equatable {
     case routeChanged(description: String)
 }
 
-public enum WhisperEngineError: Error, LocalizedError {
+public enum ASREngineError: Error, LocalizedError {
     case modelNotLoaded
+    case unsupportedModel(String)
     case engineAlreadyRunning
+    case engineBusy
     case engineNotRunning
     case invalidAudioBuffer
     case recordingDurationExceeded(seconds: Int)
@@ -130,8 +132,12 @@ public enum WhisperEngineError: Error, LocalizedError {
         switch self {
         case .modelNotLoaded:
             return "No model has been loaded."
+        case let .unsupportedModel(modelID):
+            return "The selected ASR adapter does not support model \(modelID)."
         case .engineAlreadyRunning:
             return "Streaming already started."
+        case .engineBusy:
+            return "A previous inference operation is still winding down. Try again shortly."
         case .engineNotRunning:
             return "Streaming has not been started."
         case .invalidAudioBuffer:

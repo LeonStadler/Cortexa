@@ -5,7 +5,7 @@ let package = Package(
     name: "WisprLocal",
     defaultLocalization: "en",
     platforms: [
-        .macOS(.v14),
+        .macOS(.v26),
         .iOS(.v17)
     ],
     products: [
@@ -55,6 +55,7 @@ let package = Package(
                 "AudioCore",
                 "CapabilityCore",
                 "SessionCore",
+                "JobPersistence",
                 "SnippetCore",
                 "TextTargetMac"
             ],
@@ -99,7 +100,7 @@ let package = Package(
         ),
         .testTarget(
             name: "AppShellSupportTests",
-            dependencies: ["AppShellSupport"]
+            dependencies: ["AppShellSupport", "JobPersistence"]
         )
     ],
     swiftLanguageModes: [.v5]

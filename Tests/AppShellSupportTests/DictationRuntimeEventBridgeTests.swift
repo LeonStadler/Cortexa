@@ -145,6 +145,7 @@ private final class BridgeTestRuntime: DictationRuntimeControlling {
     var onPermissionInteractionFinished: (() -> Void)?
 
     func releaseModelBeforeRemoval(modelID: String) throws {}
+    func deleteHistoryJob(id: UUID) throws {}
     func prepareRuntime() {}
     func prepareRuntimeIfModelAvailable() {}
     func setVoiceModelActiveDuration(_ duration: VoiceModelActiveDuration) {}

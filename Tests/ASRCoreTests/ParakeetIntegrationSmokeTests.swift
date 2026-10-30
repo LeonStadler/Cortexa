@@ -36,7 +36,7 @@ final class ParakeetIntegrationSmokeTests: XCTestCase {
             latencyProfile: .quality
         )
 
-        try engine.loadModel(at: modelURL, config: config)
+        try await engine.prepare(modelAt: modelURL, config: config)
         let transcript = try await engine.transcribeFile(url: audioURL)
         let normalizedTranscript = transcript.text.lowercased()
 

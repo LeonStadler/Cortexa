@@ -17,10 +17,11 @@ func makeStreamingWindowUpdate(
     return (committed + newlyCommitted, words.filter { $0.endTime > newBoundary }, Int(newBoundary * 16_000))
 }
 
-public final class FluidSpeechEngine: WhisperEngine, @unchecked Sendable {
+public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendable {
     public var onPartial: ((PartialTranscript) -> Void)?
     public var onFinalSegment: ((FinalSegment) -> Void)?
     public var onFailure: ((Error) -> Void)?
+    public var onDiagnostic: ((String) -> Void)?
     private let lock = NSLock()
     private var manager: AsrManager?
     private var samples: [Float] = []
@@ -36,32 +37,60 @@ public final class FluidSpeechEngine: WhisperEngine, @unchecked Sendable {
 
     public init() {}
 
-    public func loadModel(at path: URL, config: ASRCore.ASRConfig) throws {
+    public func prepare(modelAt path: URL, config: ASRCore.ASRConfig) async throws {
+        let preparationGeneration = locked { () -> UInt64 in
+            generation &+= 1
+            running = false
+            samples = []
+            committed = []
+            manager = nil
+            language = nil
+            partialTask?.cancel()
+            return generation
+        }
+
         let version: AsrModelVersion
         switch config.modelID {
         case "fermion.phonon2": version = .phonon2
         case "moondream.parakeet-redux": version = .redux
-        default: throw WhisperEngineError.modelNotLoaded
+        default: throw ASREngineError.unsupportedModel(config.modelID)
         }
-        let models = try AsrModels.loadLocal(from: path, version: version)
-        let loaded = AsrManager(models: models)
-        locked { manager = loaded; language = config.languageHint.flatMap(Language.init(rawValue:)) }
-    }
-
-    public func prepareForInference() async throws {
-        let snapshot = try locked { () throws -> (AsrManager, Language?) in
-            guard let manager else { throw WhisperEngineError.modelNotLoaded }
-            return (manager, language)
+        let loaded: AsrManager
+        do {
+            let models = try AsrModels.loadLocal(from: path, version: version)
+            loaded = AsrManager(models: models)
+        } catch {
+            guard locked({ generation == preparationGeneration }) else { throw CancellationError() }
+            throw error
         }
+        let selectedLanguage = config.languageHint.flatMap(Language.init(rawValue:))
+        guard locked({ generation == preparationGeneration }) else { throw CancellationError() }
         var state = try TdtDecoderState()
-        _ = try await snapshot.0.transcribe(
-            [Float](repeating: 0, count: 16_000), decoderState: &state, language: snapshot.1)
+        do {
+            _ = try await loaded.transcribe(
+                [Float](repeating: 0, count: 16_000), decoderState: &state, language: selectedLanguage)
+        } catch {
+            guard locked({ generation == preparationGeneration }) else { throw CancellationError() }
+            throw error
+        }
+        try Task.checkCancellation()
+        let installed = locked { () -> Bool in
+            guard generation == preparationGeneration else { return false }
+            manager = loaded
+            language = selectedLanguage
+            return true
+        }
+        guard installed else {
+            throw CancellationError()
+        }
+        onDiagnostic?("FluidAudio model prepared: \(config.modelID)")
     }
 
     public func startStreaming() throws {
         try locked {
-            guard manager != nil else { throw WhisperEngineError.modelNotLoaded }
-            guard !running else { throw WhisperEngineError.engineAlreadyRunning }
+            guard manager != nil else { throw ASREngineError.modelNotLoaded }
+            guard !running else { throw ASREngineError.engineAlreadyRunning }
+            guard !decoding else { throw ASREngineError.engineBusy }
             generation &+= 1
             running = true
             samples = []; committed = []; offset = 0; lastDecodedCount = 0; sequence = 0
@@ -69,9 +98,9 @@ public final class FluidSpeechEngine: WhisperEngine, @unchecked Sendable {
     }
 
     public func pushAudioPCM16kMono(_ buffer: UnsafePointer<Float>, frameCount: Int) throws {
-        guard frameCount > 0 else { throw WhisperEngineError.invalidAudioBuffer }
+        guard frameCount > 0 else { throw ASREngineError.invalidAudioBuffer }
         let shouldDecode = try locked {
-            guard running else { throw WhisperEngineError.engineNotRunning }
+            guard running else { throw ASREngineError.engineNotRunning }
             samples.append(contentsOf: UnsafeBufferPointer(start: buffer, count: frameCount))
             return !decoding && samples.count - offset >= 16_000 && samples.count - lastDecodedCount >= 8_000
         }
@@ -117,18 +146,24 @@ public final class FluidSpeechEngine: WhisperEngine, @unchecked Sendable {
                 if locked({ running && generation == snapshot.2 }) { onFailure?(error) }
             }
             let shouldScheduleNext = locked {
+                guard generation == snapshot.2 else { return false }
                 decoding = false
                 return running && samples.count - offset >= 16_000
                     && samples.count - lastDecodedCount >= 8_000
             }
             if shouldScheduleNext { schedulePartial() }
         }
-        locked { partialTask = task }
+        let accepted = locked { () -> Bool in
+            guard generation == snapshot.2 else { return false }
+            partialTask = task
+            return true
+        }
+        if !accepted { task.cancel() }
     }
 
     public func stopStreaming() async throws -> FinalTranscript {
         let snapshot = try locked { () -> (AsrManager, [Float], UInt64, Language?) in
-            guard running, let manager else { throw WhisperEngineError.engineNotRunning }
+            guard running, let manager else { throw ASREngineError.engineNotRunning }
             running = false
             return (manager, samples, generation, language)
         }
@@ -142,13 +177,44 @@ public final class FluidSpeechEngine: WhisperEngine, @unchecked Sendable {
     }
 
     public func resetStreaming() {
-        locked { generation &+= 1; running = false; samples = []; committed = [] }
+        let pending = locked { () -> Task<Void, Never>? in
+            generation &+= 1
+            running = false
+            samples = []
+            committed = []
+            return partialTask
+        }
+        pending?.cancel()
+    }
+
+    public func cancelStreaming() {
+        resetStreaming()
+    }
+
+    public func releaseResources() {
+        let pending = locked { () -> Task<Void, Never>? in
+            generation &+= 1
+            running = false
+            samples = []
+            committed = []
+            manager = nil
+            language = nil
+            return partialTask
+        }
+        pending?.cancel()
     }
 
     public func transcribeFile(url: URL) async throws -> FinalTranscript {
-        guard let manager = locked({ manager }) else { throw WhisperEngineError.modelNotLoaded }
+        let snapshot = try locked { () throws -> (AsrManager, Language?, UInt64) in
+            guard let manager else { throw ASREngineError.modelNotLoaded }
+            return (manager, language, generation)
+        }
         var state = try TdtDecoderState()
-        return transcript(try await manager.transcribe(url, decoderState: &state, language: locked({ language })))
+        let result = try await snapshot.0.transcribe(url, decoderState: &state, language: snapshot.1)
+        guard locked({ generation == snapshot.2 && manager != nil }) else {
+            throw CancellationError()
+        }
+        return transcript(result)
     }
 
     private func transcript(_ result: ASRResult) -> FinalTranscript {

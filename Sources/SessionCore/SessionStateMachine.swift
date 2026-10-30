@@ -13,31 +13,52 @@ public enum SessionState: Equatable, Sendable {
     case finalizing
     case inserting
     case completed
+    case cancelled
     case error(recoverable: Bool, message: String)
 }
 
 public enum SessionEvent: Sendable {
-    case startRequested(mode: SessionMode)
-    case targetCaptured(bindingID: UUID)
-    case audioChunk
-    case partialSegment(text: String)
-    case stableCommit(committedPrefix: String, tail: String)
-    case stopRequested
-    case finalSegment(text: String)
-    case insertSucceeded(operationID: UUID)
-    case insertFailed(operationID: UUID, reason: String)
-    case permissionChanged(granted: Bool)
-    case audioInterrupted(reason: String)
+    case startRequested(sessionID: UUID, mode: SessionMode)
+    case targetCaptured(sessionID: UUID, bindingID: UUID)
+    case targetAvailabilityChanged(sessionID: UUID, bindingID: UUID?)
+    case modeResolved(sessionID: UUID, mode: SessionMode)
+    case recordingStarted(sessionID: UUID)
+    case audioChunk(sessionID: UUID)
+    case partialSegment(sessionID: UUID, text: String)
+    case stableCommit(sessionID: UUID, committedPrefix: String, tail: String)
+    case stopRequested(sessionID: UUID)
+    case cancelRequested(sessionID: UUID)
+    case finalSegment(sessionID: UUID, text: String)
+    case insertSucceeded(sessionID: UUID, operationID: UUID)
+    case insertFailed(sessionID: UUID, operationID: UUID, reason: String)
+    case permissionChanged(sessionID: UUID, granted: Bool)
+    case audioInterrupted(sessionID: UUID, reason: String)
+    case sessionFailed(sessionID: UUID, reason: String)
+}
+
+public enum SessionEventDisposition: Equatable, Sendable {
+    case applied
+    case ignoredStaleSession
+    case ignoredInvalidTransition
 }
 
 public struct SessionSnapshot: Sendable {
+    public let sessionID: UUID?
     public let state: SessionState
     public let mode: SessionMode?
     public let targetBindingID: UUID?
     public let committedText: String
     public let uncommittedTail: String
 
-    public init(state: SessionState, mode: SessionMode?, targetBindingID: UUID?, committedText: String, uncommittedTail: String) {
+    public init(
+        sessionID: UUID?,
+        state: SessionState,
+        mode: SessionMode?,
+        targetBindingID: UUID?,
+        committedText: String,
+        uncommittedTail: String
+    ) {
+        self.sessionID = sessionID
         self.state = state
         self.mode = mode
         self.targetBindingID = targetBindingID
@@ -46,8 +67,9 @@ public struct SessionSnapshot: Sendable {
     }
 }
 
-public final class TranscriptionSessionStateMachine {
+public struct TranscriptionSessionStateMachine: Sendable {
     public private(set) var state: SessionState = .idle
+    public private(set) var sessionID: UUID?
     public private(set) var mode: SessionMode?
     public private(set) var targetBindingID: UUID?
     public private(set) var committedText: String = ""
@@ -57,36 +79,58 @@ public final class TranscriptionSessionStateMachine {
 
     public init() {}
 
-    public func handle(_ event: SessionEvent) {
-        switch event {
-        case let .startRequested(mode):
-            guard case .idle = state else { return }
-            self.mode = mode
+    @discardableResult
+    public mutating func handle(_ event: SessionEvent) -> SessionEventDisposition {
+        if case let .startRequested(eventSessionID, requestedMode) = event {
+            guard state == .idle else { return .ignoredInvalidTransition }
+            sessionID = eventSessionID
+            mode = requestedMode
+            targetBindingID = nil
             committedText = ""
             uncommittedTail = ""
-            targetBindingID = nil
             insertedOperationIDs.removeAll()
             state = .armingTarget
+            return .applied
+        }
 
-        case let .targetCaptured(bindingID):
-            guard case .armingTarget = state else { return }
-            // Target binding becomes immutable for this session.
-            targetBindingID = targetBindingID ?? bindingID
+        guard let activeSessionID = sessionID, event.sessionID == activeSessionID else {
+            return .ignoredStaleSession
+        }
+
+        switch event {
+        case .startRequested:
+            return .ignoredInvalidTransition
+
+        case let .targetCaptured(_, bindingID):
+            guard state == .armingTarget else { return .ignoredInvalidTransition }
+            targetBindingID = bindingID
+            state = .recording
+
+        case let .targetAvailabilityChanged(_, bindingID):
+            guard state == .armingTarget || state == .recording
+                || state == .transcribingStreaming else { return .ignoredInvalidTransition }
+            targetBindingID = bindingID
+
+        case let .modeResolved(_, resolvedMode):
+            guard state == .armingTarget else { return .ignoredInvalidTransition }
+            mode = resolvedMode
+
+        case .recordingStarted:
+            guard state == .armingTarget else { return .ignoredInvalidTransition }
             state = .recording
 
         case .audioChunk:
-            if case .recording = state {
-                if mode == .streamingInsert {
-                    state = .transcribingStreaming
-                }
+            guard state == .recording || state == .transcribingStreaming else {
+                return .ignoredInvalidTransition
             }
+            if mode == .streamingInsert { state = .transcribingStreaming }
 
-        case let .partialSegment(text):
-            guard case .transcribingStreaming = state else { return }
+        case let .partialSegment(_, text):
+            guard state == .transcribingStreaming else { return .ignoredInvalidTransition }
             uncommittedTail = text
 
-        case let .stableCommit(committedPrefix, tail):
-            guard case .transcribingStreaming = state else { return }
+        case let .stableCommit(_, committedPrefix, tail):
+            guard state == .transcribingStreaming else { return .ignoredInvalidTransition }
             if committedPrefix.count >= committedText.count,
                committedPrefix.hasPrefix(committedText) {
                 committedText = committedPrefix
@@ -94,15 +138,20 @@ public final class TranscriptionSessionStateMachine {
             uncommittedTail = tail
 
         case .stopRequested:
-            switch state {
-            case .recording, .transcribingStreaming:
-                state = .finalizing
-            default:
-                break
+            guard state == .recording || state == .transcribingStreaming else {
+                return .ignoredInvalidTransition
             }
+            state = .finalizing
 
-        case let .finalSegment(text):
-            guard case .finalizing = state else { return }
+        case .cancelRequested:
+            guard state == .armingTarget || state == .recording
+                || state == .transcribingStreaming || state == .finalizing else {
+                return .ignoredInvalidTransition
+            }
+            state = .cancelled
+
+        case let .finalSegment(_, text):
+            guard state == .finalizing else { return .ignoredInvalidTransition }
             if mode == .streamingInsert {
                 uncommittedTail = text
             } else {
@@ -111,35 +160,49 @@ public final class TranscriptionSessionStateMachine {
             }
             state = .inserting
 
-        case let .insertSucceeded(operationID):
-            guard case .inserting = state else { return }
-            guard !insertedOperationIDs.contains(operationID) else {
-                return
+        case let .insertSucceeded(_, operationID):
+            guard state == .inserting, !insertedOperationIDs.contains(operationID) else {
+                return .ignoredInvalidTransition
             }
             insertedOperationIDs.insert(operationID)
             state = .completed
 
-        case let .insertFailed(operationID, reason):
-            guard case .inserting = state else { return }
-            guard !insertedOperationIDs.contains(operationID) else {
-                return
+        case let .insertFailed(_, operationID, reason):
+            guard state == .inserting, !insertedOperationIDs.contains(operationID) else {
+                return .ignoredInvalidTransition
             }
+            insertedOperationIDs.insert(operationID)
             state = .error(recoverable: true, message: reason)
 
-        case let .permissionChanged(granted):
+        case let .permissionChanged(_, granted):
+            guard state == .armingTarget || state == .recording
+                || state == .transcribingStreaming || state == .finalizing else {
+                return .ignoredInvalidTransition
+            }
             if !granted {
                 state = .error(recoverable: true, message: "Required permission was revoked")
             }
 
-        case let .audioInterrupted(reason):
-            if state == .recording || state == .transcribingStreaming {
-                state = .error(recoverable: true, message: "Audio interruption: \(reason)")
+        case let .audioInterrupted(_, reason):
+            guard state == .recording || state == .transcribingStreaming else {
+                return .ignoredInvalidTransition
             }
+            state = .error(recoverable: true, message: "Audio interruption: \(reason)")
+
+        case let .sessionFailed(_, reason):
+            guard state == .armingTarget || state == .recording
+                || state == .transcribingStreaming || state == .finalizing else {
+                return .ignoredInvalidTransition
+            }
+            state = .error(recoverable: true, message: reason)
         }
+
+        return .applied
     }
 
-    public func reset() {
+    public mutating func reset() {
         state = .idle
+        sessionID = nil
         mode = nil
         targetBindingID = nil
         committedText = ""
@@ -149,11 +212,36 @@ public final class TranscriptionSessionStateMachine {
 
     public func snapshot() -> SessionSnapshot {
         SessionSnapshot(
+            sessionID: sessionID,
             state: state,
             mode: mode,
             targetBindingID: targetBindingID,
             committedText: committedText,
             uncommittedTail: uncommittedTail
         )
+    }
+}
+
+private extension SessionEvent {
+    var sessionID: UUID? {
+        switch self {
+        case let .startRequested(sessionID, _),
+             let .targetCaptured(sessionID, _),
+             let .targetAvailabilityChanged(sessionID, _),
+             let .modeResolved(sessionID, _),
+             let .recordingStarted(sessionID),
+             let .audioChunk(sessionID),
+             let .partialSegment(sessionID, _),
+             let .stableCommit(sessionID, _, _),
+             let .stopRequested(sessionID),
+             let .cancelRequested(sessionID),
+             let .finalSegment(sessionID, _),
+             let .insertSucceeded(sessionID, _),
+             let .insertFailed(sessionID, _, _),
+             let .permissionChanged(sessionID, _),
+             let .audioInterrupted(sessionID, _),
+             let .sessionFailed(sessionID, _):
+            return sessionID
+        }
     }
 }

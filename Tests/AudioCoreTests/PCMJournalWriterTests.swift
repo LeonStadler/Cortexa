@@ -41,6 +41,24 @@ final class PCMJournalWriterTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fileURL), littleEndianData([0.25]))
     }
 
+    func testConcurrentAndRepeatedFinishCallsShareTheSameResult() async throws {
+        let fileURL = try temporaryFileURL()
+        let writer = try PCMJournalWriter(
+            fileURL: fileURL,
+            confirmedSampleOffset: 0,
+            maximumPendingSamples: 16_000,
+            checkpointHandler: { _ in },
+            failureHandler: { _ in })
+        try writer.enqueue(samples: [0.5, -0.5])
+
+        async let firstFinish: Void = writer.finish()
+        async let secondFinish: Void = writer.finish()
+        _ = try await (firstFinish, secondFinish)
+        try await writer.finish()
+
+        XCTAssertEqual(try Data(contentsOf: fileURL), littleEndianData([0.5, -0.5]))
+    }
+
     func testOverflowIsReturnedAndCheckpointFailureCannotConfirmAudio() async throws {
         let overflowURL = try temporaryFileURL()
         let overflowWriter = try PCMJournalWriter(
@@ -98,6 +116,63 @@ final class PCMJournalWriterTests: XCTestCase {
         )
         try await recovered.finish()
         XCTAssertEqual(try Data(contentsOf: failureURL), Data())
+    }
+
+    func testWAVConverterProcessesOnlyConfirmedSamplesInBoundedPCM16Output() throws {
+        let journalURL = try temporaryFileURL()
+        let outputURL = journalURL.deletingLastPathComponent().appendingPathComponent("reprocess.wav")
+        try littleEndianData([0.25, -0.5, 1]).write(to: journalURL)
+
+        try PCMJournalWAVConverter.convert(
+            journalURL: journalURL,
+            sampleCount: 2,
+            destinationURL: outputURL,
+            audioConfiguration: AudioProcessingConfiguration())
+
+        let wav = try Data(contentsOf: outputURL)
+        XCTAssertEqual(wav.count, 48)
+        XCTAssertEqual(String(data: wav[0..<4], encoding: .ascii), "RIFF")
+        XCTAssertEqual(String(data: wav[8..<12], encoding: .ascii), "WAVE")
+        XCTAssertEqual(String(data: wav[36..<40], encoding: .ascii), "data")
+        XCTAssertEqual(Array(wav[40..<44]), [4, 0, 0, 0])
+        XCTAssertEqual(Array(wav[44..<48]), [0xFF, 0x1F, 0x01, 0xC0])
+        XCTAssertEqual(
+            try FileManager.default.attributesOfItem(atPath: outputURL.path)[.posixPermissions] as? Int,
+            0o600)
+    }
+
+    func testWAVConverterRejectsJournalShorterThanConfirmedCheckpoint() throws {
+        let journalURL = try temporaryFileURL()
+        try littleEndianData([0.25]).write(to: journalURL)
+        let outputURL = journalURL.deletingLastPathComponent().appendingPathComponent("short.wav")
+
+        XCTAssertThrowsError(
+            try PCMJournalWAVConverter.convert(
+                journalURL: journalURL,
+                sampleCount: 2,
+                destinationURL: outputURL,
+                audioConfiguration: AudioProcessingConfiguration())) { error in
+                    XCTAssertEqual(
+                        error as? PCMJournalWAVConversionError,
+                        .journalShorterThanCheckpoint(expectedBytes: 8, actualBytes: 4))
+                }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outputURL.path))
+    }
+
+    func testWAVConverterAppliesSavedAudioProcessingConfiguration() throws {
+        let journalURL = try temporaryFileURL()
+        let outputURL = journalURL.deletingLastPathComponent().appendingPathComponent("processed.wav")
+        try littleEndianData([0.25]).write(to: journalURL)
+
+        try PCMJournalWAVConverter.convert(
+            journalURL: journalURL,
+            sampleCount: 1,
+            destinationURL: outputURL,
+            audioConfiguration: AudioProcessingConfiguration(inputLevelCompensationEnabled: true))
+
+        let wav = try Data(contentsOf: outputURL)
+        let encoded = UInt16(wav[44]) | UInt16(wav[45]) << 8
+        XCTAssertEqual(Int16(bitPattern: encoded), 10_239)
     }
 
     private func temporaryFileURL() throws -> URL {

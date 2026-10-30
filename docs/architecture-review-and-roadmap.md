@@ -1,7 +1,24 @@
 # Cortexa Architektur-Review und Fundamentplan
 
-Stand: 2026-10-29; geprüfter Quellstand: `4dbc918` nach frischem `git fetch origin --prune`.  
-Status: Planungsentwurf; Produktentscheidungen werden mit dem Nutzer geklärt. Keine Implementierung dieses Plans.
+Stand: 2026-10-30; geprüfter Ausgangsstand `main`: `a8d5247` (inklusive PR #36); Integrationsbranch enthält diesen Stand.
+Status: Umsetzungsplan mit laufender Implementierung. Produktentscheidungen sind mit dem Nutzer abgestimmt; Mess- und Abnahmenachweise werden paketweise ergänzt.
+
+## Aktueller Implementierungsstand
+
+Der Befund weiter unten beschreibt den ursprünglichen `main`-Stand. Auf `refactor/architecture-foundation` ist inzwischen ein erster, noch nicht abgeschlossener Fundament-Slice umgesetzt:
+
+- Die produktive Runtime nutzt jetzt `TranscriptionSessionStateMachine` für Start, Aufnahme, Teilresultate, Finalisierung, Zustellung, Fehler und Abbruch. Die Maschine ist ein wertsemantischer `Sendable`-Typ.
+- `ASRCore` stellt einen neutralen `SpeechRecognitionEngine`-Vertrag bereit; Whisper- und Fluid-Engines implementieren Prepare, Datei-/Streamingtranskription, Cancellation und Ressourcenfreigabe. Eine kleine Factory ordnet Backend-Auswahl den vorhandenen Adaptern zu. Eine vollständige Capability-Registry und Modellverwaltungstrennung stehen noch aus.
+- `JobPersistence` legt Jobs und Versuche in SQLite ab, speichert einen geheimnisfreien Verarbeitungssnapshot und schreibt Ergebnisrevision plus erfolgreichen Job-/Versuchsstatus transaktional. Ein Job und sein erster Versuch entstehen gemeinsam. Online-Backup/Restore prüft SQLite-Integrität; ein expliziter WAL-Checkpoint ist vorhanden.
+- `AudioCore` journalisiert normalisiertes 16-kHz-Mono-Float32-Audio über eine begrenzte Schreibqueue. Erst nach Dateisynchronisierung und erfolgreichem Metadaten-Checkpoint gilt ein Bereich als bestätigt. Die Runtime bindet den Writer an Aufnahme und Job.
+- Beim Start werden aktive Jobs als unterbrochen markiert und SQLite-Ergebnisse mit der bestehenden History abgeglichen. Eine Recovery-Sektion zeigt Jobs und ermöglicht manuelles Reprocessing oder Verwerfen. Reprocessing erzeugt eine neue Ergebnisrevision, nutzt den gespeicherten Snapshot und löst keine automatische Zustellung aus.
+- Ein erfolgreicher Standardlauf entfernt das Audiojournal erst nach gesichertem Ergebnis. Bestätigtes Audio bleibt für unterbrochene/fehlgeschlagene Läufe erhalten. Die vollständigen Audio-Retention-Optionen und Cleanup-Wiederaufnahme sind noch offen.
+- Live-AI wartet nicht mehr blockierend auf ein Semaphore; ein einzelner Worker verarbeitet nur die neueste anstehende Aktualisierung und wird vor dem finalen Abschluss abgearbeitet. Provideraufrufe werden beim Abbruch noch nicht aktiv gecancelt. Der Audiojournal-Abschluss teilt gleichzeitige Finish-Aufrufe und liefert ihnen dasselbe Ergebnis.
+- Der Produktdeployment-Zielstand ist in SwiftPM und XcodeGen auf macOS 26 gesetzt; der iOS-Deployment-Stand gemeinsamer Ziele bleibt getrennt.
+
+Noch nicht abgeschlossen sind insbesondere verlustfreie SQLite-Migration der bisherigen JSON-History, Crash-Injection an Datei-/Metadaten-Grenzen, vollständige Audio-Aufbewahrung und Bereinigung, begrenzte ASR-Speichernutzung über die gesamte Diktatdauer, explizite Zustellung aus Recovery, Performance-Baselines, reale Modell-/Langlauftests sowie die strukturelle Aufteilung von `DictationRuntime` und `MacAppState`. Das Vorhandensein von SQLite- und Audiojournal-Code allein gilt nicht als Abschluss der zugehörigen Issues.
+
+Validierung des aktuellen Slices am 2026-10-30: vollständige Swift-Test-Suite ohne Fehler; vier echte ASR-Smoke-Szenarien wurden mangels bereitgestellter Test-Audios übersprungen. Der macOS-App-Build und `generate_macos_xcodeproj.sh --check` waren erfolgreich. Der App-Launch, manuelle Mikrofon-/Ziel-App-Tests, DMG-Installation und Performance-Messungen sind damit nicht nachgewiesen.
 
 ## Ziel und Grenze
 
@@ -40,7 +57,7 @@ Die neuen Modelle werden als bestehende Produktfunktion geschützt. Architektura
 | iOS | Host-App und Keyboard-Extension mit App-Group-Sharing | Separater Produktpfad; in diesem Refactor nur Deployment-/Shared-Core-Kompatibilität beachten |
 | Konfiguration | überwiegend `UserDefaults`, teils codierte JSON-Werte; API-Secrets im separaten Keychain-Pfad | Nutzerpräferenzen sind persistent, aber kein unveränderlicher Snapshot eines konkreten Laufs |
 
-Aktuell konfigurieren `apps/macos/WisprLocalMac/project.yml` und `Package.swift` macOS 14.0, während #28 macOS 26.0 als Mindestversion festlegt. Das ist eine offene Projektkonfiguration, die vor der Umsetzung in App-, Paket- und CI-Konfiguration konsistent gemacht werden muss. iOS bleibt auf 17.0.
+Der Produktvertrag setzt macOS 26. `apps/macos/WisprLocalMac/project.yml` und die SwiftPM-Plattformdefinition müssen damit abgeglichen werden; die Mindestversion gemeinsamer iOS-Pakete bleibt separat und darf nicht durch macOS-Frameworks angehoben werden.
 
 ## Persistenzvertrag heute
 
@@ -167,18 +184,18 @@ Die folgenden Entscheidungen werden im bestehenden Dokument mit Entscheidung, Be
 
 | ID | Empfehlung | Status |
 | --- | --- | --- |
-| A01 | modularer Monolith mit vorhandenen SwiftPM-Zielen; zusätzliche Ziele nur für echte Abhängigkeits-/Testgrenzen | Vorschlag |
-| A02 | macOS 26 als App-Mindestziel; SDK, Swift-Tools und Sprachmodus explizit unterscheiden | Produktvorgabe; technische Angleichung ausstehend |
-| A03 | AppShell ist Komposition/Präsentation; Orchestrierung kennt weder SwiftUI noch konkrete Provider | Vorschlag |
-| A04 | ein serieller Eigentümer für Session-/Modell-Lifecycle; UI auf MainActor; Provider erhalten isolierte Adapter | Vorschlag; genaue Actor-/Executor-Grenzen im Spike |
-| A05 | typisierte Live-/Finalize-/Recovery-Pfade mit Schrittresultaten statt konfigurierbarer DAG-/Plugin-Engine | Vorschlag |
-| A06 | gemeinsamer ASR-Vertrag mit expliziten Fähigkeiten, Prepare, Cancellation und Ressourcenfreigabe | Vorschlag |
-| A07 | SQLite-Metadaten plus getrennte Dateiartefakte; vorhandene kleine Einstellungs-/Content-Stores nicht pauschal migrieren | Empfehlung; Transaktions-/Recovery-Spike erforderlich |
-| A08 | Streaming-Audiojournal mit bestätigtem Checkpoint; Audio-Retention getrennt vom Transcript-Text | Produktentscheidung zur Aufbewahrung offen |
+| A01 | modularer Monolith mit vorhandenen SwiftPM-Zielen; zusätzliche Ziele nur für echte Abhängigkeits-/Testgrenzen | Beschlossen |
+| A02 | macOS 26 als App-Mindestziel; SDK, Swift-Tools und Sprachmodus explizit unterscheiden | Beschlossen; technische Angleichung Teil von #46 |
+| A03 | AppShell ist Komposition/Präsentation; Orchestrierung kennt weder SwiftUI noch konkrete Provider | Beschlossen |
+| A04 | ein serieller Eigentümer für Session-/Modell-Lifecycle; UI auf MainActor; Provider erhalten isolierte Adapter | Beschlossen; Isolationsgrenzen werden anhand der tatsächlichen Adapter validiert |
+| A05 | typisierte Live-/Finalize-/Recovery-Pfade mit Schrittresultaten statt konfigurierbarer DAG-/Plugin-Engine | Beschlossen |
+| A06 | gemeinsamer ASR-Vertrag mit expliziten Fähigkeiten, Prepare, Cancellation und Ressourcenfreigabe | Beschlossen; #37 |
+| A07 | SQLite-Metadaten plus getrennte Dateiartefakte; vorhandene kleine Einstellungs-/Content-Stores nicht pauschal migrieren | Beschlossen; #39 |
+| A08 | Streaming-Audiojournal mit bestätigtem Checkpoint; Audio-Retention getrennt vom Transcript-Text | Beschlossen; #41 und #45 |
 | A09 | Wiederaufnahme startet nur Verarbeitung; externe Textzustellung nach unklarem Ausgang verlangt explizite Nutzerhandlung | Sicherheitserfordernis; aktuelle Fokussemantik zu klären |
 | A10 | Chat Completion bleibt eigener Textvertrag; ASR-, Modellinstallations- und UI-Verträge werden nicht mit Agentenfähigkeiten vermischt | Scope-Vorgabe |
-| A11 | Swift-6-Concurrency schrittweise pro Modul aktivieren; `@unchecked Sendable` nur mit geprüftem Eigentums-/Lockvertrag | Vorschlag; Fremdbibliothekskompatibilität prüfen |
-| A12 | technische Legacy-Namen bleiben bei Bundle-ID, Keychain, App-Support und App-Group bis zu einer getesteten Migration erhalten | Vorschlag zum Datenerhalt |
+| A11 | Swift-6-Concurrency schrittweise pro Modul aktivieren; `@unchecked Sendable` nur mit geprüftem Eigentums-/Lockvertrag | Beschlossen; Fremdbibliotheksgrenzen bleiben Prüfpunkt |
+| A12 | technische Legacy-Namen bleiben bei Bundle-ID, Keychain, App-Support und App-Group bis zu einer getesteten Migration erhalten | Beschlossen |
 
 Bestätigte Plattformentscheidung vom 2026-10-29: macOS 26 ist die verbindliche Mindestversion. Das MacBook Air M4 mit 24 GB RAM des Nutzers ist ein Referenzgerät und keine Mindesthardware. Cortexa soll auch auf anderen unterstützten Macs funktionieren; Ressourcenanforderungen und Verfügbarkeit werden je Modell bewertet. Eine pauschale RAM-Untergrenze von 8 oder 24 GB wurde nicht festgelegt. Der aktuelle öffentliche arm64-Vertriebsweg bleibt bis zu einer eigenen Entscheidung maßgeblich.
 
@@ -217,21 +234,21 @@ Fehler sind mindestens nach Berechtigung, Audioquelle, Modell/Runtime, Ressource
 
 ## Arbeitspakete mit überprüfbarem Abschluss
 
-Jedes Paket erhält ein verknüpftes Issue oder Unterpaket zu #28, explizite Abhängigkeiten, betroffene Quellen, Migrationseffekt und Abnahme. Planung autorisiert noch keinen PR oder Release. Kleine PRs mit funktionierender App nach jedem Merge sind die Empfehlung; Freigabe der Arbeitsweise steht aus.
+Issue #28 bleibt das Dach. Die Teil-Issues enthalten Scope, Abhängigkeiten und Abnahmekriterien. Umsetzung läuft auf `refactor/architecture-foundation`; thematische Arbeiten werden als abhängige Draft-PRs in einen gemeinsamen Integrations-PR zusammengeführt.
 
 | Paket | Inhalt und betroffene Grenzen | Abschluss / Gate |
 | --- | --- | --- |
-| P0 Bestand und Backlog | Funktionsmatrix, bestehende Tests, offene Issues, aktive Release-/Buildpfade, kompatible Datenstände und Baseline erfassen | aktuelle Build-/Smoke-Ergebnisse und ausgeführte Modelltests dokumentiert; Alt-Befunde reproduziert oder als unbestätigt markiert |
+| P0 Bestand und Backlog ([#46](https://github.com/LeonStadler/Cortexa/issues/46)) | Funktionsmatrix, bestehende Tests, offene Issues, aktive Release-/Buildpfade, kompatible Datenstände und Baseline erfassen | aktuelle Build-/Smoke-Ergebnisse und ausgeführte Modelltests dokumentiert; Alt-Befunde reproduziert oder als unbestätigt markiert |
 | P1 Plattform und Toolchain | `Package.swift`, XcodeGen, generierte Projekte, CI und Release: macOS 26; Abhängigkeiten/Sprachmodi/Architektur arm64 abgleichen | Paket-/App-Build, Projekt-Drift-Check und Launch-Smoke; iOS-Shared-Core darf nicht versehentlich Fluid/macOS-APIs importieren |
-| P2 Laufzeit-/Datenverträge | Job/Versuch, effektiver Snapshot, Pipeline-/Modellrevision, Fehler- und Ereignistypen; bestehende Builder wiederverwenden | Live/Finalize-Verhalten zunächst gleich; fehlende/ungültige Zustandsübergänge eindeutig behandelt |
-| P3 Modell-Lifecycle | neutrale ASR-Adapter/Factory, Prepare/Prewarm, Ereignisse, Laufzeitbelegung, Download-/Remove-Synchronisation | alle Modellfamilien starten/stoppen/wechseln/entladen; Cancellation und alte Callbacks verändern keinen neuen Lauf |
+| P2 Laufzeit-/Datenverträge ([#38](https://github.com/LeonStadler/Cortexa/issues/38)) | Job/Versuch, effektiver Snapshot, Pipeline-/Modellrevision, Fehler- und Ereignistypen; bestehende Builder wiederverwenden | Live/Finalize-Verhalten zunächst gleich; fehlende/ungültige Zustandsübergänge eindeutig behandelt |
+| P3 Modell-Lifecycle ([#37](https://github.com/LeonStadler/Cortexa/issues/37)) | neutrale ASR-Adapter/Factory, Prepare/Prewarm, Ereignisse, Laufzeitbelegung, Download-/Remove-Synchronisation | alle Modellfamilien starten/stoppen/wechseln/entladen; Cancellation und alte Callbacks verändern keinen neuen Lauf |
 | P4 Capture und Scheduling | `AudioCore` als Aufnahmeadapter; sichere Buffer-Ownership, begrenzte Queues, Priorität von Diktat gegenüber Hintergrundarbeit | Eingabeaudio geht nicht still verloren; UI/Audio werden nicht von AI oder Modellladen blockiert; RAM-/Queueverhalten gemessen |
-| P5 Persistenz und Migration | Job-Repository, Audiojournal, Checkpoints, Schema, Startup-Abgleich, Disk-full und Quarantäne | Prozessabbruch an Schreibgrenzen übersteht Neustart; bestehende History/Settings/Modelle bleiben lesbar; Migration wiederholbar |
-| P6 Pipeline-Extraktion | Live/Finalize-Schritte aus Runtime herausziehen, asynchrone Textverarbeitung, Snapshot statt globaler Reads | gleiche Text-/Snippet-/AI-/Delivery-Verträge für alle vorhandenen Kombinationen; keine unbegrenzte AI-Aufrufwarteschlange |
-| P7 Recovery und Reprocessing | Jobansicht, unterbrochene Versuche, Retry ab gültiger Stufe, Textnachbearbeitung separat erneut ausführen | nach Neustart auffindbar; fehlt Audio/Modell/Provider wird konkret erklärt; kein doppeltes Insert/Auto-Send |
-| P8 Datenlebenszyklus | Retention/Export/Löschung samt Zwischenartefakten, Modellressourcen und Uninstaller-Verträgen | deterministische Löschmatrix, Fehler-/Crash-Fälle und Quell-/Ableitungsbeziehungen nachgewiesen |
-| P9 UI-Zustand und Composition | `MacAppState` in fachliche Zustandsbesitzer/Projektionen und Composition Root zerlegen; Settings/Provider-UI anbinden | DE/EN, Keyboard/Accessibility, Menüinteraktion, Hotkeys und Onboarding ohne Regression; keine unnötigen globalen UI-Updates |
-| P10 Concurrency und Performance | modulweise geprüfte Sendability/Isolation, verbleibende blockierende Brücken und Kopien beseitigen, Warm-/Kaltpfade optimieren | vereinbarte p95/RAM-Grenzen, keine neuen Warnklassen und nachvollziehbare Ressourcenfreigabe |
+| P5 Persistenz und Migration ([#39](https://github.com/LeonStadler/Cortexa/issues/39), [#41](https://github.com/LeonStadler/Cortexa/issues/41)) | Job-Repository, Audiojournal, Checkpoints, Schema, Startup-Abgleich, Disk-full und Quarantäne | Prozessabbruch an Schreibgrenzen übersteht Neustart; bestehende History/Settings/Modelle bleiben lesbar; Migration wiederholbar |
+| P6 Pipeline-Extraktion ([#40](https://github.com/LeonStadler/Cortexa/issues/40)) | Live/Finalize-Schritte aus Runtime herausziehen, asynchrone Textverarbeitung, Snapshot statt globaler Reads | gleiche Text-/Snippet-/AI-/Delivery-Verträge für alle vorhandenen Kombinationen; keine unbegrenzte AI-Aufrufwarteschlange |
+| P7 Recovery und Reprocessing ([#42](https://github.com/LeonStadler/Cortexa/issues/42)) | Jobansicht, unterbrochene Versuche, Retry ab gültiger Stufe, Textnachbearbeitung separat erneut ausführen | nach Neustart auffindbar; fehlt Audio/Modell/Provider wird konkret erklärt; kein doppeltes Insert/Auto-Send |
+| P8 Datenlebenszyklus ([#45](https://github.com/LeonStadler/Cortexa/issues/45)) | Retention/Export/Löschung samt Zwischenartefakten, Modellressourcen und Uninstaller-Verträgen | deterministische Löschmatrix, Fehler-/Crash-Fälle und Quell-/Ableitungsbeziehungen nachgewiesen |
+| P9 UI-Zustand und Composition ([#43](https://github.com/LeonStadler/Cortexa/issues/43)) | `MacAppState` in fachliche Zustandsbesitzer/Projektionen und Composition Root zerlegen; Settings/Provider-UI anbinden | DE/EN, Keyboard/Accessibility, Menüinteraktion, Hotkeys und Onboarding ohne Regression; keine unnötigen globalen UI-Updates |
+| P10 Concurrency und Performance ([#44](https://github.com/LeonStadler/Cortexa/issues/44)) | modulweise geprüfte Sendability/Isolation, verbleibende blockierende Brücken und Kopien beseitigen, Warm-/Kaltpfade optimieren | vereinbarte p95/RAM-Grenzen, keine neuen Warnklassen und nachvollziehbare Ressourcenfreigabe |
 | P11 Abschluss und Legacy | bewiesene Altlasten entfernen, Doku/Issues konsolidieren, Version/Changelog am Ende | echte Ziel-App-Matrix, Offline-Smoke aller freigegebenen Modellfamilien, sauberer Release-Kandidat; Veröffentlichung separat freigeben |
 
 Abhängigkeiten: P0 → P1/P2 → P3/P4 → P5/P6 → P7/P8 → P9/P10 → P11. Einzelne Arbeiten innerhalb der Pakete können vorgezogen werden, wenn ihre Verhaltens- und Migrationsverträge bereits stabil sind. Neue Produktfunktionen dürfen diese Kette nicht verdeckt erweitern.
@@ -259,11 +276,11 @@ Rollback muss unterscheiden: vor erster neuer Schreiboperation ist Rückkehr zur
 
 ## Offene Alt-Issues systematisch bereinigen
 
-Die GitHub-Suche am 2026-10-29 liefert noch offene Issues #1–#28. Offener Status beweist weder einen heutigen Defekt noch fehlende Implementierung. Die Zuordnung ist eine Triage-Empfehlung; es wurden keine Issues geschlossen oder geändert.
+Die ursprüngliche GitHub-Suche am 2026-10-29 lieferte offene Issues #1–#28. Offener Status beweist weder einen heutigen Defekt noch fehlende Implementierung. Issue #28 und #27 erhielten Architekturentscheidungen als Kommentare; #37–#47 wurden als abgegrenzte Architektur- und Zukunftspakete angelegt. Kein bestehendes Issue wurde allein aufgrund dieser Zuordnung geschlossen.
 
 | Issues | Behandlung im Plan |
 | --- | --- |
-| #28 | Dach für dieses Fundament und seine klar abgegrenzten Arbeitspakete |
+| #28, #37–#46 | Architektur-Dach und abgegrenzte Fundamentarbeit; P0 #46 muss vor den Runtime-Paketen abgeschlossen sein |
 | #9, #10, #11, #13 | in Permission-, ASR-, Delivery- und Textverarbeitungsverträge aufnehmen; verbleibende echte Fehler separat reproduzieren |
 | #7, #20, #21, #22, #23 | vorhandene Implementierungen/Tests mit Akzeptanzkriterien abgleichen; alte Fixbeschreibung oder geänderter Distributionsansatz allein rechtfertigt noch kein Schließen |
 | #3, #6, #15 | Doku-, Build-/CI- und Legacy-Bereinigung mit P0/P1/P11 verbinden |
@@ -273,7 +290,7 @@ Die GitHub-Suche am 2026-10-29 liefert noch offene Issues #1–#28. Offener Stat
 | #2 | iOS-Zielumfang klären; keine automatische iOS-Produktionsfreigabe aus erfolgreichem Shared-Core-Build ableiten |
 | #17 | bestehende Chat-Completion-Provider erhalten; neue Provider nur mit eigener Abnahme und ohne den Fundamentplan aufzublähen |
 | #18 | kleine optionale Repositorypflege; kein Architekturblocker |
-| #16, #24–#27 | spätere Produkte; erst nach Abnahme des Fundaments weiter konkretisieren |
+| #16, #24–#27, #47 | spätere Produkte; erst nach Abnahme des Fundaments weiter konkretisieren; #47 dokumentiert das spätere Hauptfenster/Dashboard |
 
 Bei bereits gut beschriebenen Issues Ergänzungen als Kommentar, keine Neuschreibung ihrer Historie. Schließen erst nach Zuordnung zum relevanten Commit/PR und nachgewiesenen Kriterien oder ausdrücklichem Produktentscheid „abgelöst/nicht vorgesehen“.
 
@@ -281,27 +298,24 @@ Bei bereits gut beschriebenen Issues Ergänzungen als Kommentar, keine Neuschrei
 
 Direkt zugehörig sind eine verständliche Recovery-Liste, Schritt-/Fehlerstatus, gezieltes Wiederholen der Textnachbearbeitung, bessere Download-/Prepare-Abbruchzustände, bereinigte Diagnosefelder und sichtbare Speicherfehler. Sie gehören zum jeweiligen Vertrag und werden dort geprüft. Eine Such-/Filterfunktion für den Verlauf ist nur bei Zustimmung zum UI-Umfang eine kleine Ergänzung. Weitere Modelle, Provider oder Ausgabemodi werden nicht allein deshalb aufgenommen, weil ihre Implementierung kurz erscheint.
 
-## Fragen und noch offene Entscheidungen
+## Getroffene Entscheidungen und verbleibende Gates
 
-Die folgenden Werte bleiben ausdrücklich offen, bis der Nutzer antwortet. Empfehlungen sind keine getroffenen Produktentscheidungen.
+Folgende Produktentscheidungen sind im gemeinsamen Architekturprogramm gesetzt. Messwerte und technische Gates werden in P0 erhoben und nicht vorab erfunden.
 
 | Frage | Empfehlung / Einfluss |
 | --- | --- |
 | Plattform / Referenzhardware | Beantwortet: macOS 26 verbindlich; MacBook Air M4/24 GB nur Messreferenz, kein Hardwareminimum; Ressourcenanforderungen je Modell |
-| maximale Jobdauer und Audio-Dateiimport jetzt nötig? | derzeitige Diktatpfade zuerst absichern; lange Job-/Dateiverarbeitung als eigenen Abnahmeumfang festlegen |
-| Audio erfolgreicher Jobs wie lange aufbewahren? | begrenzte, separat einstellbare Dauer; Text-/Audio-Retention unterscheiden |
-| Fehler/App-Ende gegenüber bewusstem Cancel? | bestätigte Daten bei Fehler erhalten; bewusstes Verwerfen wirklich verwerfen |
-| neues Diktat während Hintergrundverarbeitung? | interaktive Aufnahme priorisieren, Inferenzkonkurrenz begrenzen; Aufwand hängt von Pausierbarkeit des Backends ab |
-| welche UI-Änderungen sind gewünscht? | vorhandene Abläufe schützen; kleine Job-/Recovery-Ansicht ergänzen |
-| welche Apps und Problemfälle sind geschäftskritisch? | zusätzlich zur technischen Matrix reale persönliche Arbeitsabläufe abnehmen |
-| iOS nur buildbar halten oder schon neue Core-Nutzung abnehmen? | macOS umsetzen, Domain plattformneutral halten, iOS-Produktarbeit separat |
-| Downloads/echte Remote-Tests und Kostenbudget? | synthetische Daten; konkrete Freigabe der externen Testaufrufe berücksichtigen |
-| mehrere kleine PRs oder langer Integrationsbranch? | kleine, abhängige PRs mit funktionierender App und eigenem Nachweis |
-| Originalaudio oder normalisiertes Audio für Reprocessing? | normalisiertes Capture vor veränderlicher Vorverarbeitung ermöglicht neue ASR-/Preprocessing-Versuche; Original-Geräteformat kostet mehr und braucht eigene Entscheidung |
-| vollständige lokale Verschlüsselung zusätzlich zu Dateirechten/FileVault? | Bedrohungsmodell und Keychain-/Backup-Verhalten entscheiden; nicht still als Nebenprodukt von SQLite versprechen |
-| weiterhin ad-hoc Open-Source-DMG, optionale Signing-/Sparkle-Pfade behalten? | aktuellen Vertriebsweg schützen; Legacy erst nach Produktentscheid entfernen |
+| Audio-Retention | Erfolg standardmäßig löschen; konfigurierbar: 7 Tage, 30 Tage oder dauerhaft; fehlerhafte/unterbrochene Jobs bis Recovery oder explizitem Verwerfen behalten |
+| App-Ende / Cancel | Cancel erhält bestätigte Daten; ⌘Q fragt zwischen Fertigstellen, Sichern und Beenden oder Weiterarbeiten |
+| Diktat und Hintergrundlast | interaktives Diktat hat Vorrang; keine parallelen schweren ASR-Jobs |
+| Zustellung | bei verlorenem ursprünglichen Ziel History speichern und explizite Zustellung anbieten; unklare Zustellung nie automatisch wiederholen |
+| Audio für Reprocessing | normalisierte 16-kHz-Mono-Float32-Samples vor veränderlicher Vorverarbeitung journalisieren; Original-Geräteformat nicht zusätzlich archivieren |
+| Zukunfts-Sync | später CloudKit einschließlich Audio, aber keine Sync-Implementierung im aktuellen Umbau; #27 erhält diese Zielrichtung |
+| UI | Menüleiste bleibt Schnellzugriff; jetzt nur Recovery-/Statusansichten. Hauptfenster/Dashboard ist Issue #47 |
+| Architektur-Delivery | Issues zuerst; thematische Agenten-/Draft-PRs und gemeinsamer Integrations-PR |
+| Sicherheitsnachweis | lokale Dateirechte/Keychain erhalten; keine zusätzliche Verschlüsselung als Nebenwirkung von SQLite versprechen |
 
-Nach Antworten werden A01–A12, Abnahmebudgets und P0–P11 verbindlich gemacht und mit vorhandenen Issues verknüpft. Erst danach beginnt die abgestimmte Umsetzung; Changelog und Produktversion folgen den tatsächlich ausgelieferten Änderungspaketen.
+Verbindlich offene technische Ergebnisse: P0-Performance-Baseline, bestätigte Dauerhaftigkeit/Crash-Verlustfenster, konkrete p95- und RAM-Grenzen sowie Nachweis aller real unterstützten ASR-Pfade. Diese Werte folgen aus Messungen und bleiben bis dahin offene Gates.
 
 ## Bewusst außerhalb dieses Plans
 

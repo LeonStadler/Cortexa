@@ -31,11 +31,7 @@ private enum SingleInstanceGuard {
         )
         .filter { $0.processIdentifier != currentPID }
         guard let existing = otherInstances.first else { return }
-        if #available(macOS 14.0, *) {
-            existing.activate()
-        } else {
-            existing.activate(options: [.activateIgnoringOtherApps])
-        }
+        existing.activate()
         exit(0)
     }
 }
@@ -71,8 +67,63 @@ private final class SmokeOpenSettingsLaunchObserver {
     }
 }
 
+@MainActor
+private final class DictationTerminationDelegate: NSObject, NSApplicationDelegate {
+    weak var appState: MacAppState?
+    private var terminationAuthorized = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !terminationAuthorized else { return .terminateNow }
+        guard let appState else { return .terminateNow }
+        guard appState.isSessionActive else {
+            Task { @MainActor in
+                await appState.saveDictationAndPrepareForTermination()
+                terminationAuthorized = true
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
+
+        let language = AppLanguage(
+            rawValue: UserDefaults.standard.string(forKey: "wispr.uiLanguage")
+                ?? AppLanguage.system.rawValue
+        )?.contentLanguage ?? AppLanguage.resolvedFromSystemPreferences()
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = language.text("Diktat läuft noch", "Dictation is still running")
+        alert.informativeText = language.text(
+            "Wie soll Cortexa mit dem aktuellen Diktat fortfahren?",
+            "What should Cortexa do with the current dictation?"
+        )
+        alert.addButton(withTitle: language.text("Fertigstellen & Beenden", "Finish & Quit"))
+        alert.addButton(withTitle: language.text("Sichern & Beenden", "Save & Quit"))
+        alert.addButton(withTitle: language.text("Weiterarbeiten", "Keep Working"))
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            Task { @MainActor in
+                await appState.finishDictationAndPrepareForTermination()
+                terminationAuthorized = true
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        case .alertSecondButtonReturn:
+            Task { @MainActor in
+                await appState.saveDictationAndPrepareForTermination()
+                terminationAuthorized = true
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        default:
+            return .terminateCancel
+        }
+    }
+}
+
 @main
 struct WisprLocalMacApp: App {
+    @NSApplicationDelegateAdaptor(DictationTerminationDelegate.self)
+    private var terminationDelegate: DictationTerminationDelegate
     @StateObject private var updaterController: SparkleUpdaterController
     @StateObject private var appState: MacAppState
     private let settingsWindowPresenter: SettingsWindowPresenter
@@ -100,6 +151,7 @@ struct WisprLocalMacApp: App {
         _appState = StateObject(wrappedValue: appState)
         self.settingsWindowPresenter = settingsWindowPresenter
         self.onboardingWindowPresenter = onboardingWindowPresenter
+        terminationDelegate.appState = appState
         BundleSigningDiagnostics.logStartupIdentityIfDebug()
 
         if WisprSmokeLaunch.shouldOpenSettingsAfterLaunch {

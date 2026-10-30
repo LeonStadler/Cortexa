@@ -24,7 +24,7 @@ private final class LivePartialRecorder: @unchecked Sendable {
 }
 
 final class FluidSpeechEngineSmokeTests: XCTestCase {
-    func testUnknownModelIDIsRejectedInsteadOfSelectingRedux() {
+    func testUnknownModelIDIsRejectedInsteadOfSelectingRedux() async {
         let engine = FluidSpeechEngine()
         let config = ASRConfig(
             languageHint: "en",
@@ -33,9 +33,13 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
             latencyProfile: .quality
         )
 
-        XCTAssertThrowsError(try engine.loadModel(at: URL(fileURLWithPath: "/missing"), config: config)) {
-            guard case WhisperEngineError.modelNotLoaded = $0 else {
-                XCTFail("Expected an explicit rejection for an unknown native model ID.")
+        do {
+            try await engine.prepare(modelAt: URL(fileURLWithPath: "/missing"), config: config)
+            XCTFail("Expected an explicit rejection for an unknown native model ID.")
+        } catch {
+            guard case let ASREngineError.unsupportedModel(modelID) = error,
+                  modelID == config.modelID else {
+                XCTFail("Expected an explicit unsupported-model error, got \(error).")
                 return
             }
         }
@@ -79,7 +83,7 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
             let engine = FluidSpeechEngine()
             let config = ASRConfig(languageHint: "en", initialPrompt: nil, translationMode: .original,
                 modelID: modelID, backend: .fluidAudio, latencyProfile: .quality)
-            try engine.loadModel(at: url, config: config)
+            try await engine.prepare(modelAt: url, config: config)
             let transcript = try await engine.transcribeFile(url: URL(fileURLWithPath: audio))
             XCTAssertFalse(transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             XCTAssertFalse(transcript.segments.isEmpty)
@@ -105,7 +109,7 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
         let engine = FluidSpeechEngine()
         let config = ASRConfig(languageHint: "de", initialPrompt: nil, translationMode: .original,
             modelID: modelID, backend: .fluidAudio, latencyProfile: .quality)
-        try engine.loadModel(at: url, config: config)
+        try await engine.prepare(modelAt: url, config: config)
 
         let transcript = try await engine.transcribeFile(url: URL(fileURLWithPath: audio))
         XCTAssertTrue(transcript.text.localizedCaseInsensitiveContains(expected), transcript.text)
@@ -131,8 +135,7 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
             let engine = FluidSpeechEngine()
             let config = ASRConfig(languageHint: "en", initialPrompt: nil, translationMode: .original,
                 modelID: modelID, backend: .fluidAudio, latencyProfile: .streaming)
-            try engine.loadModel(at: url, config: config)
-            try await engine.prepareForInference()
+            try await engine.prepare(modelAt: url, config: config)
             let file = try AVAudioFile(forReading: URL(fileURLWithPath: audio))
             XCTAssertEqual(file.processingFormat.sampleRate, 16_000)
             XCTAssertEqual(file.processingFormat.channelCount, 1)

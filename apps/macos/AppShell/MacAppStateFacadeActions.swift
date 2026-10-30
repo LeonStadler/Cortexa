@@ -53,6 +53,49 @@ extension MacAppState {
         dictationRuntime.cancel()
     }
 
+    func refreshRecoverableDictations() {
+        do {
+            setRecoverableDictations(try dictationRuntime.loadRecoverableDictations())
+        } catch {
+            appendDiagnostic("Wiederherstellbare Diktate konnten nicht geladen werden: \(error.localizedDescription)")
+        }
+    }
+
+    func reprocessDictation(_ jobID: UUID) {
+        guard reprocessingDictationID == nil else { return }
+        setReprocessingDictationID(jobID)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.setReprocessingDictationID(nil) }
+            do {
+                try await self.dictationRuntime.reprocessDictation(jobID: jobID)
+                self.refreshRecoverableDictations()
+                self.reloadTranscriptHistory()
+            } catch {
+                self.appendDiagnostic("Diktat konnte nicht erneut verarbeitet werden: \(error.localizedDescription)")
+                self.refreshRecoverableDictations()
+            }
+        }
+    }
+
+    func discardRecoverableDictation(_ jobID: UUID) {
+        do {
+            try dictationRuntime.deleteHistoryJob(id: jobID)
+            removeRecoverableDictation(jobID)
+        } catch {
+            appendDiagnostic("Diktat konnte nicht verworfen werden: \(error.localizedDescription)")
+        }
+    }
+
+    func finishDictationAndPrepareForTermination() async {
+        await dictationRuntime.finishDictationAndPrepareForTermination()
+    }
+
+    func saveDictationAndPrepareForTermination() async {
+        sessionEntryController.cancelPendingRestoreStart()
+        await dictationRuntime.saveDictationAndPrepareForTermination()
+    }
+
     func toggleDictationModeFromShortcut() {
         guard streamingEnabled else {
             requestVoiceCapability(.liveText)

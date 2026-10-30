@@ -1,9 +1,10 @@
 import Foundation
 
-public final class WhisperCppEngine: WhisperEngine {
+public final class WhisperCppEngine: SpeechRecognitionEngine {
+    public var onFailure: ((Error) -> Void)?
+    public var onDiagnostic: ((String) -> Void)?
     public var onPartial: ((PartialTranscript) -> Void)?
     public var onFinalSegment: ((FinalSegment) -> Void)?
-    public var onDebugEvent: ((String) -> Void)?
 
     private let explicitCLIPath: URL?
     private let nemoSpeechCLIPath: URL?
@@ -18,6 +19,7 @@ public final class WhisperCppEngine: WhisperEngine {
     private var isDecodingPartial = false
     private var sequence = 0
     private var decodeVersion = 0
+    private var sessionGeneration = 0
 
     // Keep enough context for responsive live partials without letting decode cost grow
     // unbounded, while preserving a much longer final buffer for stop/finalize accuracy.
@@ -32,56 +34,89 @@ public final class WhisperCppEngine: WhisperEngine {
         config: ASRConfig,
         bundle: Bundle = .main,
         appName: String = "WisprLocal"
-    ) throws {
+    ) async throws {
         let runtime = try BundledWhisperRuntimeInstaller.installBundledRuntime(bundle: bundle, appName: appName)
         let modelURL = runtime.modelsDirectoryURL.appendingPathComponent(fileName)
-        try loadModel(at: modelURL, config: config)
+        try await prepare(modelAt: modelURL, config: config)
     }
 
-    public func loadModel(at path: URL, config: ASRConfig) throws {
+    public func prepare(modelAt path: URL, config: ASRConfig) async throws {
+        let generation = stateQueue.sync { () -> Int in
+            sessionGeneration += 1
+            isStreaming = false
+            streamingSamples.removeAll(keepingCapacity: false)
+            modelPath = nil
+            self.config = nil
+            resolvedCLIPath = nil
+            return sessionGeneration
+        }
         guard FileManager.default.fileExists(atPath: path.path) else {
-            throw WhisperEngineError.backendUnavailable("Model file missing at \(path.path)")
+            guard stateQueue.sync(execute: { sessionGeneration == generation }) else {
+                throw CancellationError()
+            }
+            throw ASREngineError.backendUnavailable("Model file missing at \(path.path)")
         }
 
+        let cliPath: URL
         if config.backend == .nemoSpeech {
-            guard let cliPath = nemoSpeechCLIPath ?? VoiceModelInstaller.resolveNemoSpeechCLI(),
-                FileManager.default.isExecutableFile(atPath: cliPath.path)
-            else { throw WhisperEngineError.backendUnavailable("NVIDIA NeMo-Speech CLI is missing.") }
-            emitDebug("engine.loadModel nemo-speech model=\(path.lastPathComponent)")
+            guard let resolved = nemoSpeechCLIPath ?? VoiceModelInstaller.resolveNemoSpeechCLI(),
+                FileManager.default.isExecutableFile(atPath: resolved.path)
+            else {
+                guard stateQueue.sync(execute: { sessionGeneration == generation }) else {
+                    throw CancellationError()
+                }
+                throw ASREngineError.backendUnavailable("NVIDIA NeMo-Speech CLI is missing.")
+            }
+            cliPath = resolved
+        } else {
+            var resolved = WhisperCLIExecutor.resolveCLIPath(explicitPath: explicitCLIPath, modelPath: path)
+
+            if resolved == nil {
+                if let installed = try? BundledWhisperRuntimeInstaller.installBundledRuntime() {
+                    resolved = WhisperCLIExecutor.resolveCLIPath(explicitPath: installed.cliURL, modelPath: path)
+                }
+            }
+
+            guard let resolved else {
+                guard stateQueue.sync(execute: { sessionGeneration == generation }) else {
+                    throw CancellationError()
+                }
+                throw ASREngineError.backendUnavailable(
+                    "whisper-cli not found. Bundle Runtime/whisper-cli + Runtime/models or set WHISPER_CLI_PATH."
+                )
+            }
+            cliPath = resolved
+        }
+
+        try Task.checkCancellation()
+        let installed = stateQueue.sync { () -> Bool in
+            guard sessionGeneration == generation else { return false }
             self.modelPath = path
             self.config = config
             self.resolvedCLIPath = cliPath
-            return
+            return true
         }
+        guard installed else { throw CancellationError() }
 
-        var cliPath = WhisperCLIExecutor.resolveCLIPath(explicitPath: explicitCLIPath, modelPath: path)
-
-        if cliPath == nil {
-            if let installed = try? BundledWhisperRuntimeInstaller.installBundledRuntime() {
-                cliPath = WhisperCLIExecutor.resolveCLIPath(explicitPath: installed.cliURL, modelPath: path)
-            }
+        if config.backend == .nemoSpeech {
+            emitDebug("engine.prepare nemo-speech model=\(path.lastPathComponent)")
+        } else {
+            emitDebug("engine.prepare cli=\(cliPath.lastPathComponent) model=\(path.lastPathComponent) backend=\(config.backend.rawValue) latency=\(config.latencyProfile.rawValue)")
         }
-
-        guard let cliPath else {
-            throw WhisperEngineError.backendUnavailable(
-                "whisper-cli not found. Bundle Runtime/whisper-cli + Runtime/models or set WHISPER_CLI_PATH."
-            )
+        // CLI-backed adapters create and release their native model context per process.
+        // There is no persistent inference context to warm during preparation.
+        guard stateQueue.sync(execute: { sessionGeneration == generation }) else {
+            throw CancellationError()
         }
-
-        emitDebug("engine.loadModel cli=\(cliPath.lastPathComponent) model=\(path.lastPathComponent) backend=\(config.backend.rawValue) latency=\(config.latencyProfile.rawValue)")
-        self.modelPath = path
-        self.config = config
-        self.resolvedCLIPath = cliPath
     }
 
     public func startStreaming() throws {
-        guard modelPath != nil, config != nil, resolvedCLIPath != nil else {
-            throw WhisperEngineError.modelNotLoaded
-        }
-
         let didStart = stateQueue.sync { () -> Bool in
+            guard modelPath != nil, config != nil, resolvedCLIPath != nil else { return false }
             guard !isStreaming else { return false }
+            guard !isDecodingPartial else { return false }
             isStreaming = true
+            sessionGeneration += 1
             streamingSamples.removeAll(keepingCapacity: true)
             isDecodingPartial = false
             sequence = 0
@@ -90,7 +125,11 @@ public final class WhisperCppEngine: WhisperEngine {
         }
 
         if !didStart {
-            throw WhisperEngineError.engineAlreadyRunning
+            if stateQueue.sync(execute: { modelPath == nil || config == nil || resolvedCLIPath == nil }) {
+                throw ASREngineError.modelNotLoaded
+            }
+            let isRunning = stateQueue.sync { isStreaming }
+            throw isRunning ? ASREngineError.engineAlreadyRunning : ASREngineError.engineBusy
         }
 
         emitDebug("engine.startStreaming")
@@ -98,17 +137,17 @@ public final class WhisperCppEngine: WhisperEngine {
 
     public func pushAudioPCM16kMono(_ buffer: UnsafePointer<Float>, frameCount: Int) throws {
         guard frameCount > 0 else {
-            throw WhisperEngineError.invalidAudioBuffer
+            throw ASREngineError.invalidAudioBuffer
         }
 
-        let schedule = stateQueue.sync { () -> (samples: [Float], version: Int, maximumDuration: Int)? in
+        let schedule = stateQueue.sync { () -> (samples: [Float], version: Int, generation: Int, maximumDuration: Int)? in
             guard isStreaming else { return nil }
 
             let maximumDurationSeconds = config?.maximumRecordingDurationSeconds ?? 600
             let maximumSamples = 16_000 * maximumDurationSeconds
             guard streamingSamples.count + frameCount <= maximumSamples else {
                 isStreaming = false
-                return ([], -2, maximumDurationSeconds)
+                return ([], -2, sessionGeneration, maximumDurationSeconds)
             }
 
             let incoming = Array(UnsafeBufferPointer(start: buffer, count: frameCount))
@@ -118,34 +157,34 @@ public final class WhisperCppEngine: WhisperEngine {
             guard config?.backend != .nemoSpeech,
                   streamingSamples.count >= partialThreshold,
                   !isDecodingPartial else {
-                return ([], -1, maximumDurationSeconds)
+                return ([], -1, sessionGeneration, maximumDurationSeconds)
             }
 
             isDecodingPartial = true
             decodeVersion += 1
             if streamingSamples.count > maxPartialDecodeWindowSamples {
                 let partialSlice = streamingSamples.suffix(maxPartialDecodeWindowSamples)
-                return (Array(partialSlice), decodeVersion, maximumDurationSeconds)
+                return (Array(partialSlice), decodeVersion, sessionGeneration, maximumDurationSeconds)
             }
-            return (streamingSamples, decodeVersion, maximumDurationSeconds)
+            return (streamingSamples, decodeVersion, sessionGeneration, maximumDurationSeconds)
         }
 
         guard let schedule else {
-            throw WhisperEngineError.engineNotRunning
+            throw ASREngineError.engineNotRunning
         }
 
         if schedule.version == -2 {
-            throw WhisperEngineError.recordingDurationExceeded(seconds: schedule.maximumDuration)
+            throw ASREngineError.recordingDurationExceeded(seconds: schedule.maximumDuration)
         }
         guard schedule.version >= 0 else { return }
 
         decodeQueue.async { [weak self] in
-            self?.runPartialDecode(samples: schedule.samples, version: schedule.version)
+            self?.runPartialDecode(samples: schedule.samples, version: schedule.version, generation: schedule.generation)
         }
     }
 
     public func stopStreaming() async throws -> FinalTranscript {
-        let snapshot: ([Float], ASRConfig, URL, URL)? = stateQueue.sync {
+        let snapshot: ([Float], ASRConfig, URL, URL, Int)? = stateQueue.sync {
             guard isStreaming,
                   let config,
                   let modelPath,
@@ -154,11 +193,11 @@ public final class WhisperCppEngine: WhisperEngine {
             }
 
             isStreaming = false
-            return (streamingSamples, config, modelPath, cliPath)
+            return (streamingSamples, config, modelPath, cliPath, sessionGeneration)
         }
 
         guard let snapshot else {
-            throw WhisperEngineError.engineNotRunning
+            throw ASREngineError.engineNotRunning
         }
 
         let finalConfig = makeFinalDecodeConfig(from: snapshot.1)
@@ -171,6 +210,9 @@ public final class WhisperCppEngine: WhisperEngine {
             modelPath: snapshot.2,
             cliPath: snapshot.3
         )
+        guard stateQueue.sync(execute: { sessionGeneration == snapshot.4 }) else {
+            throw CancellationError()
+        }
         for segment in final.segments {
             onFinalSegment?(segment)
         }
@@ -180,31 +222,60 @@ public final class WhisperCppEngine: WhisperEngine {
     public func resetStreaming() {
         stateQueue.sync {
             isStreaming = false
+            sessionGeneration += 1
             streamingSamples.removeAll(keepingCapacity: false)
-            isDecodingPartial = false
             sequence = 0
             decodeVersion += 1
         }
         emitDebug("engine.resetStreaming")
     }
 
+    public func cancelStreaming() {
+        resetStreaming()
+    }
+
+    public func releaseResources() {
+        stateQueue.sync {
+            isStreaming = false
+            sessionGeneration += 1
+            streamingSamples.removeAll(keepingCapacity: false)
+            sequence = 0
+            decodeVersion += 1
+            modelPath = nil
+            config = nil
+            resolvedCLIPath = nil
+        }
+        emitDebug("engine.releaseResources")
+    }
+
     public func transcribeFile(url: URL) async throws -> FinalTranscript {
-        guard let config, let modelPath, let cliPath = resolvedCLIPath else {
-            throw WhisperEngineError.modelNotLoaded
+        let snapshot = stateQueue.sync { () -> (ASRConfig, URL, URL, Int)? in
+            guard let config, let modelPath, let cliPath = resolvedCLIPath else { return nil }
+            return (config, modelPath, cliPath, sessionGeneration)
+        }
+        guard let snapshot else {
+            throw ASREngineError.modelNotLoaded
         }
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw NSError(domain: "WhisperCppEngine", code: 2001, userInfo: [NSLocalizedDescriptionKey: "Audio file does not exist"]) 
         }
 
-        if config.backend == .nemoSpeech {
-            return try transcribeNemoSpeech(wavURL: url, cliPath: cliPath)
+        let transcript: FinalTranscript
+        if snapshot.0.backend == .nemoSpeech {
+            transcript = try transcribeNemoSpeech(
+                wavURL: url, cliPath: snapshot.2, modelPath: snapshot.1, config: snapshot.0)
+        } else {
+            transcript = try transcribeWavFile(
+                wavURL: url,
+                config: snapshot.0,
+                modelPath: snapshot.1,
+                cliPath: snapshot.2
+            )
         }
-        let transcript = try transcribeWavFile(
-            wavURL: url,
-            config: config,
-            modelPath: modelPath,
-            cliPath: cliPath
-        )
+
+        guard stateQueue.sync(execute: { sessionGeneration == snapshot.3 }) else {
+            throw CancellationError()
+        }
 
         emitDebug("engine.transcribeFile path=\(url.lastPathComponent) textLength=\(transcript.text.count)")
 
@@ -215,14 +286,14 @@ public final class WhisperCppEngine: WhisperEngine {
         return transcript
     }
 
-    private func transcribeNemoSpeech(wavURL: URL, cliPath: URL) throws -> FinalTranscript {
+    private func transcribeNemoSpeech(wavURL: URL, cliPath: URL, modelPath: URL, config: ASRConfig) throws -> FinalTranscript {
         NemoRuntimeAccess.lock.lock()
         defer { NemoRuntimeAccess.lock.unlock() }
         let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent("nemo-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: outputURL) }
         let process = Process()
         process.executableURL = cliPath
-        process.arguments = ["transcribe", wavURL.path, "--model", modelPath?.path ?? "", "--language", config?.languageHint ?? "auto", "--json"]
+        process.arguments = ["transcribe", wavURL.path, "--model", modelPath.path, "--language", config.languageHint ?? "auto", "--json"]
         let errorPipe = Pipe()
         let outputPipe = Pipe()
         process.standardError = errorPipe
@@ -269,26 +340,31 @@ public final class WhisperCppEngine: WhisperEngine {
             return FinalSegment(text: segmentText, startTime: item["start"] as? Double ?? 0, endTime: item["end"] as? Double ?? 0)
         }
         let transcript = FinalTranscript(text: text, segments: segments, language: language)
-        for segment in segments { onFinalSegment?(segment) }
         return transcript
     }
 
-    private func runPartialDecode(samples: [Float], version: Int) {
+    private func runPartialDecode(samples: [Float], version: Int, generation: Int) {
         defer {
             stateQueue.async { [weak self] in
-                self?.isDecodingPartial = false
+                guard let self, self.sessionGeneration == generation else { return }
+                self.isDecodingPartial = false
             }
         }
 
-        guard let config, let modelPath, let cliPath = resolvedCLIPath else {
+        let snapshot = stateQueue.sync { () -> (ASRConfig, URL, URL)? in
+            guard isStreaming, sessionGeneration == generation,
+                  let config, let modelPath, let cliPath = resolvedCLIPath else { return nil }
+            return (config, modelPath, cliPath)
+        }
+        guard let snapshot else {
             return
         }
 
         do {
-            let partial = try transcribe(samples: samples, config: config, modelPath: modelPath, cliPath: cliPath)
+            let partial = try transcribe(samples: samples, config: snapshot.0, modelPath: snapshot.1, cliPath: snapshot.2)
 
             let update = stateQueue.sync { () -> (shouldPublish: Bool, sequence: Int) in
-                guard isStreaming, version == decodeVersion else {
+                guard isStreaming, sessionGeneration == generation, version == decodeVersion else {
                     return (false, sequence)
                 }
                 sequence += 1
@@ -298,7 +374,8 @@ public final class WhisperCppEngine: WhisperEngine {
             guard update.shouldPublish else { return }
             onPartial?(PartialTranscript(text: partial.text, sequenceNumber: update.sequence))
         } catch {
-            emitDebug("engine.partialDecodeFailed version=\(version) error=\(error.localizedDescription)")
+            let isCurrent = stateQueue.sync { isStreaming && sessionGeneration == generation && version == decodeVersion }
+            if isCurrent { onFailure?(error) }
         }
     }
 
@@ -312,7 +389,7 @@ public final class WhisperCppEngine: WhisperEngine {
         }
 
         if config.backend == .nemoSpeech {
-            return try transcribeNemoSpeech(wavURL: wavURL, cliPath: cliPath)
+            return try transcribeNemoSpeech(wavURL: wavURL, cliPath: cliPath, modelPath: modelPath, config: config)
         }
         return try transcribeWavFile(wavURL: wavURL, config: config, modelPath: modelPath, cliPath: cliPath)
     }
@@ -353,7 +430,7 @@ public final class WhisperCppEngine: WhisperEngine {
     }
 
     private func emitDebug(_ message: String) {
-        onDebugEvent?("[WhisperCpp] \(message)")
+        onDiagnostic?("[WhisperCpp] \(message)")
     }
 
     private func minimumSamplesForPartial(for config: ASRConfig?) -> Int {

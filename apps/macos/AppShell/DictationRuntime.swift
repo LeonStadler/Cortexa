@@ -8,6 +8,7 @@ import CapabilityCore
 import Carbon
 import Foundation
 import FluidASRMac
+import JobPersistence
 import SessionCore
 import SnippetCore
 import TextTargetMac
@@ -261,6 +262,32 @@ struct FinalTranscriptEvent {
     let languageCode: String
     let mode: DictationMode
     let deliveryOutcome: FinalTranscriptDeliveryOutcome
+    let jobID: UUID?
+
+    init(
+        text: String,
+        languageCode: String,
+        mode: DictationMode,
+        deliveryOutcome: FinalTranscriptDeliveryOutcome,
+        jobID: UUID? = nil
+    ) {
+        self.text = text
+        self.languageCode = languageCode
+        self.mode = mode
+        self.deliveryOutcome = deliveryOutcome
+        self.jobID = jobID
+    }
+}
+
+struct RecoverableDictationSummary: Identifiable, Equatable {
+    let id: UUID
+    let createdAt: Date
+    let state: DictationJobState
+    let modelID: String
+    let languageCode: String
+    let confirmedSampleCount: Int64
+    let hasConfirmedAudio: Bool
+    let failureMessage: String?
 }
 
 enum DictationRuntimeError: LocalizedError {
@@ -306,7 +333,8 @@ final class DictationRuntime: @unchecked Sendable {
     /// Mikrofon-/AX-Dialoge oder TCC-Updates: UI soll `authorizationStatus` / AX erneut lesen.
     var onPermissionInteractionFinished: (() -> Void)?
 
-    private var whisperEngine: WhisperEngine = WhisperCppEngine()
+    private var speechRecognitionEngine: SpeechRecognitionEngine =
+        SpeechRecognitionEngineFactory.make(for: .whisperCpp)
     private let processQueue = DispatchQueue(label: "wispr.dictation.process", qos: .userInitiated)
     private let insertionQueue = DispatchQueue(label: "wispr.dictation.insert", qos: .userInitiated)
     private let capabilityProfiler = CapabilityProfiler()
@@ -317,15 +345,42 @@ final class DictationRuntime: @unchecked Sendable {
     private let focusedTextTargetService = FocusedTextTargetService()
     private let streamingTextInsertionService = StreamingTextInsertionService()
     private let finalTranscriptDeliveryService = FinalTranscriptDeliveryService()
+    private let jobDatabaseURL: URL
+    private let audioJournalDirectoryURL: URL
+    private var jobRepository: (any DictationJobRepository)?
+    private var activeJobID: UUID?
+    private var activeAttemptID: UUID?
+    private var activeReprocessJobID: UUID?
+    private var abortInProgress = false
+    private var audioJournalWriter: PCMJournalWriter?
+    private var audioJournalBuffer: [Float] = []
+    private var audioJournalFailure: PCMJournalWriterError?
+    private var journalFinishTask: Task<Void, Never>?
+    private var audioJournalFinishTask: Task<Void, Error>?
+    private let audioJournalBatchSampleCount = 16_000
 
     private let audioEngine = AVAudioEngine()
     private var converter: AVAudioConverter?
     private var audioPreprocessor = AudioPreprocessor()
-    private var runningMode: DictationMode?
+    private var sessionStateMachine = TranscriptionSessionStateMachine()
     private var runningLocale: Locale = Locale(identifier: "de_DE")
     private var target: LockedTextTarget?
-    private var isRunning = false
-    private var isStarting = false
+    private var isRunning: Bool {
+        switch sessionStateMachine.state {
+        case .recording, .transcribingStreaming, .finalizing, .inserting:
+            return true
+        default:
+            return false
+        }
+    }
+    private var isStarting: Bool { sessionStateMachine.state == .armingTarget }
+    private var runningMode: DictationMode? {
+        switch sessionStateMachine.mode {
+        case .finalizeInsert: return .finalize
+        case .streamingInsert: return .streaming
+        case nil: return nil
+        }
+    }
     private var startTask: Task<Void, Never>?
     private var runtimePrepared = false
     private var latestInsertedPreview = ""
@@ -333,10 +388,16 @@ final class DictationRuntime: @unchecked Sendable {
     private var snippetMatcher: DefaultSnippetMatcher?
     private var loadedModelPath: URL?
     private var loadedConfig: ASRConfig?
+    private var runtimePreparationTask: Task<Void, Never>?
+    private var runtimePreparationGeneration: UUID?
     private var currentOptions: DictationStartOptions?
     private var voiceModelActiveDuration: VoiceModelActiveDuration = .oneMinute
     private var waitingForInsertionTarget = false
     private var pendingStreamingInsertionTask: Task<Void, Never>?
+    /// A single worker consumes the newest pending update; it never blocks audio callbacks.
+    private var liveInsertionTask: Task<Void, Never>?
+    private var pendingLiveInsertionText: String?
+    private var liveInsertionWorkerRunning = false
     private var runtimeUnloadTask: Task<Void, Never>?
     private var speechActivityDetected = false
     private var speechChunkStreak = 0
@@ -344,6 +405,7 @@ final class DictationRuntime: @unchecked Sendable {
     private var maxObservedPeak: Float = 0
     private var lastRecoverableInsertDiagnosticAt: Date?
     private var liveAIProcessingCooldownUntil: Date?
+    private var liveInsertionGeneration = UUID()
     private var lastLiveAIFailureDiagnosticAt: Date?
     private var lastLiveAIFailureMessage: String?
     private var accessibilityPermissionGranted = false
@@ -356,10 +418,650 @@ final class DictationRuntime: @unchecked Sendable {
     private let speechPeakReleaseThreshold: Float = 0.014
     private let speechActivationChunkCount = 2
 
+    init(storageRootDirectory: URL? = nil) {
+        jobDatabaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(
+            rootDirectory: storageRootDirectory)
+        audioJournalDirectoryURL = AppShellStoragePaths.audioJournalDirectoryURL(
+            rootDirectory: storageRootDirectory)
+    }
+
     private func withSessionLock<T>(_ work: () throws -> T) rethrows -> T {
         sessionLock.lock()
         defer { sessionLock.unlock() }
         return try work()
+    }
+
+    private func openJobRepository() throws -> any DictationJobRepository {
+        if let repository = withSessionLock({ jobRepository }) { return repository }
+        let repository = try SQLiteDictationJobRepository(databaseURL: jobDatabaseURL)
+        return withSessionLock {
+            if let existing = jobRepository { return existing }
+            jobRepository = repository
+            return repository
+        }
+    }
+
+    private func beginDurableJob(options: DictationStartOptions, runtimeMode: DictationMode) throws {
+        let repository = try openJobRepository()
+        try SecurePersistence.ensureDirectory(audioJournalDirectoryURL)
+
+        let now = Date()
+        let jobID = UUID()
+        let attemptID = UUID()
+        let configuration = try makeConfigurationSnapshot(options: options)
+        let job = DictationJob(
+            id: jobID,
+            createdAt: now,
+            updatedAt: now,
+            state: .capturing,
+            activeResultRevisionID: nil)
+        let attempt = DictationProcessingAttempt(
+            id: attemptID,
+            jobID: jobID,
+            pipeline: runtimeMode == .streaming ? .live : .finalize,
+            state: .running,
+            configuration: configuration,
+            createdAt: now,
+            updatedAt: now,
+            checkpointStage: "capture",
+            checkpointOffset: 0,
+            failureMessage: nil)
+
+        try repository.createJobAndAttempt(job: job, attempt: attempt)
+
+        withSessionLock {
+            activeJobID = jobID
+            activeAttemptID = attemptID
+            audioJournalFailure = nil
+        }
+
+        let journalURL = audioJournalDirectoryURL
+            .appendingPathComponent("\(jobID.uuidString).f32", isDirectory: false)
+        let writer = try PCMJournalWriter(
+            fileURL: journalURL,
+            confirmedSampleOffset: 0,
+            maximumPendingSamples: audioJournalBatchSampleCount,
+            checkpointHandler: { checkpoint in
+                var savedAttempt = try repository.attempt(id: attemptID)
+                savedAttempt.checkpointStage = "audio"
+                savedAttempt.checkpointOffset = checkpoint.sampleOffset
+                savedAttempt.updatedAt = Date()
+                try repository.updateAttempt(savedAttempt)
+            },
+            failureHandler: { [weak self] error in
+                self?.handleAudioJournalFailure(error)
+            })
+        withSessionLock {
+            audioJournalFinishTask = nil
+            audioJournalWriter = writer
+        }
+        publishDebug("journal.started job=\(jobID.uuidString)")
+    }
+
+    private func makeConfigurationSnapshot(
+        options: DictationStartOptions
+    ) throws -> DictationConfigurationSnapshot {
+        guard let config = withSessionLock({ loadedConfig }) else {
+            throw ASREngineError.modelNotLoaded
+        }
+        let descriptor = LocalVoiceModelCatalog.model(
+            id: options.selectedVoiceModelID,
+            includeParakeet: true)
+        let aiModel = aiProcessingService.catalog().model(
+            id: options.aiProcessing.selectedModelID)
+        let aiOptions = options.aiProcessing
+        return DictationConfigurationSnapshot(
+            snapshotSchemaVersion: 3,
+            pipelineVersion: 1,
+            modelProviderID: descriptor?.providerID ?? options.selectedVoiceProviderID,
+            modelID: descriptor?.id ?? options.selectedVoiceModelID,
+            modelRevision: NativeVoiceModelBundle.all.first(where: {
+                $0.modelID == options.selectedVoiceModelID
+            })?.revision,
+            languageCode: options.language.rawValue,
+            translationEnabled: config.translationMode == .toEnglish,
+            preprocessingVersion: 1,
+            audioProcessing: SnapshotAudioProcessingOptions(
+                inputLevelCompensationEnabled: options.audioProcessing.inputLevelCompensationEnabled,
+                silenceRemovalEnabled: options.audioProcessing.silenceRemovalEnabled,
+                dynamicNormalizationEnabled: options.audioProcessing.dynamicNormalizationEnabled,
+                noiseSuppressionLevel: options.audioProcessing.noiseSuppressionLevel),
+            asrOptions: SnapshotASROptions(
+                effectiveLatencyProfile: config.latencyProfile.rawValue,
+                effectiveThreadCount: config.threadCount,
+                effectiveBeamSize: config.beamSize,
+                effectiveChunkMilliseconds: config.chunkMilliseconds,
+                maximumRecordingDurationSeconds: config.maximumRecordingDurationSeconds),
+            aiProviderID: aiModel?.providerID,
+            aiModelID: aiModel?.id,
+            snippetRules: options.snippetRules.map {
+                SnapshotSnippetRule(
+                    id: $0.id,
+                    trigger: $0.trigger,
+                    replacement: $0.replacement,
+                    caseSensitive: $0.caseSensitive,
+                    localeIdentifier: $0.localeIdentifier)
+            },
+            dictionaryTerms: options.dictionaryTerms,
+            aiOptions: SnapshotAIOptions(
+                enabled: aiOptions.enabled,
+                applyDuringLiveInsertion: aiOptions.applyDuringLiveInsertion,
+                applyToFinalResult: aiOptions.applyToFinalResult,
+                revisionGoal: aiOptions.revisionGoal.rawValue,
+                formattingMode: aiOptions.formattingMode.rawValue,
+                writingStyle: aiOptions.style.rawValue,
+                salutation: aiOptions.salutation.rawValue,
+                cleanupEnabled: aiOptions.cleanupEnabled,
+                cleanupIntensity: aiOptions.cleanupIntensity,
+                toneAdjustmentEnabled: aiOptions.toneAdjustmentEnabled,
+                salutationAdjustmentEnabled: aiOptions.salutationAdjustmentEnabled,
+                formatAdaptationEnabled: aiOptions.formatAdaptationEnabled),
+            asrPrompt: options.asrInitialPrompt,
+            livePromptContext: options.liveContextText,
+            finalPromptContext: options.finalContextText)
+    }
+
+    private func updateDurableState(
+        jobState: DictationJobState,
+        attemptState: ProcessingAttemptState,
+        checkpointStage: String? = nil,
+        failureMessage: String?
+    ) throws {
+        guard let (repository, jobID, attemptID) = withSessionLock({ () -> (any DictationJobRepository, UUID, UUID)? in
+            guard let repository = jobRepository, let jobID = activeJobID, let attemptID = activeAttemptID else {
+                return nil
+            }
+            return (repository, jobID, attemptID)
+        }) else { return }
+
+        let now = Date()
+        var attempt = try repository.attempt(id: attemptID)
+        attempt.state = attemptState
+        attempt.updatedAt = now
+        attempt.failureMessage = failureMessage
+        if let checkpointStage { attempt.checkpointStage = checkpointStage }
+        try repository.updateAttempt(attempt)
+
+        var job = try repository.job(id: jobID)
+        job.state = jobState
+        job.updatedAt = now
+        try repository.updateJob(job)
+    }
+
+    private func persistFinalResult(_ transcript: String) throws -> UUID? {
+        guard let (repository, jobID, attemptID) = withSessionLock({ () -> (any DictationJobRepository, UUID, UUID)? in
+            guard let repository = jobRepository, let jobID = activeJobID, let attemptID = activeAttemptID else {
+                return nil
+            }
+            return (repository, jobID, attemptID)
+        }) else { return nil }
+
+        _ = try repository.appendResultRevision(
+            jobID: jobID,
+            attemptID: attemptID,
+            transcript: transcript,
+            createdAt: Date())
+        removeAudioJournal(jobID: jobID)
+        withSessionLock {
+            activeJobID = nil
+            activeAttemptID = nil
+        }
+        return jobID
+    }
+
+    func deleteHistoryJob(id: UUID) throws {
+        let repository = try openJobRepository()
+        guard !withSessionLock({ activeJobID == id || activeReprocessJobID == id }) else {
+            throw JobPersistenceError.invalidData("Ein aktives Diktat kann nicht aus der History gelöscht werden.")
+        }
+
+        do {
+            try repository.deleteJob(id: id)
+        } catch JobPersistenceError.notFound {
+            // Existing JSON history predates durable jobs.
+        }
+
+        let audioURL = audioJournalDirectoryURL
+            .appendingPathComponent("\(id.uuidString).f32", isDirectory: false)
+        if FileManager.default.fileExists(atPath: audioURL.path) {
+            do {
+                try FileManager.default.removeItem(at: audioURL)
+            } catch {
+                throw JobPersistenceError.invalidData(
+                    "Audiojournal \(id.uuidString) konnte nicht entfernt werden: \(error.localizedDescription)"
+                )
+            }
+        }
+    }
+
+    func markOrphanedJobsInterrupted() throws -> [UUID] {
+        let repository = try openJobRepository()
+        let jobs = try repository.listJobs(limit: 10_000)
+        var interruptedIDs: [UUID] = []
+        for var job in jobs where
+            job.state == .capturing || job.state == .processing || job.state == .interrupted
+        {
+            if job.state == .capturing || job.state == .processing {
+                job.state = .interrupted
+                job.updatedAt = Date()
+                try repository.updateJob(job)
+                interruptedIDs.append(job.id)
+            }
+            for var attempt in try repository.listAttempts(jobID: job.id)
+            where attempt.state == .running || attempt.state == .queued {
+                attempt.state = .interrupted
+                attempt.updatedAt = Date()
+                try repository.updateAttempt(attempt)
+                if !interruptedIDs.contains(job.id) { interruptedIDs.append(job.id) }
+            }
+        }
+        return interruptedIDs
+    }
+
+    func loadRecoverableDictations() throws -> [RecoverableDictationSummary] {
+        let repository = try openJobRepository()
+        return try repository.listJobs(limit: 10_000).compactMap { job in
+            guard job.state == .interrupted || job.state == .failed || job.state == .readyForReview
+                || job.state == .completed else { return nil }
+            let attempts = try repository.listAttempts(jobID: job.id)
+            guard let attempt = attempts.max(by: { $0.updatedAt < $1.updatedAt }) else { return nil }
+            let audioURL = audioJournalDirectoryURL
+                .appendingPathComponent("\(job.id.uuidString).f32", isDirectory: false)
+            let byteOffset = attempt.checkpointOffset.multipliedReportingOverflow(by: 4)
+            let audioAvailable: Bool
+            if !byteOffset.overflow,
+               let attributes = try? FileManager.default.attributesOfItem(atPath: audioURL.path),
+               let fileSize = attributes[.size] as? NSNumber {
+                audioAvailable = fileSize.int64Value >= byteOffset.partialValue && byteOffset.partialValue > 0
+            } else {
+                audioAvailable = false
+            }
+            guard job.state != .completed || audioAvailable else { return nil }
+            return RecoverableDictationSummary(
+                id: job.id,
+                createdAt: job.createdAt,
+                state: job.state,
+                modelID: attempt.configuration.modelID,
+                languageCode: attempt.configuration.languageCode,
+                confirmedSampleCount: attempt.checkpointOffset,
+                hasConfirmedAudio: audioAvailable,
+                failureMessage: attempt.failureMessage)
+        }
+    }
+
+    func reprocessDictation(jobID: UUID) async throws {
+        let active = withSessionLock { () -> Bool in
+            guard activeReprocessJobID == nil, activeJobID == nil, !isStarting, !isRunning else {
+                return false
+            }
+            activeReprocessJobID = jobID
+            return true
+        }
+        guard active else {
+            throw JobPersistenceError.invalidData("Ein anderes Diktat oder eine Wiederverarbeitung läuft bereits.")
+        }
+        defer { withSessionLock { activeReprocessJobID = nil } }
+
+        let repository = try openJobRepository()
+        let job = try repository.job(id: jobID)
+        let sourceAttempts = try repository.listAttempts(jobID: jobID)
+        guard let sourceAttempt = sourceAttempts.max(by: { $0.updatedAt < $1.updatedAt }) else {
+            throw JobPersistenceError.invalidData("Für dieses Diktat gibt es keinen Verarbeitungssnapshot.")
+        }
+        let audioURL = audioJournalDirectoryURL
+            .appendingPathComponent("\(jobID.uuidString).f32", isDirectory: false)
+        let temporaryWAVURL = audioJournalDirectoryURL
+            .appendingPathComponent("\(jobID.uuidString)-\(UUID().uuidString).wav", isDirectory: false)
+        defer { try? FileManager.default.removeItem(at: temporaryWAVURL) }
+
+        let startedAt = Date()
+        let attempt = DictationProcessingAttempt(
+            id: UUID(),
+            jobID: jobID,
+            pipeline: .reprocess,
+            state: .running,
+            configuration: sourceAttempt.configuration,
+            createdAt: startedAt,
+            updatedAt: startedAt,
+            checkpointStage: "asr",
+            checkpointOffset: sourceAttempt.checkpointOffset,
+            failureMessage: nil)
+        try repository.beginAttempt(attempt, updatedAt: startedAt)
+
+        do {
+            try PCMJournalWAVConverter.convert(
+                journalURL: audioURL,
+                sampleCount: sourceAttempt.checkpointOffset,
+                destinationURL: temporaryWAVURL,
+                audioConfiguration: AudioProcessingConfiguration(
+                    inputLevelCompensationEnabled: sourceAttempt.configuration.audioProcessing.inputLevelCompensationEnabled,
+                    silenceRemovalEnabled: sourceAttempt.configuration.audioProcessing.silenceRemovalEnabled,
+                    dynamicNormalizationEnabled: sourceAttempt.configuration.audioProcessing.dynamicNormalizationEnabled,
+                    noiseSuppressionLevel: sourceAttempt.configuration.audioProcessing.noiseSuppressionLevel))
+            let (engine, modelURL, config) = try reprocessingEngine(for: sourceAttempt.configuration)
+            defer { engine.releaseResources() }
+            try await engine.prepare(modelAt: modelURL, config: config)
+            try Task.checkCancellation()
+            let recognition = try await engine.transcribeFile(url: temporaryWAVURL)
+            var transcript = normalizeText(recognition.text)
+            let snapshot = sourceAttempt.configuration
+            let locale = reprocessingLocale(snapshot.languageCode)
+            let snippetMatcher = DefaultSnippetMatcher(
+                rules: snapshot.snippetRules.map {
+                    SnippetRule(
+                        id: $0.id,
+                        trigger: $0.trigger,
+                        replacement: $0.replacement,
+                        caseSensitive: $0.caseSensitive,
+                        localeIdentifier: $0.localeIdentifier)
+                })
+            transcript = snippetMatcher.applyToFinal(transcript, locale: locale)
+
+            let aiSettings = try reprocessingAIConfiguration(snapshot)
+            let processingOutcome: AIProcessingOutcome
+            if aiSettings.applyToFinalResult {
+                processingOutcome = await withSessionLock { aiProcessingService }.process(
+                    AIProcessingRequest(
+                        text: transcript,
+                        stage: .final,
+                        locale: locale,
+                        configuration: aiSettings,
+                        appContextText: snapshot.finalPromptContext,
+                        dictionaryTerms: snapshot.dictionaryTerms))
+            } else {
+                processingOutcome = .bypassed(
+                    text: transcript,
+                    reason: "Final AI processing is disabled in the saved attempt settings.")
+            }
+            transcript = sanitizeTranscriptArtifacts(in: processingOutcome.text, stage: .final)
+            guard !transcript.isEmpty else {
+                throw JobPersistenceError.invalidData("Die Wiederverarbeitung ergab keinen Transkripttext.")
+            }
+
+            _ = try repository.appendResultRevision(
+                jobID: jobID,
+                attemptID: attempt.id,
+                transcript: transcript,
+                createdAt: Date())
+            removeAudioJournal(jobID: jobID)
+            publishFinalTranscript(
+                FinalTranscriptEvent(
+                    text: transcript,
+                    languageCode: recognition.language ?? snapshot.languageCode,
+                    mode: sourceAttempt.pipeline == .live ? .streaming : .finalize,
+                    deliveryOutcome: .historyOnlyNoTarget,
+                    jobID: jobID))
+            emitProcessingDiagnosticIfNeeded(processingOutcome, stage: .final)
+        } catch {
+            var failedAttempt = try repository.attempt(id: attempt.id)
+            failedAttempt.state = .failed
+            failedAttempt.updatedAt = Date()
+            failedAttempt.failureMessage = error.localizedDescription
+            try repository.updateAttempt(failedAttempt)
+
+            var failedJob = try repository.job(id: jobID)
+            failedJob.state = job.activeResultRevisionID == nil ? .failed : job.state
+            failedJob.updatedAt = Date()
+            try repository.updateJob(failedJob)
+            throw error
+        }
+    }
+
+    private func reprocessingEngine(
+        for snapshot: DictationConfigurationSnapshot
+    ) throws -> (any SpeechRecognitionEngine, URL, ASRConfig) {
+        guard let descriptor = LocalVoiceModelCatalog.model(id: snapshot.modelID, includeParakeet: true),
+              descriptor.providerID == snapshot.modelProviderID,
+              let modelFileName = descriptor.localFileName else {
+            throw JobPersistenceError.invalidData(
+                "Das gespeicherte Sprachmodell \(snapshot.modelID) ist nicht mehr im Modellkatalog verfügbar.")
+        }
+        let backend: ASRBackend
+        let modelURL: URL
+        switch descriptor.providerID {
+        case VoiceProviderID.nvidiaParakeet.rawValue:
+            backend = .nemoSpeech
+            modelURL = try VoiceModelInstaller.parakeetModelURL(fileName: modelFileName)
+        case VoiceProviderID.fermionPhonon.rawValue, VoiceProviderID.moondreamRedux.rawValue:
+            backend = .fluidAudio
+            modelURL = try VoiceModelInstaller.nativeModelURL(modelID: descriptor.id)
+        default:
+            backend = .whisperCpp
+            let runtime = try BundledWhisperRuntimeInstaller.syncRuntimeCLIOnly(
+                bundle: .main,
+                appName: "WisprLocal")
+            modelURL = runtime.modelsDirectoryURL.appendingPathComponent(modelFileName)
+        }
+        guard FileManager.default.fileExists(atPath: modelURL.path) else {
+            throw ASREngineError.modelNotLoaded
+        }
+        guard let latency = LatencyProfile(rawValue: snapshot.asrOptions.effectiveLatencyProfile) else {
+            throw JobPersistenceError.invalidData("Das gespeicherte Latenzprofil ist ungültig.")
+        }
+        let config = ASRConfig(
+            languageHint: snapshot.languageCode == "auto" ? nil : snapshot.languageCode,
+            initialPrompt: snapshot.asrPrompt,
+            translationMode: snapshot.translationEnabled ? .toEnglish : .original,
+            modelID: modelFileName,
+            backend: backend,
+            maximumRecordingDurationSeconds: snapshot.asrOptions.maximumRecordingDurationSeconds,
+            latencyProfile: latency,
+            threadCount: snapshot.asrOptions.effectiveThreadCount,
+            beamSize: snapshot.asrOptions.effectiveBeamSize,
+            chunkMilliseconds: snapshot.asrOptions.effectiveChunkMilliseconds)
+        return (SpeechRecognitionEngineFactory.make(for: backend), modelURL, config)
+    }
+
+    private func reprocessingAIConfiguration(
+        _ snapshot: DictationConfigurationSnapshot
+    ) throws -> AIProcessingConfiguration {
+        guard let revisionGoal = AIRevisionGoal(rawValue: snapshot.aiOptions.revisionGoal),
+              let formattingMode = AIFormattingMode(rawValue: snapshot.aiOptions.formattingMode),
+              let style = AIWritingStyle(rawValue: snapshot.aiOptions.writingStyle),
+              let salutation = AISalutation(rawValue: snapshot.aiOptions.salutation) else {
+            throw JobPersistenceError.invalidData("Der gespeicherte AI-Konfigurationssnapshot ist ungültig.")
+        }
+        return AIProcessingConfiguration(
+            enabled: snapshot.aiOptions.enabled,
+            selectedModelID: snapshot.aiModelID,
+            applyDuringLiveInsertion: snapshot.aiOptions.applyDuringLiveInsertion,
+            applyToFinalResult: snapshot.aiOptions.applyToFinalResult,
+            revisionGoal: revisionGoal,
+            formattingMode: formattingMode,
+            style: style,
+            salutation: salutation,
+            cleanupEnabled: snapshot.aiOptions.cleanupEnabled,
+            cleanupIntensity: snapshot.aiOptions.cleanupIntensity,
+            toneAdjustmentEnabled: snapshot.aiOptions.toneAdjustmentEnabled,
+            salutationAdjustmentEnabled: snapshot.aiOptions.salutationAdjustmentEnabled,
+            formatAdaptationEnabled: snapshot.aiOptions.formatAdaptationEnabled)
+    }
+
+    private func reprocessingLocale(_ languageCode: String) -> Locale {
+        switch languageCode {
+        case "de": return Locale(identifier: "de_DE")
+        case "en": return Locale(identifier: "en_US")
+        default: return Locale(identifier: languageCode)
+        }
+    }
+
+    func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] {
+        let repository = try openJobRepository()
+        let jobs = try repository.listJobs(limit: 10_000)
+        var entries: [TranscriptHistoryEntry] = []
+        for job in jobs where job.state == .completed {
+            guard let revision = try repository.resultRevisions(jobID: job.id)
+                .first(where: \.isActive) else {
+                continue
+            }
+            let attempts = try repository.listAttempts(jobID: job.id)
+            let attempt = attempts.first(where: { $0.id == revision.attemptID })
+            let mode = attempt?.pipeline == .live ? "streaming" : "finalize"
+            entries.append(
+                TranscriptHistoryEntry(
+                    id: job.id,
+                    createdAt: revision.createdAt,
+                    text: revision.transcript,
+                    languageCode: attempt?.configuration.languageCode ?? "auto",
+                    mode: mode))
+        }
+        return entries
+    }
+
+    private func discardDurableJob() throws {
+        guard let (repository, jobID) = withSessionLock({ () -> (any DictationJobRepository, UUID)? in
+            guard let repository = jobRepository, let jobID = activeJobID else { return nil }
+            return (repository, jobID)
+        }) else { return }
+        try repository.deleteJob(id: jobID)
+        removeAudioJournal(jobID: jobID)
+        withSessionLock {
+            activeJobID = nil
+            activeAttemptID = nil
+        }
+    }
+
+    private func removeAudioJournal(jobID: UUID) {
+        let audioURL = audioJournalDirectoryURL
+            .appendingPathComponent("\(jobID.uuidString).f32", isDirectory: false)
+        do {
+            if FileManager.default.fileExists(atPath: audioURL.path) {
+                try FileManager.default.removeItem(at: audioURL)
+            }
+        } catch {
+            publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
+        }
+    }
+
+    private func handleAudioJournalFailure(_ error: PCMJournalWriterError) {
+        withSessionLock { audioJournalFailure = error }
+        publishDiagnostic("Audiojournal fehlgeschlagen: \(error.localizedDescription)")
+        Task { [weak self] in self?.abortSession(reason: "Audiojournal fehlgeschlagen: \(error.localizedDescription)") }
+    }
+
+    private func flushAudioJournalBuffer() throws {
+        guard let writer = withSessionLock({ audioJournalWriter }) else { return }
+        guard !audioJournalBuffer.isEmpty else { return }
+        try writer.enqueue(samples: audioJournalBuffer)
+        audioJournalBuffer.removeAll(keepingCapacity: true)
+    }
+
+    private func appendToAudioJournal(_ samples: [Float]) throws {
+        guard let writer = withSessionLock({ audioJournalWriter }) else {
+            throw PCMJournalWriterError.writerClosed
+        }
+        var sourceOffset = 0
+        while sourceOffset < samples.count {
+            let availableCapacity = audioJournalBatchSampleCount - audioJournalBuffer.count
+            let sampleCount = min(availableCapacity, samples.count - sourceOffset)
+            let sourceEnd = sourceOffset + sampleCount
+            audioJournalBuffer.append(contentsOf: samples[sourceOffset..<sourceEnd])
+            sourceOffset = sourceEnd
+
+            if audioJournalBuffer.count == audioJournalBatchSampleCount {
+                try writer.enqueue(samples: audioJournalBuffer)
+                audioJournalBuffer.removeAll(keepingCapacity: true)
+            }
+        }
+    }
+
+    private func finishAudioJournal() async throws {
+        let task = withSessionLock { () -> Task<Void, Error>? in
+            if let audioJournalFinishTask { return audioJournalFinishTask }
+            guard let writer = audioJournalWriter else { return nil }
+            let task = Task { [weak self] in
+                guard let self else { throw DictationRuntimeError.invalidAudioPipeline }
+                var failures: [String] = []
+                do {
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        self.processQueue.async { [weak self] in
+                            guard let self else {
+                                continuation.resume(throwing: DictationRuntimeError.invalidAudioPipeline)
+                                return
+                            }
+                            do {
+                                try self.flushAudioJournalBuffer()
+                                continuation.resume()
+                            } catch {
+                                continuation.resume(throwing: error)
+                            }
+                        }
+                    }
+                } catch {
+                    failures.append(error.localizedDescription)
+                }
+                do {
+                    try await writer.finish()
+                } catch {
+                    failures.append(error.localizedDescription)
+                }
+                self.withSessionLock {
+                    if self.audioJournalWriter === writer {
+                        self.audioJournalWriter = nil
+                    }
+                }
+                if let journalFailure = self.withSessionLock({ self.audioJournalFailure }),
+                   !failures.contains(journalFailure.localizedDescription) {
+                    failures.append(journalFailure.localizedDescription)
+                }
+                guard failures.isEmpty else {
+                    throw NSError(
+                        domain: "DictationRuntime.AudioJournal",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: failures.joined(separator: " | ")])
+                }
+            }
+            audioJournalFinishTask = task
+            return task
+        }
+        try await task?.value
+    }
+
+    private func finishJournalAndClearSession() {
+        withSessionLock {
+            guard journalFinishTask == nil else { return }
+            journalFinishTask = Task { [weak self] in
+                guard let self else { return }
+                defer {
+                    self.withSessionLock {
+                        self.activeJobID = nil
+                        self.activeAttemptID = nil
+                        self.audioJournalFailure = nil
+                        self.journalFinishTask = nil
+                    }
+                }
+                do {
+                    try await self.finishAudioJournal()
+                } catch {
+                    self.publishDiagnostic("Audiojournal konnte nicht geschlossen werden: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    /// The hotkey cancellation path stays synchronous; app termination must await an async drain entry point.
+    private func waitForJournalFinish() async {
+        let task = withSessionLock { journalFinishTask }
+        await task?.value
+    }
+
+    @discardableResult
+    private func handleSessionEvent(_ event: SessionEvent) -> SessionEventDisposition {
+        withSessionLock { sessionStateMachine.handle(event) }
+    }
+
+    private func updateTargetAvailability(_ target: LockedTextTarget?) {
+        withSessionLock {
+            guard let sessionID = sessionStateMachine.sessionID else { return }
+            let bindingID: UUID?
+            if target == nil {
+                bindingID = nil
+            } else {
+                bindingID = sessionStateMachine.targetBindingID ?? UUID()
+            }
+            _ = sessionStateMachine.handle(
+                .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID))
+        }
     }
 
     private func publishPermissionInteractionFinished() {
@@ -387,7 +1089,10 @@ final class DictationRuntime: @unchecked Sendable {
 
         do {
             let runtime = try prepareInstalledRuntime()
-            guard !runtimePrepared else { return }
+            let preparationState = withSessionLock {
+                (isPrepared: runtimePrepared, isPreparing: runtimePreparationGeneration != nil)
+            }
+            guard !preparationState.isPrepared, !preparationState.isPreparing else { return }
             let bootstrapModel = runtime.modelsDirectoryURL.appendingPathComponent(
                 runtime.defaultModelFileName)
             guard FileManager.default.fileExists(atPath: bootstrapModel.path) else {
@@ -406,19 +1111,49 @@ final class DictationRuntime: @unchecked Sendable {
                 beamSize: 1,
                 chunkMilliseconds: 280
             )
-            try whisperEngine.loadModel(at: bootstrapModel, config: bootstrapConfig)
-            loadedModelPath = bootstrapModel
-            loadedConfig = bootstrapConfig
-            runtimePrepared = true
-            publishDiagnostic("ASR runtime ready (standard model loaded).")
-            publishDebug("runtime.prepare.ready model=\(bootstrapModel.lastPathComponent)")
-            scheduleRuntimeUnloadIfNeeded()
-
-            whisperEngine.onPartial = { [weak self] partial in
-                self?.handlePartialText(partial.text)
+            let engine = speechRecognitionEngine
+            let generation = UUID()
+            withSessionLock { runtimePreparationGeneration = generation }
+            let task = Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await engine.prepare(modelAt: bootstrapModel, config: bootstrapConfig)
+                    guard !Task.isCancelled else { return }
+                    let didPrepareCurrentEngine = self.withSessionLock {
+                        guard self.runtimePreparationGeneration == generation else { return false }
+                        guard self.speechRecognitionEngine === engine else {
+                            self.runtimePreparationTask = nil
+                            self.runtimePreparationGeneration = nil
+                            return false
+                        }
+                        self.loadedModelPath = bootstrapModel
+                        self.loadedConfig = bootstrapConfig
+                        self.runtimePrepared = true
+                        self.runtimePreparationTask = nil
+                        self.runtimePreparationGeneration = nil
+                        return true
+                    }
+                    guard didPrepareCurrentEngine else { return }
+                    self.bindEngineCallbacks()
+                    self.publishDiagnostic("ASR runtime ready (standard model loaded).")
+                    self.publishDebug("runtime.prepare.ready model=\(bootstrapModel.lastPathComponent)")
+                    self.scheduleRuntimeUnloadIfNeeded()
+                } catch {
+                    self.withSessionLock {
+                        guard self.runtimePreparationGeneration == generation else { return }
+                        self.runtimePreparationTask = nil
+                        self.runtimePreparationGeneration = nil
+                    }
+                    engine.releaseResources()
+                    self.publishStatus("Error")
+                    self.publishDiagnostic("ASR init failed: \(error.localizedDescription)")
+                    self.publishDebug("runtime.prepare.failed error=\(error.localizedDescription)")
+                }
             }
-            (whisperEngine as? WhisperCppEngine)?.onDebugEvent = { [weak self] event in
-                self?.publishDebug(event)
+            withSessionLock {
+                if runtimePreparationGeneration == generation {
+                    runtimePreparationTask = task
+                }
             }
         } catch {
             publishStatus("Error")
@@ -458,8 +1193,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
 
         if snapshot.isStarting {
-            startTask?.cancel()
-            cleanupSession()
+            cancelActiveSession()
             publishStatus("Idle")
             publishDiagnostic("Start wurde abgebrochen.")
             return
@@ -486,10 +1220,63 @@ final class DictationRuntime: @unchecked Sendable {
         }
 
         publishDebug("dictation.cancel.begin")
-        cleanupSession()
+        cancelActiveSession()
         publishStatus("Idle")
         publishDiagnostic("Diktat wurde abgebrochen.")
         publishDebug("dictation.cancel.completed")
+    }
+
+    func finishDictationAndPrepareForTermination() async {
+        let snapshot = withSessionLock {
+            (isStarting: isStarting, isRunning: isRunning, startTask: startTask)
+        }
+        if snapshot.isRunning {
+            await stop()
+        } else if snapshot.isStarting {
+            cancelActiveSession()
+            await snapshot.startTask?.value
+        }
+        await waitForJournalFinish()
+    }
+
+    func saveDictationAndPrepareForTermination() async {
+        let snapshot = withSessionLock {
+            (isStarting: isStarting, isRunning: isRunning, startTask: startTask)
+        }
+        if snapshot.isStarting || snapshot.isRunning {
+            cancelActiveSession()
+            await snapshot.startTask?.value
+        }
+        await waitForJournalFinish()
+    }
+
+    private func cancelActiveSession() {
+        invalidateLiveInsertionTasks()
+        let pendingStartTask = withSessionLock { startTask }
+        pendingStartTask?.cancel()
+        speechRecognitionEngine.cancelStreaming()
+        if let sessionID = withSessionLock({ sessionStateMachine.sessionID }) {
+            _ = handleSessionEvent(.cancelRequested(sessionID: sessionID))
+        }
+        do {
+            try updateDurableState(
+                jobState: .interrupted,
+                attemptState: .interrupted,
+                failureMessage: nil)
+        } catch {
+            publishDiagnostic("Diktatstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
+        }
+        stopAudioCapture()
+        processQueue.sync {}
+        do {
+            try processQueue.sync { try flushAudioJournalBuffer() }
+        } catch {
+            publishDiagnostic("Gesichertes Audio konnte nicht vollständig geschrieben werden: \(error.localizedDescription)")
+        }
+        cleanupSession()
+        if pendingStartTask == nil {
+            finishJournalAndClearSession()
+        }
     }
 
     func start(options: DictationStartOptions) {
@@ -503,7 +1290,14 @@ final class DictationRuntime: @unchecked Sendable {
             if isStarting {
                 return "Diktat startet bereits."
             }
-            isStarting = true
+            if activeReprocessJobID != nil {
+                return "Eine Wiederverarbeitung läuft bereits."
+            }
+            let sessionID = UUID()
+            let mode: SessionMode = options.mode == .streaming ? .streamingInsert : .finalizeInsert
+            guard sessionStateMachine.handle(.startRequested(sessionID: sessionID, mode: mode)) == .applied else {
+                return "Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden."
+            }
             return nil
         }
 
@@ -512,33 +1306,31 @@ final class DictationRuntime: @unchecked Sendable {
             return
         }
 
-        let usesFluid = options.selectedVoiceModelID == "fermion.phonon2" || options.selectedVoiceModelID == "moondream.parakeet-redux"
-        if !usesFluid { prepareRuntimeIfModelAvailable() }
-        guard usesFluid || runtimePrepared else {
-            withSessionLock {
-                isStarting = false
-            }
-            publishDiagnostic("Standard speech model is not installed yet.")
-            return
-        }
         cancelRuntimeUnloadTask()
 
         startTask = Task { [weak self] in
             guard let self else { return }
             defer {
                 self.withSessionLock {
-                    self.isStarting = false
                     self.startTask = nil
                 }
             }
 
+            await self.waitForJournalFinish()
+            guard !Task.isCancelled else { return }
             let micGranted = await requestMicrophonePermission()
+            guard !Task.isCancelled else { return }
             publishPermissionInteractionFinished()
             self.publishDebug("permissions.microphone granted=\(micGranted)")
             guard micGranted else {
+                if let sessionID = withSessionLock({ self.sessionStateMachine.sessionID }) {
+                    _ = handleSessionEvent(
+                        .permissionChanged(sessionID: sessionID, granted: false))
+                }
                 publishStatus("Error")
                 publishDiagnostic(
                     DictationRuntimeError.microphonePermissionDenied.localizedDescription)
+                withSessionLock { self.sessionStateMachine.reset() }
                 return
             }
 
@@ -560,7 +1352,13 @@ final class DictationRuntime: @unchecked Sendable {
                 let requestedMode: DictationMode = modelRequiresOfflineTranscription
                     ? .finalize : options.mode
                 let effectiveMode: DictationMode = accessibilityGranted ? requestedMode : .finalize
+                if let sessionID = withSessionLock({ self.sessionStateMachine.sessionID }) {
+                    let mode: SessionMode = effectiveMode == .streaming
+                        ? .streamingInsert : .finalizeInsert
+                    _ = handleSessionEvent(.modeResolved(sessionID: sessionID, mode: mode))
+                }
                 try await configureEngine(for: options, runtimeMode: effectiveMode)
+                guard !Task.isCancelled else { return }
 
                 if accessibilityGranted {
                     var lockedTarget = try? captureFocusedTextTarget()
@@ -569,6 +1367,13 @@ final class DictationRuntime: @unchecked Sendable {
                     }
                     withSessionLock {
                         self.target = lockedTarget
+                        if let sessionID = self.sessionStateMachine.sessionID {
+                            let bindingID = lockedTarget == nil
+                                ? nil : (self.sessionStateMachine.targetBindingID ?? UUID())
+                            _ = self.sessionStateMachine.handle(
+                                .targetAvailabilityChanged(
+                                    sessionID: sessionID, bindingID: bindingID))
+                        }
                         if lockedTarget != nil {
                             self.waitingForInsertionTarget = false
                         } else {
@@ -584,6 +1389,10 @@ final class DictationRuntime: @unchecked Sendable {
                 } else {
                     withSessionLock {
                         self.target = nil
+                        if let sessionID = self.sessionStateMachine.sessionID {
+                            _ = self.sessionStateMachine.handle(
+                                .targetAvailabilityChanged(sessionID: sessionID, bindingID: nil))
+                        }
                         self.waitingForInsertionTarget = false
                     }
                     if requiresDirectInsertion {
@@ -593,7 +1402,6 @@ final class DictationRuntime: @unchecked Sendable {
                     }
                 }
                 withSessionLock {
-                    self.runningMode = effectiveMode
                     self.runningLocale = options.language.locale
                     self.currentOptions = options
                     self.pausedMediaAppIdentifiers.removeAll()
@@ -608,17 +1416,26 @@ final class DictationRuntime: @unchecked Sendable {
                     self.snippetMatcher = DefaultSnippetMatcher(rules: options.snippetRules)
                 }
 
-                try whisperEngine.startStreaming()
+                try Task.checkCancellation()
+                try beginDurableJob(options: options, runtimeMode: effectiveMode)
+                try Task.checkCancellation()
+                try speechRecognitionEngine.startStreaming()
+                try Task.checkCancellation()
+                processQueue.sync { self.audioJournalBuffer.removeAll(keepingCapacity: true) }
                 if options.muteMusicWhileDictating {
                     pauseMediaPlaybackBestEffort()
                 }
                 try startAudioCapture()
+                try Task.checkCancellation()
                 publishDebug(
                     "dictation.start.ready effectiveMode=\(effectiveMode == .streaming ? "streaming" : "finalize")"
                 )
 
                 withSessionLock {
-                    self.isRunning = true
+                    if let sessionID = self.sessionStateMachine.sessionID {
+                        _ = self.sessionStateMachine.handle(
+                            .recordingStarted(sessionID: sessionID))
+                    }
                 }
                 publishSessionActivity(true)
                 publishStatus("Recording")
@@ -628,6 +1445,19 @@ final class DictationRuntime: @unchecked Sendable {
                     options.translationOutput == .english ? ", translated to English" : ""
                 publishDiagnostic(
                     "Recording (\(modeText), \(options.language.displayName)\(translationText))")
+            } catch is CancellationError {
+                stopAudioCapture()
+                do {
+                    try updateDurableState(
+                        jobState: .interrupted,
+                        attemptState: .interrupted,
+                        failureMessage: nil)
+                } catch {
+                    publishDiagnostic("Abbruchstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
+                }
+                cleanupSession()
+                finishJournalAndClearSession()
+                return
             } catch {
                 abortSession(reason: "Start failed: \(error.localizedDescription)")
             }
@@ -635,17 +1465,27 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func stop() async {
-        let isCurrentlyRunning = withSessionLock { isRunning }
-        guard isCurrentlyRunning else {
+        guard let sessionID = withSessionLock({ isRunning ? sessionStateMachine.sessionID : nil }) else {
             publishDiagnostic(DictationRuntimeError.notRunning.localizedDescription)
             return
         }
 
         do {
             publishDebug("dictation.stop.begin")
+            guard handleSessionEvent(.stopRequested(sessionID: sessionID)) == .applied else { return }
             stopAudioCapture()
-            let final = try await whisperEngine.stopStreaming()
+            try await finishAudioJournal()
+            try ensureSessionActive(sessionID)
+            try updateDurableState(
+                jobState: .processing,
+                attemptState: .running,
+                checkpointStage: "audio-ready",
+                failureMessage: nil)
+            let final = try await speechRecognitionEngine.stopStreaming()
+            try ensureSessionActive(sessionID)
             insertionQueue.sync {}
+            await waitForLiveInsertionTasks()
+            try ensureSessionActive(sessionID)
             let detectedLanguageCode = resolvedLanguageCode(from: final)
             let effectiveLocale = locale(for: detectedLanguageCode) ?? runningLocale
             let normalized = sanitizeTranscriptArtifacts(
@@ -670,21 +1510,31 @@ final class DictationRuntime: @unchecked Sendable {
                     reason: "Final AI processing is skipped while live insertion is active."
                 )
             }
+            try ensureSessionActive(sessionID)
             let finalText = sanitizeTranscriptArtifacts(
                 in: finalProcessingOutcome.text, stage: .final)
+            if let sessionID = withSessionLock({ sessionStateMachine.sessionID }) {
+                _ = handleSessionEvent(.finalSegment(sessionID: sessionID, text: finalText))
+            }
 
             if shouldDiscardTranscript(finalText) {
+                try discardDurableJob()
                 publishTranscript("")
                 publishStatus("Idle")
                 publishDiagnostic(
                     "Kein verwertbares Sprachsignal erkannt. Das Transkript wurde verworfen.")
                 playSoundFeedback(
                     .stopped, settings: withSessionLock { currentOptions?.soundFeedback })
+                finishSessionDelivery(.historyOnlyNoTarget)
                 cleanupSession()
                 return
             }
 
+            try ensureSessionActive(sessionID)
+            let durableJobID = try persistFinalResult(finalText)
             let deliveryOutcome = await deliverFinalText(finalText)
+            try ensureSessionActive(sessionID)
+            finishSessionDelivery(deliveryOutcome)
 
             publishTranscript(finalText)
             emitProcessingDiagnosticIfNeeded(finalProcessingOutcome, stage: .final)
@@ -699,7 +1549,8 @@ final class DictationRuntime: @unchecked Sendable {
                     text: finalText,
                     languageCode: finalEventMetadata.languageCode,
                     mode: finalEventMetadata.mode,
-                    deliveryOutcome: deliveryOutcome
+                    deliveryOutcome: deliveryOutcome,
+                    jobID: durableJobID
                 )
             )
             publishStatus("Idle")
@@ -709,8 +1560,35 @@ final class DictationRuntime: @unchecked Sendable {
                 "dictation.stop.completed textLength=\(finalText.count) delivery=\(String(describing: deliveryOutcome))"
             )
         } catch {
+            guard withSessionLock({ sessionStateMachine.sessionID == sessionID }) else { return }
+            if error is CancellationError {
+                do {
+                    try updateDurableState(
+                        jobState: .interrupted,
+                        attemptState: .interrupted,
+                        failureMessage: nil)
+                } catch {
+                    publishDiagnostic("Abbruchstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
+                }
+                cleanupSession()
+                finishJournalAndClearSession()
+                return
+            }
+            if let sessionID = withSessionLock({ sessionStateMachine.sessionID }) {
+                _ = handleSessionEvent(
+                    .sessionFailed(sessionID: sessionID, reason: error.localizedDescription))
+            }
+            do {
+                try updateDurableState(
+                    jobState: .failed,
+                    attemptState: .failed,
+                    failureMessage: error.localizedDescription)
+            } catch {
+                publishDiagnostic("Fehlerstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
+            }
             if recoverTranscriptAfterStopFailure(error) {
                 cleanupSession()
+                finishJournalAndClearSession()
                 return
             }
             abortSession(reason: "Stop failed: \(error.localizedDescription)")
@@ -718,6 +1596,14 @@ final class DictationRuntime: @unchecked Sendable {
         }
 
         cleanupSession()
+    }
+
+    private func ensureSessionActive(_ sessionID: UUID) throws {
+        let isActive = withSessionLock {
+            sessionStateMachine.sessionID == sessionID
+                && sessionStateMachine.snapshot().state != .cancelled
+        }
+        guard isActive else { throw CancellationError() }
     }
 
     func openMicrophoneSettings() {
@@ -759,6 +1645,9 @@ final class DictationRuntime: @unchecked Sendable {
             )
         }
         guard snapshot.isRunning, snapshot.runningMode == .streaming else { return }
+        if let sessionID = withSessionLock({ sessionStateMachine.sessionID }) {
+            _ = handleSessionEvent(.partialSegment(sessionID: sessionID, text: text))
+        }
         // Ohne gesichertes Textziel: RMS-Gate, sonst „Warten auf Ziel“ nur durch echten Sprachbeginn auslösen.
         // Mit Ziel: Partials sofort einfügen (sonst wirken leise Anfänge/Fernfeld-Mikros hackelig oder leer).
         if !snapshot.hasLockedTarget {
@@ -770,98 +1659,40 @@ final class DictationRuntime: @unchecked Sendable {
 
         insertionQueue.async { [weak self] in
             guard let self else { return }
-            var target = self.target
-            var recoverablePatchText = normalized
-
+            let stillStreaming = self.withSessionLock {
+                self.isRunning && self.runningMode == .streaming
+            }
+            guard stillStreaming else { return }
             do {
                 let stable = self.stableCommitter.ingestPartial(normalized)
+                if let sessionID = self.withSessionLock({ self.sessionStateMachine.sessionID }) {
+                    _ = self.handleSessionEvent(
+                        .stableCommit(
+                            sessionID: sessionID,
+                            committedPrefix: stable.committedPrefix,
+                            tail: stable.tail))
+                }
                 let committedWithSnippets = self.applySnippetsToFinalText(
                     stable.committedPrefix, locale: self.runningLocale)
                 let mergedPatchText = self.sanitizeTranscriptArtifacts(
                     in: self.normalizeText(committedWithSnippets + stable.tail),
                     stage: .live
                 )
-                let patchText = self.processLiveTextIfNeeded(mergedPatchText)
-                recoverablePatchText = patchText
-
-                guard !patchText.isEmpty else { return }
-
-                if target == nil {
-                    if let resolvedTarget = self.resolveAvailableTextTarget() {
-                        target = resolvedTarget
-                    } else {
-                        self.withSessionLock {
-                            self.waitingForInsertionTarget = true
-                            self.latestInsertedPreview = patchText
-                        }
-                        self.publishTranscript(patchText)
-                        self.schedulePendingStreamingInsertionIfNeeded()
-                        return
-                    }
+                let generation = self.withSessionLock { () -> UUID? in
+                    self.pendingLiveInsertionText = mergedPatchText
+                    guard !self.liveInsertionWorkerRunning else { return nil }
+                    self.liveInsertionWorkerRunning = true
+                    return self.liveInsertionGeneration
                 }
-
-                let maximumMutableCharacterCount = self.withSessionLock {
-                    self.currentOptions?.liveRewriteScope.maximumMutableCharacterCount ?? 72
+                guard let generation else { return }
+                let task = Task { [weak self] in
+                    guard let self else { return }
+                    await self.drainLiveInsertionUpdates(generation: generation)
                 }
-                let preservePrefixLength =
-                    self.target == nil
-                    ? 0
-                    : self.streamingPreservedPrefixLength(
-                        previousText: self.latestInsertedPreview,
-                        newText: patchText,
-                        maximumMutableCharacterCount: maximumMutableCharacterCount
-                    )
-
-                if patchText == self.latestInsertedPreview, self.target != nil {
-                    return
-                }
-
-                do {
-                    guard var activeTarget = target else { return }
-                    _ = try self.replaceInsertedText(
-                        patchText,
-                        in: activeTarget,
-                        allowFallbackPaste: activeTarget.prefersKeyboardInsertion,
-                        preservingPrefixLength: preservePrefixLength
-                    )
-                    activeTarget.insertedLength = patchText.count
-                    self.withSessionLock {
-                        self.target = activeTarget
-                        self.waitingForInsertionTarget = false
-                        self.latestInsertedPreview = patchText
-                    }
-                    self.publishTranscript(patchText)
-                } catch {
-                    self.withSessionLock {
-                        self.target = nil
-                    }
-                    if let resolvedTarget = self.resolveAvailableTextTarget() {
-                        var reboundTarget = resolvedTarget
-                        _ = try self.replaceInsertedText(
-                            patchText,
-                            in: reboundTarget,
-                            allowFallbackPaste: reboundTarget.prefersKeyboardInsertion,
-                            preservingPrefixLength: preservePrefixLength
-                        )
-                        reboundTarget.insertedLength = patchText.count
-                        self.withSessionLock {
-                            self.target = reboundTarget
-                            self.waitingForInsertionTarget = false
-                            self.latestInsertedPreview = patchText
-                        }
-                        self.publishTranscript(patchText)
-                    } else {
-                        self.withSessionLock {
-                            self.waitingForInsertionTarget = true
-                            self.latestInsertedPreview = patchText
-                        }
-                        self.publishTranscript(patchText)
-                        self.schedulePendingStreamingInsertionIfNeeded()
-                    }
-                }
+                self.withSessionLock { self.liveInsertionTask = task }
             } catch {
                 if self.handleRecoverableStreamingInsertionFailure(
-                    error, patchText: recoverablePatchText)
+                    error, patchText: normalized)
                 {
                     return
                 }
@@ -1008,6 +1839,7 @@ final class DictationRuntime: @unchecked Sendable {
                             self.target = activeTarget
                             self.waitingForInsertionTarget = false
                         }
+                        self.updateTargetAvailability(activeTarget)
                         self.publishDiagnostic(
                             "Textziel erkannt. Der aktuelle Streaming-Text wird jetzt eingefügt.")
                     } catch {
@@ -1063,7 +1895,6 @@ final class DictationRuntime: @unchecked Sendable {
         _ buffer: AVAudioPCMBuffer, inputFormat: AVAudioFormat, targetFormat: AVAudioFormat
     ) {
         let isCurrentlyRunning = withSessionLock { isRunning }
-        guard isCurrentlyRunning else { return }
         guard let converter else { return }
 
         let capacity =
@@ -1091,8 +1922,18 @@ final class DictationRuntime: @unchecked Sendable {
         }
 
         let frameCount = Int(converted.frameLength)
-        updateSpeechActivityState(channelData: channelData, frameCount: frameCount)
         let audioSamples = Array(UnsafeBufferPointer(start: channelData, count: frameCount))
+        if withSessionLock({ audioJournalWriter != nil }) {
+            do {
+                try appendToAudioJournal(audioSamples)
+            } catch {
+                abortSession(reason: "Audio journal could not accept captured audio: \(error.localizedDescription)")
+                return
+            }
+        }
+        guard isCurrentlyRunning else { return }
+
+        updateSpeechActivityState(channelData: channelData, frameCount: frameCount)
         let audioConfiguration = withSessionLock {
             currentOptions?.audioProcessing ?? AudioProcessingConfiguration()
         }
@@ -1106,9 +1947,16 @@ final class DictationRuntime: @unchecked Sendable {
             return
         }
         do {
-            try whisperEngine.pushAudioPCM16kMono(
+            if let sessionID = withSessionLock({ sessionStateMachine.sessionID }) {
+                _ = handleSessionEvent(.audioChunk(sessionID: sessionID))
+            }
+            try speechRecognitionEngine.pushAudioPCM16kMono(
                 processed.samples, frameCount: processed.samples.count)
         } catch {
+            if let sessionID = withSessionLock({ sessionStateMachine.sessionID }) {
+                _ = handleSessionEvent(
+                    .audioInterrupted(sessionID: sessionID, reason: error.localizedDescription))
+            }
             abortSession(reason: "Audio push failed: \(error.localizedDescription)")
         }
     }
@@ -1152,6 +2000,7 @@ final class DictationRuntime: @unchecked Sendable {
             waitingForInsertionTarget = true
             latestInsertedPreview = patchText
         }
+        updateTargetAvailability(nil)
         publishTranscript(patchText)
         schedulePendingStreamingInsertionIfNeeded()
         emitRecoverableInsertionDiagnosticIfNeeded(error)
@@ -1385,6 +2234,10 @@ final class DictationRuntime: @unchecked Sendable {
     private func configureEngine(for options: DictationStartOptions, runtimeMode: DictationMode)
         async throws
     {
+        let pendingPreparation = withSessionLock { runtimePreparationTask }
+        await pendingPreparation?.value
+        try Task.checkCancellation()
+
         if options.selectedVoiceModelID == "fermion.phonon2" || options.selectedVoiceModelID == "moondream.parakeet-redux" {
             try await configureFluidEngine(options: options, runtimeMode: runtimeMode)
             return
@@ -1425,35 +2278,43 @@ final class DictationRuntime: @unchecked Sendable {
             return
         }
 
-        if !(whisperEngine is WhisperCppEngine) {
-            whisperEngine.resetStreaming()
-            whisperEngine = WhisperCppEngine()
+        if loadedConfig?.backend == .fluidAudio {
+            speechRecognitionEngine.releaseResources()
+            speechRecognitionEngine = SpeechRecognitionEngineFactory.make(for: config.backend)
             bindEngineCallbacks()
         }
-        try whisperEngine.loadModel(at: modelURL, config: config)
+        try await speechRecognitionEngine.prepare(modelAt: modelURL, config: config)
         loadedModelPath = modelURL
         loadedConfig = config
+        withSessionLock { runtimePrepared = true }
         publishDebug(
             "engine.configure.loaded model=\(modelURL.lastPathComponent) latency=\(config.latencyProfile.rawValue) threads=\(config.threadCount) beam=\(config.beamSize) chunkMs=\(config.chunkMilliseconds)"
         )
     }
 
     private func bindEngineCallbacks() {
-        whisperEngine.onPartial = { [weak self] partial in self?.handlePartialText(partial.text) }
-        (whisperEngine as? WhisperCppEngine)?.onDebugEvent = { [weak self] event in self?.publishDebug(event) }
-        (whisperEngine as? FluidSpeechEngine)?.onFailure = { [weak self] error in
+        speechRecognitionEngine.onPartial = { [weak self] partial in self?.handlePartialText(partial.text) }
+        speechRecognitionEngine.onFailure = { [weak self] error in
             self?.publishDiagnostic("Live transcription failed: \(error.localizedDescription)")
+        }
+        speechRecognitionEngine.onDiagnostic = { [weak self] diagnostic in
+            self?.publishDebug(diagnostic)
         }
     }
 
     func releaseModelBeforeRemoval(modelID: String) throws {
+        guard !withSessionLock({ runtimePreparationGeneration != nil }) else {
+            throw ASREngineError.backendUnavailable(
+                "Wait for speech model preparation to finish before removing it.")
+        }
         guard loadedConfig?.modelID == modelID else { return }
         guard !withSessionLock({ isRunning || isStarting }) else {
-            throw WhisperEngineError.backendUnavailable("Stop dictation before removing the active model.")
+            throw ASREngineError.backendUnavailable("Stop dictation before removing the active model.")
         }
         cancelRuntimeUnloadTask()
-        whisperEngine.resetStreaming()
-        whisperEngine = WhisperCppEngine()
+        speechRecognitionEngine.releaseResources()
+        speechRecognitionEngine = SpeechRecognitionEngineFactory.make(
+            for: loadedConfig?.backend ?? .whisperCpp)
         bindEngineCallbacks()
         loadedModelPath = nil
         loadedConfig = nil
@@ -1462,9 +2323,9 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func configureFluidEngine(options: DictationStartOptions, runtimeMode: DictationMode) async throws {
         guard let descriptor = LocalVoiceModelCatalog.model(id: options.selectedVoiceModelID, includeParakeet: true),
-              descriptor.localFileName != nil else { throw WhisperEngineError.modelNotLoaded }
+              descriptor.localFileName != nil else { throw ASREngineError.modelNotLoaded }
         guard model(descriptor, supports: options.language) else {
-            throw WhisperEngineError.backendUnavailable("Choose a supported language or explicitly select another installed model.")
+            throw ASREngineError.backendUnavailable("Choose a supported language or explicitly select another installed model.")
         }
         let url = try VoiceModelInstaller.nativeModelURL(modelID: descriptor.id)
         let config = ASRConfig(languageHint: options.language.asrHint, initialPrompt: nil,
@@ -1473,18 +2334,22 @@ final class DictationRuntime: @unchecked Sendable {
         if loadedModelPath == url, loadedConfig == config { return }
         publishStatus("Preparing speech model")
         publishDiagnostic("Preparing speech model for the Neural Engine. The first preparation can take several minutes.")
-        let engine = FluidSpeechEngine()
-        try await Task.detached {
-            try engine.loadModel(at: url, config: config)
-            try await engine.prepareForInference()
-        }.value
-        try Task.checkCancellation()
-        whisperEngine.resetStreaming()
-        whisperEngine = engine
+        let engine = SpeechRecognitionEngineFactory.make(for: .fluidAudio)
+        do {
+            try await Task.detached {
+                try await engine.prepare(modelAt: url, config: config)
+            }.value
+            try Task.checkCancellation()
+        } catch {
+            engine.releaseResources()
+            throw error
+        }
+        speechRecognitionEngine.releaseResources()
+        speechRecognitionEngine = engine
         bindEngineCallbacks()
         loadedModelPath = url
         loadedConfig = config
-        runtimePrepared = true
+        withSessionLock { runtimePrepared = true }
     }
 
     private func selectEnginePreset(
@@ -1692,7 +2557,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    private func processLiveTextIfNeeded(_ text: String) -> String {
+    private func processLiveTextIfNeeded(_ text: String) async -> String {
         if let cooldownUntil = withSessionLock({ liveAIProcessingCooldownUntil }),
             cooldownUntil > Date()
         {
@@ -1709,16 +2574,7 @@ final class DictationRuntime: @unchecked Sendable {
         )
         let processingService = withSessionLock { aiProcessingService }
 
-        let semaphore = DispatchSemaphore(value: 0)
-        var outcome: AIProcessingOutcome = .bypassed(
-            text: text, reason: "AI processing did not run.")
-
-        Task {
-            outcome = await processingService.process(request)
-            semaphore.signal()
-        }
-
-        semaphore.wait()
+        let outcome = await processingService.process(request)
         if case .failedFallback(_, _, let reason) = outcome,
             isTransientAILiveFailure(reason: reason)
         {
@@ -1728,6 +2584,152 @@ final class DictationRuntime: @unchecked Sendable {
         }
         emitProcessingDiagnosticIfNeeded(outcome, stage: .live)
         return outcome.text
+    }
+
+    private func enqueueLivePatchInsertion(_ patchText: String) async {
+        await withCheckedContinuation { continuation in
+            insertionQueue.async { [weak self] in
+                guard let self else {
+                    continuation.resume()
+                    return
+                }
+                self.insertLivePatch(patchText)
+                continuation.resume()
+            }
+        }
+    }
+
+    private func insertLivePatch(_ patchText: String) {
+        var target = self.target
+        guard !patchText.isEmpty else { return }
+
+        if target == nil {
+            if let resolvedTarget = resolveAvailableTextTarget() {
+                target = resolvedTarget
+            } else {
+                withSessionLock {
+                    waitingForInsertionTarget = true
+                    latestInsertedPreview = patchText
+                }
+                publishTranscript(patchText)
+                schedulePendingStreamingInsertionIfNeeded()
+                return
+            }
+        }
+
+        let maximumMutableCharacterCount = withSessionLock {
+            currentOptions?.liveRewriteScope.maximumMutableCharacterCount ?? 72
+        }
+        let preservePrefixLength = self.target == nil
+            ? 0
+            : streamingPreservedPrefixLength(
+                previousText: latestInsertedPreview,
+                newText: patchText,
+                maximumMutableCharacterCount: maximumMutableCharacterCount
+            )
+
+        if patchText == latestInsertedPreview, self.target != nil { return }
+
+        do {
+            guard var activeTarget = target else { return }
+            _ = try replaceInsertedText(
+                patchText,
+                in: activeTarget,
+                allowFallbackPaste: activeTarget.prefersKeyboardInsertion,
+                preservingPrefixLength: preservePrefixLength
+            )
+            activeTarget.insertedLength = patchText.count
+            withSessionLock {
+                self.target = activeTarget
+                waitingForInsertionTarget = false
+                latestInsertedPreview = patchText
+            }
+            updateTargetAvailability(activeTarget)
+            publishTranscript(patchText)
+        } catch {
+            withSessionLock { self.target = nil }
+            updateTargetAvailability(nil)
+            do {
+                if let resolvedTarget = resolveAvailableTextTarget() {
+                    var reboundTarget = resolvedTarget
+                    _ = try replaceInsertedText(
+                        patchText,
+                        in: reboundTarget,
+                        allowFallbackPaste: reboundTarget.prefersKeyboardInsertion,
+                        preservingPrefixLength: preservePrefixLength
+                    )
+                    reboundTarget.insertedLength = patchText.count
+                    withSessionLock {
+                        self.target = reboundTarget
+                        waitingForInsertionTarget = false
+                        latestInsertedPreview = patchText
+                    }
+                    updateTargetAvailability(reboundTarget)
+                    publishTranscript(patchText)
+                } else {
+                    withSessionLock {
+                        waitingForInsertionTarget = true
+                        latestInsertedPreview = patchText
+                    }
+                    publishTranscript(patchText)
+                    schedulePendingStreamingInsertionIfNeeded()
+                }
+            } catch {
+                if handleRecoverableStreamingInsertionFailure(error, patchText: patchText) { return }
+                abortSession(reason: "Streaming insert failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func waitForLiveInsertionTasks() async {
+        let task = withSessionLock { liveInsertionTask }
+        await task?.value
+    }
+
+    private func drainLiveInsertionUpdates(generation: UUID) async {
+        while isLiveInsertionGenerationCurrent(generation) {
+            let text = withSessionLock { () -> String? in
+                guard liveInsertionGeneration == generation else {
+                    pendingLiveInsertionText = nil
+                    liveInsertionWorkerRunning = false
+                    return nil
+                }
+                guard let text = pendingLiveInsertionText else {
+                    liveInsertionWorkerRunning = false
+                    liveInsertionTask = nil
+                    return nil
+                }
+                pendingLiveInsertionText = nil
+                return text
+            }
+            guard let text else { return }
+
+            let patchText = await processLiveTextIfNeeded(text)
+            let shouldInsert = withSessionLock {
+                liveInsertionGeneration == generation && pendingLiveInsertionText == nil
+            }
+            if shouldInsert {
+                await enqueueLivePatchInsertion(patchText)
+            }
+        }
+        withSessionLock {
+            if liveInsertionGeneration == generation {
+                liveInsertionWorkerRunning = false
+                liveInsertionTask = nil
+            }
+        }
+    }
+
+    private func isLiveInsertionGenerationCurrent(_ generation: UUID) -> Bool {
+        withSessionLock { liveInsertionGeneration == generation }
+    }
+
+    private func invalidateLiveInsertionTasks() {
+        withSessionLock {
+            liveInsertionGeneration = UUID()
+            pendingLiveInsertionText = nil
+            liveInsertionWorkerRunning = false
+        }
     }
 
     private func emitProcessingDiagnosticIfNeeded(
@@ -1793,9 +2795,7 @@ final class DictationRuntime: @unchecked Sendable {
             let startTask = self.startTask
             let pendingTask = self.pendingStreamingInsertionTask
             self.startTask = nil
-            self.isStarting = false
-            self.isRunning = false
-            self.runningMode = nil
+            self.sessionStateMachine.reset()
             self.currentOptions = nil
             self.target = nil
             self.latestInsertedPreview = ""
@@ -1805,6 +2805,10 @@ final class DictationRuntime: @unchecked Sendable {
             self.lastLiveAIFailureDiagnosticAt = nil
             self.lastLiveAIFailureMessage = nil
             self.pendingStreamingInsertionTask = nil
+            self.liveInsertionGeneration = UUID()
+            self.pendingLiveInsertionText = nil
+            self.liveInsertionWorkerRunning = false
+            self.liveInsertionTask = nil
             self.speechActivityDetected = false
             self.speechChunkStreak = 0
             self.maxObservedRMS = 0
@@ -1819,11 +2823,12 @@ final class DictationRuntime: @unchecked Sendable {
         audioEngine.reset()
         converter = nil
         audioPreprocessor.reset()
-        whisperEngine.resetStreaming()
+        speechRecognitionEngine.resetStreaming()
         resumeMediaPlaybackBestEffort()
         stableCommitter.reset()
         publishSessionActivity(false)
         scheduleRuntimeUnloadIfNeeded()
+        withSessionLock { abortInProgress = false }
         publishDebug("dictation.cleanup.end")
     }
 
@@ -1849,13 +2854,22 @@ final class DictationRuntime: @unchecked Sendable {
             return false
         }
 
+        var durableJobID: UUID?
+        do {
+            durableJobID = try persistFinalResult(recoverySnapshot.text)
+        } catch {
+            publishDiagnostic("Geretteter Text konnte nicht in SQLite gesichert werden: \(error.localizedDescription)")
+            durableJobID = withSessionLock { activeJobID }
+        }
+
         publishTranscript(recoverySnapshot.text)
         publishFinalTranscript(
             FinalTranscriptEvent(
                 text: recoverySnapshot.text,
                 languageCode: recoverySnapshot.languageCode,
                 mode: .streaming,
-                deliveryOutcome: .failed(error.localizedDescription)
+                deliveryOutcome: .failed(error.localizedDescription),
+                jobID: durableJobID
             )
         )
         publishStatus("Idle")
@@ -1987,8 +3001,8 @@ final class DictationRuntime: @unchecked Sendable {
             return
         }
 
-        whisperEngine.resetStreaming()
-        whisperEngine = WhisperCppEngine()
+        speechRecognitionEngine.releaseResources()
+        speechRecognitionEngine = SpeechRecognitionEngineFactory.make(for: .whisperCpp)
         bindEngineCallbacks()
         publishDiagnostic(
             "ASR runtime war im Leerlauf zu lange inaktiv und wird beim nächsten Start neu geladen."
@@ -1997,11 +3011,45 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func abortSession(reason: String) {
+        let shouldAbort = withSessionLock { () -> Bool in
+            guard !abortInProgress else { return false }
+            guard isStarting || isRunning || activeJobID != nil || activeAttemptID != nil
+                || audioJournalWriter != nil
+            else { return false }
+            abortInProgress = true
+            return true
+        }
+        guard shouldAbort else { return }
         let feedback = withSessionLock { currentOptions?.soundFeedback }
+        if let sessionID = withSessionLock({ sessionStateMachine.sessionID }) {
+            _ = handleSessionEvent(.sessionFailed(sessionID: sessionID, reason: reason))
+        }
+        do {
+            try updateDurableState(
+                jobState: .failed,
+                attemptState: .failed,
+                failureMessage: reason)
+        } catch {
+            publishDiagnostic("Fehlerstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
+        }
+        speechRecognitionEngine.cancelStreaming()
         cleanupSession()
+        finishJournalAndClearSession()
         publishStatus("Error")
         publishDiagnostic(reason)
         playSoundFeedback(.failed, settings: feedback)
+    }
+
+    private func finishSessionDelivery(_ outcome: FinalTranscriptDeliveryOutcome) {
+        guard let sessionID = withSessionLock({ sessionStateMachine.sessionID }) else { return }
+        let operationID = UUID()
+        switch outcome {
+        case .failed(let reason):
+            _ = handleSessionEvent(
+                .insertFailed(sessionID: sessionID, operationID: operationID, reason: reason))
+        case .inserted, .copiedToClipboard, .historyOnlyNoTarget:
+            _ = handleSessionEvent(.insertSucceeded(sessionID: sessionID, operationID: operationID))
+        }
     }
 
     private func publishStatus(_ value: String) {

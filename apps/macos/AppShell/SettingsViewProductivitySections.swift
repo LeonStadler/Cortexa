@@ -162,6 +162,78 @@ extension SettingsView {
     }
 
     @ViewBuilder
+    var recoverableDictationsContent: some View {
+        if appState.recoverableDictations.isEmpty {
+            Text(text("Keine unterbrochenen Diktate.", "No interrupted dictations."))
+                .foregroundStyle(.secondary)
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(
+                    text(
+                        "Gesicherte Aufnahmen bleiben lokal und werden erst nach deiner Aktion erneut verarbeitet.",
+                        "Saved recordings remain local and are reprocessed only after you choose an action."
+                    )
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+                ForEach(appState.recoverableDictations) { dictation in
+                    HStack(alignment: .top, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(formattedHistoryDate(dictation.createdAt))
+                                .font(.headline)
+                            Text("\(dictation.modelID) · \(dictation.languageCode) · \(dictation.state.rawValue)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if let failureMessage = dictation.failureMessage {
+                                Text(failureMessage)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            if !dictation.hasConfirmedAudio {
+                                Text(
+                                    text(
+                                        "Kein bestätigtes Audio verfügbar. Dieser Lauf kann nicht erneut transkribiert werden.",
+                                        "No confirmed audio is available. This run cannot be transcribed again."
+                                    )
+                                )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        Button {
+                            appState.reprocessDictation(dictation.id)
+                        } label: {
+                            if appState.reprocessingDictationID == dictation.id {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Text(text("Erneut verarbeiten", "Reprocess"))
+                            }
+                        }
+                        .disabled(
+                            !dictation.hasConfirmedAudio
+                                || appState.reprocessingDictationID != nil)
+
+                        Button(role: .destructive) {
+                            appState.discardRecoverableDictation(dictation.id)
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(appState.reprocessingDictationID == dictation.id)
+                        .accessibilityLabel(text("Diktat verwerfen", "Discard dictation"))
+                    }
+                    .padding(.vertical, 4)
+                    Divider()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
     var historyEntriesContent: some View {
         if filteredHistory.isEmpty {
             Text(text("Keine Transkripte gefunden.", "No transcripts found."))

@@ -64,6 +64,37 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(try repository.attempt(id: existingAttempt.id), existingAttempt)
     }
 
+    func testBeginAttemptTransitionsJobAndRollsBackStateOnAttemptConflict() throws {
+        let databaseURL = try temporaryDatabaseURL()
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let job = makeJob()
+        try repository.createJob(job)
+        let attempt = makeAttempt(jobID: job.id)
+
+        try repository.beginAttempt(attempt, updatedAt: Date(timeIntervalSince1970: 1_700_000_010))
+        XCTAssertEqual(try repository.job(id: job.id).state, .processing)
+        XCTAssertEqual(try repository.attempt(id: attempt.id), attempt)
+
+        var failedJob = try repository.job(id: job.id)
+        failedJob.state = .failed
+        try repository.updateJob(failedJob)
+        let conflictingAttempt = DictationProcessingAttempt(
+            id: attempt.id,
+            jobID: attempt.jobID,
+            pipeline: attempt.pipeline,
+            state: .failed,
+            configuration: attempt.configuration,
+            createdAt: attempt.createdAt,
+            updatedAt: attempt.updatedAt.addingTimeInterval(1),
+            checkpointStage: attempt.checkpointStage,
+            checkpointOffset: attempt.checkpointOffset,
+            failureMessage: attempt.failureMessage
+        )
+
+        XCTAssertThrowsError(try repository.beginAttempt(conflictingAttempt, updatedAt: Date()))
+        XCTAssertEqual(try repository.job(id: job.id).state, .failed)
+    }
+
     #if os(macOS)
     func testDatabaseDirectoryAndFileAreOwnerOnly() throws {
         let directory = FileManager.default.temporaryDirectory
@@ -184,6 +215,33 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertThrowsError(try repository.job(id: job.id))
         XCTAssertThrowsError(try repository.attempt(id: attempt.id))
         XCTAssertTrue(try repository.resultRevisions(jobID: job.id).isEmpty)
+    }
+
+    func testBackupAndRestorePreserveCommittedJobsAndResultRevisions() throws {
+        let databaseURL = try temporaryDatabaseURL()
+        let directory = databaseURL.deletingLastPathComponent()
+        let backupURL = directory.appendingPathComponent("jobs-backup.sqlite")
+        let restoredURL = directory.appendingPathComponent("jobs-restored.sqlite")
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        try repository.createJobAndAttempt(job: job, attempt: attempt)
+        let revision = try repository.appendResultRevision(
+            jobID: job.id,
+            attemptID: attempt.id,
+            transcript: "Persisted before backup",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_010))
+
+        XCTAssertNoThrow(try repository.checkpointWAL())
+        try repository.backup(to: backupURL)
+        try SQLiteDictationJobRepository.restoreBackup(from: backupURL, to: restoredURL)
+
+        let restored = try SQLiteDictationJobRepository(databaseURL: restoredURL)
+        XCTAssertEqual(try restored.job(id: job.id), try repository.job(id: job.id))
+        XCTAssertEqual(try restored.attempt(id: attempt.id), try repository.attempt(id: attempt.id))
+        XCTAssertEqual(try restored.resultRevisions(jobID: job.id), [revision])
+        XCTAssertThrowsError(
+            try SQLiteDictationJobRepository.restoreBackup(from: backupURL, to: restoredURL))
     }
 
     func testFailedRevisionAppendRollsBackWithoutChangingJob() throws {

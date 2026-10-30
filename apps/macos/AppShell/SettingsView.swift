@@ -400,9 +400,11 @@ struct SettingsView: View {
             HistorySettingsPage(
                 actionsSectionTitle: text("Aktionen", "Actions"),
                 retentionSectionTitle: text("Aufbewahrung", "Retention"),
+                recoverySectionTitle: text("Diktate zur Wiederherstellung", "Dictations for recovery"),
                 entriesSectionTitle: text("Transkriptverlauf", "Transcript History"),
                 actionsContent: erasedView { historyActionContent },
                 retentionContent: erasedView { historyRetentionContent },
+                recoveryContent: erasedView { recoverableDictationsContent },
                 entriesContent: erasedView { historyEntriesContent }
             )
         case .about:

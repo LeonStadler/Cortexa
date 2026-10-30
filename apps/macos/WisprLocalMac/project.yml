@@ -8,7 +8,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: 5.10
-    MACOSX_DEPLOYMENT_TARGET: '14.0'
+    MACOSX_DEPLOYMENT_TARGET: '26.0'
     MARKETING_VERSION: ${APP_MARKETING_VERSION}
     CURRENT_PROJECT_VERSION: ${APP_BUILD_NUMBER}
     SPARKLE_FEED_URL: ${SPARKLE_FEED_URL}
@@ -23,7 +23,7 @@ targets:
   WisprLocalMac:
     type: application
     platform: macOS
-    deploymentTarget: '14.0'
+    deploymentTarget: '26.0'
     sources:
       - path: ../AppShell
       - path: ../AppShell/Resources/Runtime
@@ -66,6 +66,8 @@ targets:
         product: SnippetCore
       - package: WisprLocalPackage
         product: SessionCore
+      - package: WisprLocalPackage
+        product: JobPersistence
       - package: WisprLocalPackage
         product: TextTargetMac
       - package: WisprLocalPackage

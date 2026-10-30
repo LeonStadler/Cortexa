@@ -485,6 +485,7 @@ private final class StubDictationRuntime: DictationRuntimeControlling {
     private(set) var promptAccessibilityTrustCallCount = 0
 
     func releaseModelBeforeRemoval(modelID: String) throws {}
+    func deleteHistoryJob(id: UUID) throws {}
     func prepareRuntime() {
         prepareRuntimeCallCount += 1
     }

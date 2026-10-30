@@ -34,6 +34,8 @@ final class TranscriptHistoryController {
     private let currentTranscriptHistory: () -> [TranscriptHistoryEntry]
     private let setTranscriptHistory: ([TranscriptHistoryEntry]) -> Void
     private let currentHistoryRetentionPolicy: () -> HistoryRetentionPolicy
+    private let deletePersistentJob: (UUID) throws -> Void
+    private let loadPersistentHistory: () throws -> [TranscriptHistoryEntry]
     private let appendDiagnostic: (String) -> Void
     private let appendAudit: (String) -> Void
 
@@ -43,6 +45,8 @@ final class TranscriptHistoryController {
         currentTranscriptHistory: @escaping () -> [TranscriptHistoryEntry],
         setTranscriptHistory: @escaping ([TranscriptHistoryEntry]) -> Void,
         currentHistoryRetentionPolicy: @escaping () -> HistoryRetentionPolicy,
+        deletePersistentJob: @escaping (UUID) throws -> Void = { _ in },
+        loadPersistentHistory: @escaping () throws -> [TranscriptHistoryEntry] = { [] },
         appendDiagnostic: @escaping (String) -> Void,
         appendAudit: @escaping (String) -> Void
     ) {
@@ -51,13 +55,44 @@ final class TranscriptHistoryController {
         self.currentTranscriptHistory = currentTranscriptHistory
         self.setTranscriptHistory = setTranscriptHistory
         self.currentHistoryRetentionPolicy = currentHistoryRetentionPolicy
+        self.deletePersistentJob = deletePersistentJob
+        self.loadPersistentHistory = loadPersistentHistory
         self.appendDiagnostic = appendDiagnostic
         self.appendAudit = appendAudit
     }
 
     func loadHistory() {
         do {
-            setTranscriptHistory(try historyStore.load())
+            let savedEntries = try historyStore.load()
+            let savedIDs = Set(savedEntries.map(\.id))
+            let persistentEntries: [TranscriptHistoryEntry]
+            do {
+                persistentEntries = try loadPersistentHistory()
+            } catch {
+                persistentEntries = []
+                appendDiagnostic(
+                    "Dauerhafte Diktatjobs konnten nicht mit der History abgeglichen werden: \(error.localizedDescription)"
+                )
+            }
+            let persistentByID = Dictionary(uniqueKeysWithValues: persistentEntries.map { ($0.id, $0) })
+            let recoveredEntries = persistentEntries.filter { !savedIDs.contains($0.id) }
+            let mergedEntries: [TranscriptHistoryEntry]
+            if persistentEntries.isEmpty {
+                mergedEntries = savedEntries
+            } else {
+                mergedEntries = (savedEntries.map { persistentByID[$0.id] ?? $0 } + recoveredEntries)
+                    .sorted {
+                        if $0.createdAt == $1.createdAt { return $0.id.uuidString < $1.id.uuidString }
+                        return $0.createdAt > $1.createdAt
+                    }
+            }
+            setTranscriptHistory(mergedEntries)
+            if mergedEntries != savedEntries {
+                persistHistory()
+            }
+            if !recoveredEntries.isEmpty {
+                appendDiagnostic("\(recoveredEntries.count) abgeschlossene Diktate aus dem Job-Speicher wiederhergestellt.")
+            }
             pruneHistoryIfNeeded()
             appendDiagnostic("History geladen: \(currentTranscriptHistory().count)")
         } catch {
@@ -75,19 +110,14 @@ final class TranscriptHistoryController {
     }
 
     func pruneHistoryIfNeeded() {
-        guard let retainedDays = currentHistoryRetentionPolicy().retainedDays else { return }
-        let cutoff =
-            Calendar.current.date(byAdding: .day, value: -retainedDays, to: Date()) ?? .distantPast
-        var entries = currentTranscriptHistory()
-        let originalCount = entries.count
-        entries.removeAll { $0.createdAt < cutoff }
-        if entries.count != originalCount {
-            setTranscriptHistory(entries)
-            persistHistory()
-            appendDiagnostic(
-                "History aufgrund der Aufbewahrungsrichtlinie bereinigt: \(entries.count) Einträge"
-            )
-        }
+        let oldEntries = currentTranscriptHistory()
+        let remaining = applyingRetentionAndLimit(to: oldEntries)
+        guard remaining != oldEntries else { return }
+        setTranscriptHistory(remaining)
+        persistHistory()
+        appendDiagnostic(
+            "History bereinigt: \(remaining.count) Einträge verbleiben; fehlgeschlagene Löschungen bleiben erhalten."
+        )
     }
 
     func handleFinalTranscript(_ event: FinalTranscriptEvent) {
@@ -95,6 +125,7 @@ final class TranscriptHistoryController {
         guard !trimmed.isEmpty else { return }
 
         let entry = TranscriptHistoryEntry(
+            id: event.jobID ?? UUID(),
             text: trimmed,
             languageCode: event.languageCode,
             mode: event.mode == .streaming ? "streaming" : "finalize"
@@ -102,11 +133,8 @@ final class TranscriptHistoryController {
 
         var entries = currentTranscriptHistory()
         entries.insert(entry, at: 0)
+        entries = applyingRetentionAndLimit(to: entries)
         setTranscriptHistory(entries)
-        pruneHistoryIfNeeded()
-        if currentTranscriptHistory().count > 500 {
-            setTranscriptHistory(Array(currentTranscriptHistory().prefix(500)))
-        }
         persistHistory()
         appendDiagnostic("History gespeichert (\(currentTranscriptHistory().count) Einträge)")
         switch event.deliveryOutcome {
@@ -165,15 +193,66 @@ final class TranscriptHistoryController {
     }
 
     func removeHistoryEntry(_ entryID: UUID) {
-        setTranscriptHistory(currentTranscriptHistory().filter { $0.id != entryID })
+        let entries = currentTranscriptHistory()
+        guard let target = entries.first(where: { $0.id == entryID }) else { return }
+        do {
+            try deletePersistentJob(target.id)
+        } catch {
+            appendDiagnostic("History-Eintrag \(target.id.uuidString) konnte nicht vollständig gelöscht werden: \(error.localizedDescription)")
+            return
+        }
+        setTranscriptHistory(entries.filter { $0.id != entryID })
         persistHistory()
     }
 
     func clearHistory() {
-        setTranscriptHistory([])
+        let remaining = deletingPersistentJobs(for: currentTranscriptHistory())
+        setTranscriptHistory(remaining)
         persistHistory()
-        appendDiagnostic("History geleert")
-        appendAudit("history.clear")
+        if remaining.isEmpty {
+            appendDiagnostic("History geleert")
+            appendAudit("history.clear")
+        } else {
+            appendDiagnostic("History teilweise geleert; \(remaining.count) Einträge mit Löschfehlern bleiben erhalten.")
+            appendAudit("history.clear partial failures=\(remaining.count)")
+        }
+    }
+
+    private func applyingRetentionAndLimit(to entries: [TranscriptHistoryEntry]) -> [TranscriptHistoryEntry] {
+        let retentionEligible: [TranscriptHistoryEntry]
+        if let retainedDays = currentHistoryRetentionPolicy().retainedDays {
+            let cutoff = Calendar.current.date(
+                byAdding: .day,
+                value: -retainedDays,
+                to: Date()
+            ) ?? .distantPast
+            retentionEligible = entries.filter { $0.createdAt >= cutoff }
+        } else {
+            retentionEligible = entries
+        }
+
+        let selectedIDs = Set(retentionEligible.prefix(500).map(\.id))
+        let kept = entries.filter { selectedIDs.contains($0.id) }
+        let candidates = entries.filter { !selectedIDs.contains($0.id) }
+        guard !candidates.isEmpty else { return kept }
+
+        let failed = deletingPersistentJobs(for: candidates)
+        return kept + failed
+    }
+
+    private func deletingPersistentJobs(for entries: [TranscriptHistoryEntry]) -> [TranscriptHistoryEntry] {
+        var failed: [TranscriptHistoryEntry] = []
+        for entry in entries {
+            do {
+                try deletePersistentJob(entry.id)
+            } catch {
+                failed.append(entry)
+                appendDiagnostic(
+                    "Verknüpfter Diktatjob \(entry.id.uuidString) konnte nicht gelöscht werden: \(error.localizedDescription)"
+                )
+            }
+        }
+        return failed
     }
 
     private static func displayDate(_ date: Date) -> String {

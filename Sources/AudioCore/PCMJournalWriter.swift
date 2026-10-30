@@ -50,6 +50,9 @@ public final class PCMJournalWriter: @unchecked Sendable {
     private let checkpointHandler: CheckpointHandler
     private let failureHandler: FailureHandler
     private let schedulingLock = NSLock()
+    private var finishRequested = false
+    private var finishResult: Result<Void, Error>?
+    private var finishContinuations: [CheckedContinuation<Void, Error>] = []
 
     public init(
         fileURL: URL,
@@ -139,14 +142,31 @@ public final class PCMJournalWriter: @unchecked Sendable {
     /// Stops accepting chunks, waits for all accepted writes and closes the file.
     public func finish() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            var immediateResult: Result<Void, Error>?
+            var scheduleFinish = false
             schedulingLock.lock()
-            defer { schedulingLock.unlock() }
-            do {
-                try state.beginFinishing()
-            } catch {
-                continuation.resume(throwing: error)
-                return
+            if let finishResult {
+                immediateResult = finishResult
+            } else {
+                finishContinuations.append(continuation)
+                if !finishRequested {
+                    do {
+                        try state.beginFinishing()
+                        finishRequested = true
+                        scheduleFinish = true
+                    } catch {
+                        finishContinuations.removeLast()
+                        immediateResult = .failure(error)
+                    }
+                }
             }
+            schedulingLock.unlock()
+
+            if let immediateResult {
+                continuation.resume(with: immediateResult)
+            }
+            guard scheduleFinish else { return }
+
             writerQueue.async { [self] in
                 var closeFailure: PCMJournalWriterError?
                 do {
@@ -166,14 +186,21 @@ public final class PCMJournalWriter: @unchecked Sendable {
                     }
                 }
                 let writeFailure = state.markClosed()
+                let result: Result<Void, Error>
                 if let closeFailure {
                     failureHandler(closeFailure)
-                    continuation.resume(throwing: closeFailure)
+                    result = .failure(closeFailure)
                 } else if let writeFailure {
-                    continuation.resume(throwing: writeFailure)
+                    result = .failure(writeFailure)
                 } else {
-                    continuation.resume()
+                    result = .success(())
                 }
+                schedulingLock.lock()
+                finishResult = result
+                let continuations = finishContinuations
+                finishContinuations.removeAll(keepingCapacity: false)
+                schedulingLock.unlock()
+                continuations.forEach { $0.resume(with: result) }
             }
         }
     }

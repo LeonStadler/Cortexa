@@ -1,6 +1,7 @@
 #if canImport(XCTest)
 import AppKit
 import Foundation
+import JobPersistence
 import XCTest
 @testable import AppShellSupport
 
@@ -65,6 +66,47 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertTrue(diagnostics.first?.hasPrefix("History-Load fehlgeschlagen:") == true)
     }
 
+    func testLoadHistoryReconcilesCompletedJobResultsAndUsesPersistentTextAsCanonical() {
+        let sharedID = UUID()
+        let savedEntry = TranscriptHistoryEntry(
+            id: sharedID,
+            createdAt: Date(timeIntervalSince1970: 10),
+            text: "stale history text",
+            languageCode: "de",
+            mode: "finalize"
+        )
+        let recoveredEntry = TranscriptHistoryEntry(
+            id: UUID(),
+            createdAt: Date(timeIntervalSince1970: 20),
+            text: "job persisted before app exit",
+            languageCode: "en",
+            mode: "streaming"
+        )
+        let persistentVersion = TranscriptHistoryEntry(
+            id: sharedID,
+            createdAt: Date(timeIntervalSince1970: 11),
+            text: "canonical job result",
+            languageCode: "de",
+            mode: "finalize"
+        )
+        let store = AppShellTestHistoryStore(loadResult: [savedEntry])
+        var currentHistory: [TranscriptHistoryEntry] = []
+        var diagnostics: [String] = []
+        let controller = makeController(
+            historyStore: store,
+            currentTranscriptHistory: { currentHistory },
+            setTranscriptHistory: { currentHistory = $0 },
+            loadPersistentHistory: { [persistentVersion, recoveredEntry] },
+            appendDiagnostic: { diagnostics.append($0) }
+        )
+
+        controller.loadHistory()
+
+        XCTAssertEqual(currentHistory, [recoveredEntry, persistentVersion])
+        XCTAssertEqual(store.savedSnapshots.last, [recoveredEntry, persistentVersion])
+        XCTAssertTrue(diagnostics.contains("1 abgeschlossene Diktate aus dem Job-Speicher wiederhergestellt."))
+    }
+
     func testHandleFinalTranscriptTrimsTextPersistsEntryAndLogsOutcome() {
         let store = AppShellTestHistoryStore(loadResult: [])
         var currentHistory: [TranscriptHistoryEntry] = []
@@ -95,6 +137,27 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             diagnostics.contains("Finales Transkript ohne Ziel nur in der History gespeichert.")
         )
         XCTAssertEqual(audits.last, "transcript.final language=de mode=streaming chars=10")
+    }
+
+    func testHandleFinalTranscriptUsesDurableJobID() {
+        let jobID = UUID()
+        var currentHistory: [TranscriptHistoryEntry] = []
+        let controller = makeController(
+            currentTranscriptHistory: { currentHistory },
+            setTranscriptHistory: { currentHistory = $0 }
+        )
+
+        controller.handleFinalTranscript(
+            FinalTranscriptEvent(
+                text: "hello",
+                languageCode: "en",
+                mode: .finalize,
+                deliveryOutcome: .historyOnlyNoTarget,
+                jobID: jobID
+            )
+        )
+
+        XCTAssertEqual(currentHistory.first?.id, jobID)
     }
 
     func testCopyHistoryEntryAndCopyAllHistoryToClipboard() throws {
@@ -177,12 +240,92 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertTrue(audits.contains("history.clear"))
     }
 
+    func testDeleteFailureRetainsHistoryEntryAndPersistsSuccessfulBatchRemovals() {
+        let failedEntry = TranscriptHistoryEntry(text: "keep", languageCode: "de", mode: "finalize")
+        let removedEntry = TranscriptHistoryEntry(text: "remove", languageCode: "de", mode: "finalize")
+        var currentHistory = [failedEntry, removedEntry]
+        var diagnostics: [String] = []
+        let store = AppShellTestHistoryStore(loadResult: [])
+        let controller = makeController(
+            historyStore: store,
+            currentTranscriptHistory: { currentHistory },
+            setTranscriptHistory: { currentHistory = $0 },
+            deletePersistentJob: { id in
+                if id == failedEntry.id { throw AppShellTestHistoryStoreError.saveFailed }
+            },
+            appendDiagnostic: { diagnostics.append($0) }
+        )
+
+        controller.clearHistory()
+
+        XCTAssertEqual(currentHistory, [failedEntry])
+        XCTAssertEqual(store.savedSnapshots.last, [failedEntry])
+        XCTAssertTrue(diagnostics.contains { $0.contains("konnte nicht gelöscht werden") })
+    }
+
+    func testLegacyHistoryEntryCanBeRemovedWhenPersistentJobIsAbsent() {
+        let legacyEntry = TranscriptHistoryEntry(text: "legacy", languageCode: "de", mode: "finalize")
+        var currentHistory = [legacyEntry]
+        var deletedIDs: [UUID] = []
+        let store = AppShellTestHistoryStore(loadResult: [])
+        let controller = makeController(
+            historyStore: store,
+            currentTranscriptHistory: { currentHistory },
+            setTranscriptHistory: { currentHistory = $0 },
+            deletePersistentJob: { deletedIDs.append($0) }
+        )
+
+        controller.removeHistoryEntry(legacyEntry.id)
+
+        XCTAssertEqual(deletedIDs, [legacyEntry.id])
+        XCTAssertTrue(currentHistory.isEmpty)
+        XCTAssertEqual(store.savedSnapshots.last, [])
+    }
+
+    func testRuntimeTreatsMissingDurableJobAsLegacyAndRemovesItsAudioJournal() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("history-delete-\(UUID().uuidString)", isDirectory: true)
+        let audioDirectory = root.appendingPathComponent("dictation-audio", isDirectory: true)
+        let jobID = UUID()
+        let journalURL = audioDirectory.appendingPathComponent("\(jobID.uuidString).f32")
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+        try Data([1, 2, 3]).write(to: journalURL)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let runtime = DictationRuntime(storageRootDirectory: root)
+        XCTAssertNoThrow(try runtime.deleteHistoryJob(id: jobID))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: journalURL.path))
+    }
+
+    func testRuntimeMarksJobsLeftCapturingByProcessExitAsInterrupted() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("history-recovery-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let jobID = UUID()
+        let now = Date()
+        try repository.createJob(
+            DictationJob(
+                id: jobID,
+                createdAt: now,
+                updatedAt: now,
+                state: .capturing,
+                activeResultRevisionID: nil))
+        let runtime = DictationRuntime(storageRootDirectory: root)
+
+        XCTAssertEqual(try runtime.markOrphanedJobsInterrupted(), [jobID])
+        XCTAssertEqual(try repository.job(id: jobID).state, .interrupted)
+    }
+
     private func makeController(
         historyStore: TranscriptHistoryStoring = AppShellTestHistoryStore(loadResult: []),
         clipboard: HistoryClipboardWriting = StubHistoryClipboard(),
         currentTranscriptHistory: @escaping () -> [TranscriptHistoryEntry],
         setTranscriptHistory: @escaping ([TranscriptHistoryEntry]) -> Void,
         currentHistoryRetentionPolicy: @escaping () -> HistoryRetentionPolicy = { .forever },
+        deletePersistentJob: @escaping (UUID) throws -> Void = { _ in },
+        loadPersistentHistory: @escaping () throws -> [TranscriptHistoryEntry] = { [] },
         appendDiagnostic: @escaping (String) -> Void = { _ in },
         appendAudit: @escaping (String) -> Void = { _ in }
     ) -> TranscriptHistoryController {
@@ -192,6 +335,8 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             currentTranscriptHistory: currentTranscriptHistory,
             setTranscriptHistory: setTranscriptHistory,
             currentHistoryRetentionPolicy: currentHistoryRetentionPolicy,
+            deletePersistentJob: deletePersistentJob,
+            loadPersistentHistory: loadPersistentHistory,
             appendDiagnostic: appendDiagnostic,
             appendAudit: appendAudit
         )

@@ -1,12 +1,22 @@
 import Foundation
 
-public protocol WhisperEngine: AnyObject {
-    func loadModel(at path: URL, config: ASRConfig) throws
+/// A speech recognizer that can process live audio and persisted recordings.
+///
+/// `prepare(modelAt:config:)` asynchronously loads and warms the selected model.
+/// Cancellation invalidates the active streaming session and prevents its results from
+/// being published. An implementation may not be able to interrupt underlying native
+/// or subprocess inference already in progress. `releaseResources()` drops model resources.
+public protocol SpeechRecognitionEngine: AnyObject {
+    func prepare(modelAt path: URL, config: ASRConfig) async throws
     func startStreaming() throws
     func pushAudioPCM16kMono(_ buffer: UnsafePointer<Float>, frameCount: Int) throws
     func stopStreaming() async throws -> FinalTranscript
     func resetStreaming()
+    func cancelStreaming()
+    func releaseResources()
     func transcribeFile(url: URL) async throws -> FinalTranscript
+    var onFailure: ((Error) -> Void)? { get set }
+    var onDiagnostic: ((String) -> Void)? { get set }
     var onPartial: ((PartialTranscript) -> Void)? { get set }
     var onFinalSegment: ((FinalSegment) -> Void)? { get set }
 }

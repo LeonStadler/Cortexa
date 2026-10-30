@@ -5,6 +5,7 @@ import SnippetCore
 public protocol DictationJobRepository: Sendable {
     func createJob(_ job: DictationJob) throws
     func createJobAndAttempt(job: DictationJob, attempt: DictationProcessingAttempt) throws
+    func beginAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws
     func job(id: UUID) throws -> DictationJob
     func listJobs(limit: Int) throws -> [DictationJob]
     func updateJob(_ job: DictationJob) throws
@@ -50,6 +51,52 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         }
     }
 
+    /// Creates a consistent SQLite snapshot, including committed WAL content, at a new path.
+    public func backup(to destinationURL: URL) throws {
+        try withLock {
+            try SQLiteDatabaseSnapshot.copy(source: database, to: destinationURL)
+        }
+    }
+
+    /// Explicitly checkpoints the WAL at maintenance boundaries; normal writes rely on SQLite autocheckpointing.
+    public func checkpointWAL() throws {
+        try withLock {
+            var logFrameCount: Int32 = 0
+            var checkpointedFrameCount: Int32 = 0
+            let result = sqlite3_wal_checkpoint_v2(
+                database,
+                nil,
+                SQLITE_CHECKPOINT_TRUNCATE,
+                &logFrameCount,
+                &checkpointedFrameCount)
+            guard result == SQLITE_OK else {
+                throw JobPersistenceError.database(
+                    code: result,
+                    message: String(cString: sqlite3_errmsg(database)),
+                    operation: "checkpoint WAL (log frames: \(logFrameCount), checkpointed: \(checkpointedFrameCount))")
+            }
+        }
+    }
+
+    /// Restores a verified snapshot into a new path. Existing destinations are never overwritten.
+    public static func restoreBackup(from sourceURL: URL, to destinationURL: URL) throws {
+        guard !FileManager.default.fileExists(atPath: destinationURL.path) else {
+            throw JobPersistenceError.invalidData(
+                "Restore destination already exists: \(destinationURL.lastPathComponent).")
+        }
+        var source: OpaquePointer?
+        let openResult = sqlite3_open_v2(sourceURL.path, &source, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil)
+        guard openResult == SQLITE_OK, let source else {
+            let message = source.map { String(cString: sqlite3_errmsg($0)) } ?? "No backup database handle"
+            if let source { sqlite3_close(source) }
+            throw JobPersistenceError.database(
+                code: openResult, message: message, operation: "open backup for restore")
+        }
+        defer { sqlite3_close(source) }
+        try SQLiteDatabaseSnapshot.verify(source)
+        try SQLiteDatabaseSnapshot.copy(source: source, to: destinationURL)
+    }
+
     deinit {
         sqlite3_close(database)
     }
@@ -72,6 +119,35 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             } catch let operationError {
                 do {
                     try execute("ROLLBACK", operation: "rollback job and attempt creation")
+                } catch let rollbackError {
+                    throw JobPersistenceError.transactionRollbackFailed(
+                        originalError: String(describing: operationError),
+                        rollbackError: String(describing: rollbackError)
+                    )
+                }
+                throw operationError
+            }
+        }
+    }
+
+    public func beginAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws {
+        try withLock {
+            try execute("BEGIN IMMEDIATE", operation: "begin processing attempt")
+            do {
+                let updateJob = try prepare("UPDATE jobs SET updated_at = ?, state = ? WHERE id = ?")
+                defer { sqlite3_finalize(updateJob) }
+                sqlite3_bind_double(updateJob, 1, updatedAt.timeIntervalSince1970)
+                try bind(DictationJobState.processing.rawValue, at: 2, to: updateJob, operation: "mark job processing")
+                try bind(attempt.jobID.uuidString, at: 3, to: updateJob, operation: "find attempt job")
+                try stepDone(updateJob, operation: "mark job processing")
+                guard sqlite3_changes(database) == 1 else {
+                    throw JobPersistenceError.notFound(entity: "job", id: attempt.jobID)
+                }
+                try insertAttempt(attempt)
+                try execute("COMMIT", operation: "commit processing attempt")
+            } catch let operationError {
+                do {
+                    try execute("ROLLBACK", operation: "rollback processing attempt")
                 } catch let rollbackError {
                     throw JobPersistenceError.transactionRollbackFailed(
                         originalError: String(describing: operationError),
@@ -528,5 +604,91 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     private var transient: sqlite3_destructor_type {
         unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    }
+}
+
+private enum SQLiteDatabaseSnapshot {
+    static func copy(source: OpaquePointer, to destinationURL: URL) throws {
+        guard !FileManager.default.fileExists(atPath: destinationURL.path) else {
+            throw JobPersistenceError.invalidData(
+                "Backup destination already exists: \(destinationURL.lastPathComponent).")
+        }
+        try SecurePersistence.ensureParentDirectory(for: destinationURL)
+
+        var destination: OpaquePointer?
+        let openResult = sqlite3_open_v2(
+            destinationURL.path,
+            &destination,
+            SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
+            nil)
+        guard openResult == SQLITE_OK, let destination else {
+            let message = destination.map { String(cString: sqlite3_errmsg($0)) } ?? "No destination database handle"
+            if let destination { sqlite3_close(destination) }
+            throw JobPersistenceError.database(
+                code: openResult, message: message, operation: "create database snapshot")
+        }
+        defer { sqlite3_close(destination) }
+        sqlite3_busy_timeout(destination, 5_000)
+
+        guard let backup = sqlite3_backup_init(destination, "main", source, "main") else {
+            throw JobPersistenceError.database(
+                code: sqlite3_errcode(destination),
+                message: String(cString: sqlite3_errmsg(destination)),
+                operation: "initialize database snapshot")
+        }
+        var stepResult: Int32 = SQLITE_OK
+        var contentionRetries = 0
+        while true {
+            stepResult = sqlite3_backup_step(backup, 128)
+            if stepResult == SQLITE_OK { continue }
+            guard stepResult == SQLITE_BUSY || stepResult == SQLITE_LOCKED else { break }
+            contentionRetries += 1
+            guard contentionRetries <= 50 else { break }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        let finishResult = sqlite3_backup_finish(backup)
+        guard stepResult == SQLITE_DONE, finishResult == SQLITE_OK else {
+            throw JobPersistenceError.database(
+                code: stepResult == SQLITE_DONE ? finishResult : stepResult,
+                message: String(cString: sqlite3_errmsg(destination)),
+                operation: "copy database snapshot")
+        }
+        try verify(destination)
+        try SecurePersistence.hardenFileIfPresent(at: destinationURL)
+    }
+
+    static func verify(_ database: OpaquePointer) throws {
+        var integrityStatement: OpaquePointer?
+        let prepareResult = sqlite3_prepare_v2(database, "PRAGMA integrity_check", -1, &integrityStatement, nil)
+        guard prepareResult == SQLITE_OK, let integrityStatement else {
+            throw JobPersistenceError.database(
+                code: prepareResult,
+                message: String(cString: sqlite3_errmsg(database)),
+                operation: "prepare database integrity check")
+        }
+        defer { sqlite3_finalize(integrityStatement) }
+        guard sqlite3_step(integrityStatement) == SQLITE_ROW,
+              let result = sqlite3_column_text(integrityStatement, 0),
+              String(cString: result) == "ok"
+        else {
+            throw JobPersistenceError.invalidData("Database snapshot failed SQLite integrity_check.")
+        }
+
+        var versionStatement: OpaquePointer?
+        let versionPrepareResult = sqlite3_prepare_v2(database, "PRAGMA user_version", -1, &versionStatement, nil)
+        guard versionPrepareResult == SQLITE_OK, let versionStatement else {
+            throw JobPersistenceError.database(
+                code: versionPrepareResult,
+                message: String(cString: sqlite3_errmsg(database)),
+                operation: "prepare database version check")
+        }
+        defer { sqlite3_finalize(versionStatement) }
+        guard sqlite3_step(versionStatement) == SQLITE_ROW else {
+            throw JobPersistenceError.invalidData("Database snapshot has no schema version.")
+        }
+        let version = Int(sqlite3_column_int(versionStatement, 0))
+        guard version > 0, version <= 2 else {
+            throw JobPersistenceError.invalidData("Database snapshot has unsupported schema version \(version).")
+        }
     }
 }

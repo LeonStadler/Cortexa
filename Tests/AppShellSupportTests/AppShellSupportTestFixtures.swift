@@ -41,6 +41,7 @@ final class AppShellTestDictationRuntime: DictationRuntimeControlling {
     private(set) var aiProcessingServiceCount = 0
 
     func releaseModelBeforeRemoval(modelID: String) throws {}
+    func deleteHistoryJob(id: UUID) throws {}
     func prepareRuntime() {
         prepareRuntimeCallCount += 1
     }

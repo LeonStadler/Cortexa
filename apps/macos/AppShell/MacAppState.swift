@@ -96,16 +96,32 @@ protocol DictationRuntimeControlling: AnyObject {
     var onPermissionInteractionFinished: (() -> Void)? { get set }
 
     func releaseModelBeforeRemoval(modelID: String) throws
+    func deleteHistoryJob(id: UUID) throws
+    func markOrphanedJobsInterrupted() throws -> [UUID]
+    func loadRecoverableDictations() throws -> [RecoverableDictationSummary]
+    func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry]
+    func reprocessDictation(jobID: UUID) async throws
     func prepareRuntime()
     func prepareRuntimeIfModelAvailable()
     func setVoiceModelActiveDuration(_ duration: VoiceModelActiveDuration)
     func toggle(options: DictationStartOptions)
     func cancel()
+    func finishDictationAndPrepareForTermination() async
+    func saveDictationAndPrepareForTermination() async
     func start(options: DictationStartOptions)
     func openMicrophoneSettings()
     func openAccessibilitySettings()
     func promptAccessibilityTrustFromUser()
     func setAIProcessingService(_ service: AIProcessingService)
+}
+
+extension DictationRuntimeControlling {
+    func finishDictationAndPrepareForTermination() async {}
+    func saveDictationAndPrepareForTermination() async { cancel() }
+    func markOrphanedJobsInterrupted() throws -> [UUID] { [] }
+    func loadRecoverableDictations() throws -> [RecoverableDictationSummary] { [] }
+    func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] { [] }
+    func reprocessDictation(jobID: UUID) async throws {}
 }
 
 protocol GlobalHotkeyRegistering: AnyObject {
@@ -703,6 +719,8 @@ final class MacAppState: ObservableObject {
     @Published var dictionaryTerms: [DictionaryTerm] = []
     @Published var dictionaryReviewQueue: [DictionaryReviewCandidate] = []
     @Published var transcriptHistory: [TranscriptHistoryEntry] = []
+    @Published private(set) var recoverableDictations: [RecoverableDictationSummary] = []
+    @Published private(set) var reprocessingDictationID: UUID?
     @Published private(set) var aiModels: [AIModelDescriptor] = []
     @Published private(set) var voiceProviders: [VoiceProviderDescriptor] = []
     @Published private(set) var voiceModels: [VoiceModelDescriptor] = []
@@ -1267,7 +1285,7 @@ final class MacAppState: ObservableObject {
         userDefaults: UserDefaults = .standard,
         configuration: MacAppConfiguration = .load(),
         permissionController: PermissionControlling = PermissionController(),
-        dictationRuntime: DictationRuntimeControlling = DictationRuntime(),
+        dictationRuntime: DictationRuntimeControlling? = nil,
         runtimeEventBridge: DictationRuntimeEventBridging = DictationRuntimeEventBridge(),
         hotkeyManager: GlobalHotkeyRegistering = GlobalHotkeyManager(),
         historyStore: TranscriptHistoryStoring? = nil,
@@ -1278,7 +1296,7 @@ final class MacAppState: ObservableObject {
         self.userDefaults = userDefaults
         self.appConfiguration = configuration
         self.permissionController = permissionController
-        self.dictationRuntime = dictationRuntime
+        self.dictationRuntime = dictationRuntime ?? DictationRuntime(storageRootDirectory: storageRootDirectory)
         self.runtimeEventBridge = runtimeEventBridge
         self.hotkeyManager = hotkeyManager
         self.aiRemoteProviderSecretStore = aiRemoteProviderSecretStore
@@ -1402,7 +1420,7 @@ final class MacAppState: ObservableObject {
 
         self.permissionCoordinator = PermissionCoordinator(
             permissionController: permissionController,
-            dictationRuntime: dictationRuntime,
+            dictationRuntime: self.dictationRuntime,
             currentMicrophonePermissionStatus: { [weak self] in
                 self?.microphonePermissionStatus ?? .notDetermined
             },
@@ -1443,7 +1461,7 @@ final class MacAppState: ObservableObject {
         self.appLifecycleCoordinator = lifecycleCoordinator
 
         self.sessionEntryController = SessionEntryController(
-            dictationRuntime: dictationRuntime,
+            dictationRuntime: self.dictationRuntime,
             currentStartOptions: { [weak self] in
                 self?.currentStartOptions()
                     ?? DictationStartOptions(
@@ -1525,6 +1543,26 @@ final class MacAppState: ObservableObject {
             currentHistoryRetentionPolicy: { [weak self] in
                 self?.historyRetentionPolicy ?? .forever
             },
+            deletePersistentJob: { [weak runtime = self.dictationRuntime] id in
+                guard let runtime else {
+                    throw NSError(
+                        domain: "AppShell.TranscriptHistory",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "Diktatlaufzeit ist nicht verfügbar."]
+                    )
+                }
+                try runtime.deleteHistoryJob(id: id)
+            },
+            loadPersistentHistory: { [weak runtime = self.dictationRuntime] in
+                guard let runtime else {
+                    throw NSError(
+                        domain: "AppShell.TranscriptHistory",
+                        code: 2,
+                        userInfo: [NSLocalizedDescriptionKey: "Diktatlaufzeit ist nicht verfügbar."]
+                    )
+                }
+                return try runtime.loadCompletedHistoryEntries()
+            },
             appendDiagnostic: { [weak self] line in
                 self?.appendDiagnostic(line)
             },
@@ -1555,7 +1593,7 @@ final class MacAppState: ObservableObject {
 
         self.aiProviderController = AIProviderController(
             aiRemoteProviderSecretStore: aiRemoteProviderSecretStore,
-            dictationRuntime: dictationRuntime,
+            dictationRuntime: self.dictationRuntime,
             currentRemoteProviders: { [weak self] in
                 self?.remoteProviders ?? []
             },
@@ -1666,7 +1704,7 @@ final class MacAppState: ObservableObject {
         sanitizeVisibleMenuBarLanguages()
 
         runtimeEventBridge.connect(
-            runtime: dictationRuntime,
+            runtime: self.dictationRuntime,
             handlers: DictationRuntimeEventHandlers(
                 handleStatus: { [weak self] status in
                     self?.recordingStatus = status
@@ -1719,15 +1757,26 @@ final class MacAppState: ObservableObject {
 
         loadSnippets()
         loadDictionary()
+        do {
+            let interruptedIDs = try self.dictationRuntime.markOrphanedJobsInterrupted()
+            if !interruptedIDs.isEmpty {
+                appendDiagnostic(
+                    "\(interruptedIDs.count) unterbrochene Diktate sind für eine manuelle Wiederaufnahme gesichert."
+                )
+            }
+        } catch {
+            appendDiagnostic("Unterbrochene Diktate konnten nicht geprüft werden: \(error.localizedDescription)")
+        }
         transcriptHistoryController.loadHistory()
+        refreshRecoverableDictations()
         updateCapabilitySummary()
         rebuildAIProcessingStack(reason: "initial-load")
         updateUpdaterState()
-        dictationRuntime.setVoiceModelActiveDuration(voiceModelActiveDuration)
+        self.dictationRuntime.setVoiceModelActiveDuration(voiceModelActiveDuration)
         if selectedVoiceModel?.runtimeID != "fluidAudio" {
-            dictationRuntime.prepareRuntime()
+            self.dictationRuntime.prepareRuntime()
             if onboardingStore.isComplete {
-                dictationRuntime.prepareRuntimeIfModelAvailable()
+                self.dictationRuntime.prepareRuntimeIfModelAvailable()
             }
         }
         refreshPermissionStates()
@@ -1816,6 +1865,22 @@ final class MacAppState: ObservableObject {
 
     func copyHistoryEntry(_ entry: TranscriptHistoryEntry) {
         transcriptHistoryController.copyHistoryEntry(entry)
+    }
+
+    func reloadTranscriptHistory() {
+        transcriptHistoryController.loadHistory()
+    }
+
+    func setRecoverableDictations(_ dictations: [RecoverableDictationSummary]) {
+        recoverableDictations = dictations
+    }
+
+    func setReprocessingDictationID(_ id: UUID?) {
+        reprocessingDictationID = id
+    }
+
+    func removeRecoverableDictation(_ id: UUID) {
+        recoverableDictations.removeAll { $0.id == id }
     }
 
     func copyAllHistoryToClipboard() {
