@@ -71,6 +71,9 @@ extension MacAppState {
                 try await self.dictationRuntime.reprocessDictation(jobID: jobID)
                 self.refreshRecoverableDictations()
                 self.reloadTranscriptHistory()
+            } catch is CancellationError {
+                self.appendDiagnostic("Die Wiederverarbeitung wurde unterbrochen und kann erneut gestartet werden.")
+                self.refreshRecoverableDictations()
             } catch {
                 self.appendDiagnostic("Diktat konnte nicht erneut verarbeitet werden: \(error.localizedDescription)")
                 self.refreshRecoverableDictations()

@@ -359,6 +359,7 @@ final class DictationRuntime: @unchecked Sendable {
     private var activeJobID: UUID?
     private var activeAttemptID: UUID?
     private var activeReprocessJobID: UUID?
+    private var activeReprocessTask: Task<Void, Error>?
     private var audioArtifactCleanupInProgress = false
     private var abortInProgress = false
     private var audioJournalWriter: PCMJournalWriter?
@@ -450,7 +451,16 @@ final class DictationRuntime: @unchecked Sendable {
     private let speechPeakReleaseThreshold: Float = 0.014
     private let speechActivationChunkCount = 2
 
-    init(storageRootDirectory: URL? = nil) {
+    private let reprocessingOperation: (@Sendable (UUID) async throws -> Void)?
+    private let microphonePermissionOperation: (@Sendable () async -> Bool)?
+
+    init(
+        storageRootDirectory: URL? = nil,
+        reprocessingOperation: (@Sendable (UUID) async throws -> Void)? = nil,
+        microphonePermissionOperation: (@Sendable () async -> Bool)? = nil
+    ) {
+        self.reprocessingOperation = reprocessingOperation
+        self.microphonePermissionOperation = microphonePermissionOperation
         insertionQueue.setSpecific(key: insertionQueueKey, value: true)
         jobDatabaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(
             rootDirectory: storageRootDirectory)
@@ -770,22 +780,45 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func reprocessDictation(jobID: UUID) async throws {
-        let active = withSessionLock { () -> Bool in
+        let task = withSessionLock { () -> Task<Void, Error>? in
             let session = sessionState.snapshot()
             guard !audioArtifactCleanupInProgress,
                   activeReprocessJobID == nil, activeJobID == nil,
                   !isStarting(state: session.state), !isRunning(state: session.state)
             else {
-                return false
+                return nil
             }
             activeReprocessJobID = jobID
-            return true
+            let task = Task { [self] in
+                defer {
+                    withSessionLock {
+                        activeReprocessJobID = nil
+                        activeReprocessTask = nil
+                    }
+                }
+                if let reprocessingOperation {
+                    try await reprocessingOperation(jobID)
+                    try Task.checkCancellation()
+                } else {
+                    try await performReprocessing(jobID: jobID)
+                }
+            }
+            activeReprocessTask = task
+            return task
         }
-        guard active else {
+        guard let task else {
             throw JobPersistenceError.invalidData("Ein anderes Diktat oder eine Wiederverarbeitung läuft bereits.")
         }
-        defer { withSessionLock { activeReprocessJobID = nil } }
+        try await withTaskCancellationHandler {
+            if Task.isCancelled { task.cancel() }
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
 
+    private func performReprocessing(jobID: UUID) async throws {
+        try Task.checkCancellation()
         let repository = try openJobRepository()
         let job = try repository.job(id: jobID)
         let sourceAttempts = try repository.listAttempts(jobID: jobID)
@@ -813,6 +846,7 @@ final class DictationRuntime: @unchecked Sendable {
         try repository.beginAttempt(attempt, updatedAt: startedAt)
 
         do {
+            try Task.checkCancellation()
             try PCMJournalWAVConverter.convert(
                 journalURL: audioURL,
                 sampleCount: sourceAttempt.checkpointOffset,
@@ -823,6 +857,7 @@ final class DictationRuntime: @unchecked Sendable {
                     dynamicNormalizationEnabled: sourceAttempt.configuration.audioProcessing.dynamicNormalizationEnabled,
                     noiseSuppressionLevel: sourceAttempt.configuration.audioProcessing.noiseSuppressionLevel),
                 encoding: .float32)
+            try Task.checkCancellation()
             let (engine, modelURL, config) = try reprocessingEngine(for: sourceAttempt.configuration)
             defer { engine.releaseResources() }
             try await engine.prepare(modelAt: modelURL, config: config)
@@ -830,6 +865,7 @@ final class DictationRuntime: @unchecked Sendable {
             let recognition = try await engine.transcribeFile(
                 url: temporaryWAVURL,
                 configuration: config)
+            try Task.checkCancellation()
             var transcript = textProcessor.normalize(recognition.text)
             let snapshot = sourceAttempt.configuration
             let locale = reprocessingLocale(snapshot.languageCode)
@@ -860,6 +896,7 @@ final class DictationRuntime: @unchecked Sendable {
                     text: transcript,
                     reason: "Final AI processing is disabled in the saved attempt settings.")
             }
+            try Task.checkCancellation()
             transcript = textProcessor.sanitize(processingOutcome.text, stage: .final)
             guard !transcript.isEmpty else {
                 throw JobPersistenceError.invalidData("Die Wiederverarbeitung ergab keinen Transkripttext.")
@@ -880,16 +917,19 @@ final class DictationRuntime: @unchecked Sendable {
                     jobID: jobID))
             emitProcessingDiagnosticIfNeeded(processingOutcome, stage: .final)
         } catch {
+            let wasCancelled = error is CancellationError || Task.isCancelled
             var failedAttempt = try repository.attempt(id: attempt.id)
-            failedAttempt.state = .failed
+            failedAttempt.state = wasCancelled ? .interrupted : .failed
             failedAttempt.updatedAt = Date()
-            failedAttempt.failureMessage = error.localizedDescription
+            failedAttempt.failureMessage = wasCancelled ? nil : error.localizedDescription
             try repository.updateAttempt(failedAttempt)
 
             var failedJob = try repository.job(id: jobID)
-            failedJob.state = job.activeResultRevisionID == nil ? .failed : job.state
+            failedJob.state = job.activeResultRevisionID == nil
+                ? (wasCancelled ? .interrupted : .failed) : job.state
             failedJob.updatedAt = Date()
             try repository.updateJob(failedJob)
+            if wasCancelled { throw CancellationError() }
             throw error
         }
     }
@@ -1475,32 +1515,31 @@ final class DictationRuntime: @unchecked Sendable {
         publishDebug(
             "dictation.start.requested mode=\(options.mode == .streaming ? "streaming" : "finalize") language=\(options.language.rawValue) translation=\(options.translationOutput.rawValue) performance=\(options.performance.rawValue)"
         )
-        let startPermissionMessage = withSessionLock { () -> String? in
+        let startDecision = withSessionLock { () -> (String?, Task<Void, Error>?) in
             let sessionSnapshot = sessionState.snapshot()
             if audioArtifactCleanupInProgress {
-                return "Die lokale Wiederherstellung wird noch vorbereitet. Bitte kurz warten."
+                return ("Die lokale Wiederherstellung wird noch vorbereitet. Bitte kurz warten.", nil)
             }
             if isRunning(state: sessionSnapshot.state) {
-                return DictationRuntimeError.alreadyRunning.localizedDescription
+                return (DictationRuntimeError.alreadyRunning.localizedDescription, nil)
             }
             if isStarting(state: sessionSnapshot.state) {
-                return "Diktat startet bereits."
-            }
-            if activeReprocessJobID != nil {
-                return "Eine Wiederverarbeitung läuft bereits."
+                return ("Diktat startet bereits.", nil)
             }
             let sessionID = UUID()
             let mode: SessionMode = options.mode == .streaming ? .streamingInsert : .finalizeInsert
             guard sessionState.handle(.startRequested(sessionID: sessionID, mode: mode)) == .applied else {
-                return "Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden."
+                return ("Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden.", nil)
             }
-            return nil
+            return (nil, activeReprocessTask)
         }
 
-        if let startPermissionMessage {
+        if let startPermissionMessage = startDecision.0 {
             publishDiagnostic(startPermissionMessage)
             return
         }
+
+        startDecision.1?.cancel()
 
         cancelRuntimeUnloadTask()
 
@@ -1512,6 +1551,9 @@ final class DictationRuntime: @unchecked Sendable {
                 }
             }
 
+            if let reprocessTask = startDecision.1 {
+                _ = try? await reprocessTask.value
+            }
             await self.waitForJournalFinish()
             guard !Task.isCancelled else { return }
             let micGranted = await requestMicrophonePermission()
@@ -1918,7 +1960,10 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func requestMicrophonePermission() async -> Bool {
-        await permissionService.requestMicrophonePermission()
+        if let microphonePermissionOperation {
+            return await microphonePermissionOperation()
+        }
+        return await permissionService.requestMicrophonePermission()
     }
 
     private func requestAccessibilityPermission(promptIfNeeded: Bool) -> Bool {
