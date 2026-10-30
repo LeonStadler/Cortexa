@@ -4,6 +4,7 @@ import SnippetCore
 
 public protocol DictationJobRepository: Sendable {
     func createJob(_ job: DictationJob) throws
+    func createJobAndAttempt(job: DictationJob, attempt: DictationProcessingAttempt) throws
     func job(id: UUID) throws -> DictationJob
     func listJobs(limit: Int) throws -> [DictationJob]
     func updateJob(_ job: DictationJob) throws
@@ -54,19 +55,30 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
     }
 
     public func createJob(_ job: DictationJob) throws {
+        try withLock { try insertJob(job) }
+    }
+
+    public func createJobAndAttempt(job: DictationJob, attempt: DictationProcessingAttempt) throws {
+        guard attempt.jobID == job.id else {
+            throw JobPersistenceError.invalidData("The processing attempt must reference the job being created.")
+        }
+
         try withLock {
-            let statement = try prepare(
-                "INSERT INTO jobs(id, created_at, updated_at, state, active_result_revision_id) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
-            )
-            defer { sqlite3_finalize(statement) }
-            try bind(job.id.uuidString, at: 1, to: statement, operation: "insert job id")
-            sqlite3_bind_double(statement, 2, job.createdAt.timeIntervalSince1970)
-            sqlite3_bind_double(statement, 3, job.updatedAt.timeIntervalSince1970)
-            try bind(job.state.rawValue, at: 4, to: statement, operation: "insert job state")
-            bind(job.activeResultRevisionID?.uuidString, at: 5, to: statement)
-            try stepDone(statement, operation: "insert job")
-            if sqlite3_changes(database) == 0, try readJob(id: job.id) != job {
-                throw JobPersistenceError.idempotencyConflict(entity: "job", id: job.id)
+            try execute("BEGIN IMMEDIATE", operation: "begin job and attempt creation")
+            do {
+                try insertJob(job)
+                try insertAttempt(attempt)
+                try execute("COMMIT", operation: "commit job and attempt creation")
+            } catch let operationError {
+                do {
+                    try execute("ROLLBACK", operation: "rollback job and attempt creation")
+                } catch let rollbackError {
+                    throw JobPersistenceError.transactionRollbackFailed(
+                        originalError: String(describing: operationError),
+                        rollbackError: String(describing: rollbackError)
+                    )
+                }
+                throw operationError
             }
         }
     }
@@ -116,25 +128,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
     }
 
     public func createAttempt(_ attempt: DictationProcessingAttempt) throws {
-        try withLock {
-            let snapshot = try JSONEncoder().encode(attempt.configuration)
-            let statement = try prepare("INSERT INTO attempts(id, job_id, pipeline, state, config_snapshot, created_at, updated_at, checkpoint_stage, checkpoint_offset, failure_message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING")
-            defer { sqlite3_finalize(statement) }
-            try bind(attempt.id.uuidString, at: 1, to: statement, operation: "insert attempt id")
-            try bind(attempt.jobID.uuidString, at: 2, to: statement, operation: "insert attempt job id")
-            try bind(attempt.pipeline.rawValue, at: 3, to: statement, operation: "insert attempt pipeline")
-            try bind(attempt.state.rawValue, at: 4, to: statement, operation: "insert attempt state")
-            try bind(snapshot, at: 5, to: statement)
-            sqlite3_bind_double(statement, 6, attempt.createdAt.timeIntervalSince1970)
-            sqlite3_bind_double(statement, 7, attempt.updatedAt.timeIntervalSince1970)
-            bind(attempt.checkpointStage, at: 8, to: statement)
-            sqlite3_bind_int64(statement, 9, attempt.checkpointOffset)
-            bind(attempt.failureMessage, at: 10, to: statement)
-            try stepDone(statement, operation: "insert attempt")
-            if sqlite3_changes(database) == 0, try readAttempt(id: attempt.id) != attempt {
-                throw JobPersistenceError.idempotencyConflict(entity: "attempt", id: attempt.id)
-            }
-        }
+        try withLock { try insertAttempt(attempt) }
     }
 
     public func attempt(id: UUID) throws -> DictationProcessingAttempt {
@@ -424,6 +418,42 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             throw JobPersistenceError.notFound(entity: "attempt", id: id)
         }
         return try decodeAttempt(statement)
+    }
+
+    private func insertJob(_ job: DictationJob) throws {
+        let statement = try prepare(
+            "INSERT INTO jobs(id, created_at, updated_at, state, active_result_revision_id) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
+        )
+        defer { sqlite3_finalize(statement) }
+        try bind(job.id.uuidString, at: 1, to: statement, operation: "insert job id")
+        sqlite3_bind_double(statement, 2, job.createdAt.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 3, job.updatedAt.timeIntervalSince1970)
+        try bind(job.state.rawValue, at: 4, to: statement, operation: "insert job state")
+        bind(job.activeResultRevisionID?.uuidString, at: 5, to: statement)
+        try stepDone(statement, operation: "insert job")
+        if sqlite3_changes(database) == 0, try readJob(id: job.id) != job {
+            throw JobPersistenceError.idempotencyConflict(entity: "job", id: job.id)
+        }
+    }
+
+    private func insertAttempt(_ attempt: DictationProcessingAttempt) throws {
+        let snapshot = try JSONEncoder().encode(attempt.configuration)
+        let statement = try prepare("INSERT INTO attempts(id, job_id, pipeline, state, config_snapshot, created_at, updated_at, checkpoint_stage, checkpoint_offset, failure_message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING")
+        defer { sqlite3_finalize(statement) }
+        try bind(attempt.id.uuidString, at: 1, to: statement, operation: "insert attempt id")
+        try bind(attempt.jobID.uuidString, at: 2, to: statement, operation: "insert attempt job id")
+        try bind(attempt.pipeline.rawValue, at: 3, to: statement, operation: "insert attempt pipeline")
+        try bind(attempt.state.rawValue, at: 4, to: statement, operation: "insert attempt state")
+        try bind(snapshot, at: 5, to: statement)
+        sqlite3_bind_double(statement, 6, attempt.createdAt.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 7, attempt.updatedAt.timeIntervalSince1970)
+        bind(attempt.checkpointStage, at: 8, to: statement)
+        sqlite3_bind_int64(statement, 9, attempt.checkpointOffset)
+        bind(attempt.failureMessage, at: 10, to: statement)
+        try stepDone(statement, operation: "insert attempt")
+        if sqlite3_changes(database) == 0, try readAttempt(id: attempt.id) != attempt {
+            throw JobPersistenceError.idempotencyConflict(entity: "attempt", id: attempt.id)
+        }
     }
 
     private func withLock<Value>(_ operation: () throws -> Value) rethrows -> Value {
