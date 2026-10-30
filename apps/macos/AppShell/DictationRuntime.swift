@@ -988,9 +988,9 @@ final class DictationRuntime: @unchecked Sendable {
 
     func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] {
         let repository = try openJobRepository()
-        let jobs = try repository.listJobs(limit: 10_000)
+        let jobs = try repository.listJobsWithResults()
         var entries: [TranscriptHistoryEntry] = []
-        for job in jobs where job.state != .deleting {
+        for job in jobs {
             guard let activeRevisionID = job.activeResultRevisionID else { continue }
             guard let revision = try repository.resultRevisions(jobID: job.id)
                 .first(where: { $0.isActive && $0.id == activeRevisionID }) else {

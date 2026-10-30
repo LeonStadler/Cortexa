@@ -477,6 +477,33 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertEqual(recoverable.first?.state, .interrupted)
     }
 
+    func testHistoryIncludesResultBehindTenThousandUnfinishedJobs() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("history-large-recovery-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let oldID = UUID()
+        _ = try repository.importLegacyHistory([
+            LegacyTranscriptRecord(id: oldID, createdAt: Date(timeIntervalSince1970: 1),
+                                   transcript: "saved", languageCode: "de", mode: "finalize")
+        ])
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(databaseURL.path, &handle), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        let sql = """
+            WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 10000)
+            INSERT INTO jobs(id, created_at, updated_at, state, active_result_revision_id)
+            SELECT printf('00000000-0000-0000-0000-%012d', n), n + 100, n + 100, 'interrupted', NULL FROM numbers;
+            """
+        XCTAssertEqual(sqlite3_exec(database, sql, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+
+        let history = try DictationRuntime(storageRootDirectory: root).loadCompletedHistoryEntries()
+        XCTAssertEqual(history.map(\.id), [oldID])
+        XCTAssertEqual(history.first?.text, "saved")
+    }
+
     func testHistoryRetainsPreviousResultDuringAndAfterInterruptedReprocessing() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("history-reprocess-\(UUID().uuidString)", isDirectory: true)
