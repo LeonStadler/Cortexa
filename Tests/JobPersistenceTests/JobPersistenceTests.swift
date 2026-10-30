@@ -25,7 +25,7 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertTrue(try repository.interruptOrphanedJobs(updatedAt: Date()).isEmpty)
     }
 
-    func testStartupRecoveryRollsBackJobWhenAttemptUpdateFails() throws {
+    func testStartupRecoveryRollsBackAttemptWhenJobUpdateFails() throws {
         let url = try temporaryDatabaseURL()
         let repository = try SQLiteDictationJobRepository(databaseURL: url)
         var job = makeJob()
@@ -35,7 +35,7 @@ final class JobPersistenceTests: XCTestCase {
         var handle: OpaquePointer?
         XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
         let database = try XCTUnwrap(handle)
-        XCTAssertEqual(sqlite3_exec(database, "CREATE TRIGGER fail_recovery BEFORE UPDATE ON attempts BEGIN SELECT RAISE(ABORT, 'injected'); END;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(database, "CREATE TRIGGER fail_recovery BEFORE UPDATE ON jobs BEGIN SELECT RAISE(ABORT, 'injected'); END;", nil, nil, nil), SQLITE_OK)
         XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
 
         XCTAssertThrowsError(try repository.interruptOrphanedJobs(updatedAt: Date()))
