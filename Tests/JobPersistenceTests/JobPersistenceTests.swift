@@ -1,8 +1,22 @@
 import Foundation
+import SQLite3
 import XCTest
 @testable import JobPersistence
 
 final class JobPersistenceTests: XCTestCase {
+    func testNewerDatabaseIsRejectedWithoutChangingItsBytes() throws {
+        let url = try temporaryDatabaseURL()
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &database), SQLITE_OK)
+        let handle = try XCTUnwrap(database)
+        XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE future_data(value TEXT); INSERT INTO future_data VALUES ('preserve'); PRAGMA user_version = 999;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(handle), SQLITE_OK)
+        let original = try Data(contentsOf: url)
+
+        XCTAssertThrowsError(try SQLiteDictationJobRepository(databaseURL: url))
+        XCTAssertEqual(try Data(contentsOf: url), original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path + "-wal"))
+    }
     func testLegacyHistoryImportPreservesIdentityAndIsIdempotent() throws {
         let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
         let id = UUID()

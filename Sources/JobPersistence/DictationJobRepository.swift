@@ -523,16 +523,18 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     private func migrate() throws {
         try withLock {
-            try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
-            try execute("PRAGMA journal_mode = WAL", operation: "enable WAL")
-            try execute("PRAGMA synchronous = FULL", operation: "set synchronous mode")
-            let versionStatement = try prepare("PRAGMA user_version")
-            defer { sqlite3_finalize(versionStatement) }
-            guard sqlite3_step(versionStatement) == SQLITE_ROW else { throw databaseError("read schema version") }
-            var version = Int(sqlite3_column_int(versionStatement, 0))
+            var version = try { () throws -> Int in
+                let statement = try prepare("PRAGMA user_version")
+                defer { sqlite3_finalize(statement) }
+                guard sqlite3_step(statement) == SQLITE_ROW else { throw databaseError("read schema version") }
+                return Int(sqlite3_column_int(statement, 0))
+            }()
             guard version <= 4 else {
                 throw JobPersistenceError.invalidData("Database schema version \(version) is newer than this app supports.")
             }
+            try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
+            try execute("PRAGMA journal_mode = WAL", operation: "enable WAL")
+            try execute("PRAGMA synchronous = FULL", operation: "set synchronous mode")
 
             if version == 0 {
                 try execute("""
