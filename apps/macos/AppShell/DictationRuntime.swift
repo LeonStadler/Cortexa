@@ -354,6 +354,7 @@ final class DictationRuntime: @unchecked Sendable {
     private let finalTranscriptDeliveryService = FinalTranscriptDeliveryService()
     private let jobDatabaseURL: URL
     private let audioJournalDirectoryURL: URL
+    private let historyFileURL: URL
     private var jobRepository: (any DictationJobRepository)?
     private var audioRetentionPolicy: AudioRetentionPolicy = .immediately
     private var activeJobID: UUID?
@@ -466,6 +467,7 @@ final class DictationRuntime: @unchecked Sendable {
             rootDirectory: storageRootDirectory)
         audioJournalDirectoryURL = AppShellStoragePaths.audioJournalDirectoryURL(
             rootDirectory: storageRootDirectory)
+        historyFileURL = AppShellStoragePaths.historyStorageURL(rootDirectory: storageRootDirectory)
     }
 
     private func withSessionLock<T>(_ work: () throws -> T) rethrows -> T {
@@ -615,6 +617,14 @@ final class DictationRuntime: @unchecked Sendable {
         guard !withSessionLock({ activeJobID == id || activeReprocessJobID == id }) else {
             throw JobPersistenceError.invalidData("Ein aktives Diktat kann nicht aus der History gelöscht werden.")
         }
+
+        guard !FileManager.default.fileExists(atPath: historyFileURL.path) else {
+            throw JobPersistenceError.invalidData(
+                "Der alte Verlauf ist noch nicht vollständig übernommen. Bitte die Migration zuerst abschließen.")
+        }
+
+        // A legacy backup contains the entire old history, including the entry being deleted.
+        try LegacyHistoryBackup.removeAll(sourceURL: historyFileURL, fileManager: .default)
 
         let hasDurableJob: Bool
         do {

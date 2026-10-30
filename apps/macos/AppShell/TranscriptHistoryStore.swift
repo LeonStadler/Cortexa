@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SnippetCore
 
@@ -9,11 +10,14 @@ protocol TranscriptHistoryStoring {
 
 private enum TranscriptHistoryStoreError: Error, LocalizedError {
     case couldNotQuarantineCorruptedFile(URL, String)
+    case backupVerificationFailed
 
     var errorDescription: String? {
         switch self {
         case let .couldNotQuarantineCorruptedFile(url, reason):
             return "Die beschädigte History-Datei unter \(url.path) konnte nicht gesichert werden: \(reason)"
+        case .backupVerificationFailed:
+            return "Die History-Sicherung fehlt oder stimmt nicht mit der Quelldatei überein. Die Quelldatei bleibt erhalten."
         }
     }
 }
@@ -33,16 +37,21 @@ struct TranscriptHistoryStore: TranscriptHistoryStoring {
         }
 
         let data = try Data(contentsOf: fileURL)
+        let entries: [TranscriptHistoryEntry]
         do {
-            return try JSONDecoder().decode([TranscriptHistoryEntry].self, from: data)
+            entries = try JSONDecoder().decode([TranscriptHistoryEntry].self, from: data)
         } catch let decodingError {
             try quarantineCorruptedHistory(reason: "corrupt", originalError: decodingError)
             return []
         }
+        try LegacyHistoryBackup.createVerified(data: data, sourceURL: fileURL, fileManager: fileManager)
+        return entries
     }
 
     func retireLegacyHistory() throws {
         guard fileManager.fileExists(atPath: fileURL.path) else { return }
+        let currentData = try Data(contentsOf: fileURL)
+        try LegacyHistoryBackup.verify(data: currentData, sourceURL: fileURL, fileManager: fileManager)
         try fileManager.removeItem(at: fileURL)
     }
 
@@ -85,5 +94,45 @@ struct TranscriptHistoryStore: TranscriptHistoryStoring {
                 "\(quarantineError.localizedDescription). Ursprünglicher Fehler: \(originalError.localizedDescription)"
             )
         }
+    }
+}
+
+enum LegacyHistoryBackup {
+    private static let directoryName = "legacy-history-backups"
+
+    static func createVerified(data: Data, sourceURL: URL, fileManager: FileManager) throws {
+        let destination = backupURL(data: data, sourceURL: sourceURL)
+        if !fileManager.fileExists(atPath: destination.path) {
+            try SecurePersistence.writeData(data, to: destination, fileManager: fileManager)
+        }
+        try verify(data: data, sourceURL: sourceURL, fileManager: fileManager)
+        try SecurePersistence.hardenFileIfPresent(at: destination, fileManager: fileManager)
+    }
+
+    static func verify(data: Data, sourceURL: URL, fileManager: FileManager) throws {
+        let destination = backupURL(data: data, sourceURL: sourceURL)
+        guard fileManager.fileExists(atPath: destination.path),
+              try Data(contentsOf: destination) == data else {
+            throw TranscriptHistoryStoreError.backupVerificationFailed
+        }
+    }
+
+    static func removeAll(sourceURL: URL, fileManager: FileManager) throws {
+        let directory = sourceURL.deletingLastPathComponent().appendingPathComponent(directoryName, isDirectory: true)
+        guard fileManager.fileExists(atPath: directory.path) else { return }
+        for url in try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            let name = url.lastPathComponent
+            guard name.hasPrefix("history-"), name.hasSuffix(".json") else { continue }
+            let digest = name.dropFirst("history-".count).dropLast(".json".count)
+            guard digest.count == 64, digest.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { continue }
+            try fileManager.removeItem(at: url)
+        }
+    }
+
+    private static func backupURL(data: Data, sourceURL: URL) -> URL {
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return sourceURL.deletingLastPathComponent()
+            .appendingPathComponent(directoryName, isDirectory: true)
+            .appendingPathComponent("history-\(digest).json")
     }
 }
