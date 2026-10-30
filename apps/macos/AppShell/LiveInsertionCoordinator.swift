@@ -63,6 +63,19 @@ actor LiveInsertionCoordinator {
         await currentTask?.value
     }
 
+    /// Rejects submissions from earlier sessions and cancels their in-flight work.
+    /// A newer session may already have reached the actor before this notification.
+    func invalidate(before minimumGeneration: UInt64) {
+        if let generation, generation >= minimumGeneration { return }
+        processingTask?.cancel()
+        processingTask = nil
+        workerTask?.cancel()
+        workerTask = nil
+        pendingRequest = nil
+        latestSequence = nil
+        generation = minimumGeneration
+    }
+
     private func drain(generation expectedGeneration: UInt64) async {
         while !Task.isCancelled, generation == expectedGeneration {
             guard let request = pendingRequest else {

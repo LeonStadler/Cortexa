@@ -73,6 +73,66 @@ final class LiveInsertionCoordinatorTests: XCTestCase {
         XCTAssertEqual(results.map(\.sequence), [2])
     }
 
+    func testInvalidationCancelsProcessingAndRejectsLateSubmissions() async {
+        let started = LiveInsertionTestLatch()
+        let cancelled = LiveInsertionTestLatch()
+        let delivered = LiveInsertionTestRecorder()
+        let coordinator = LiveInsertionCoordinator(
+            process: { request in
+                if request.generation == 1 {
+                    await started.open()
+                    do {
+                        try await Task.sleep(for: .seconds(30))
+                    } catch {
+                        await cancelled.open()
+                    }
+                }
+                return LiveInsertionResult(
+                    generation: request.generation,
+                    sequence: request.sequence,
+                    text: request.text)
+            },
+            deliver: { result in await delivered.append(result) }
+        )
+
+        await coordinator.submit(request(generation: 1, sequence: 1))
+        await started.wait()
+        await coordinator.invalidate(before: 2)
+        await cancelled.wait()
+        await coordinator.submit(request(generation: 1, sequence: 2, text: "late"))
+        await coordinator.submit(request(generation: 2, sequence: 1, text: "new"))
+        await coordinator.waitUntilIdle(generation: 2)
+
+        let results = await delivered.recordedResults()
+        XCTAssertEqual(results.map(\.text), ["new"])
+    }
+
+    func testLateInvalidationDoesNotCancelNewGeneration() async {
+        let started = LiveInsertionTestLatch()
+        let release = LiveInsertionTestLatch()
+        let delivered = LiveInsertionTestRecorder()
+        let coordinator = LiveInsertionCoordinator(
+            process: { request in
+                await started.open()
+                await release.wait()
+                return LiveInsertionResult(
+                    generation: request.generation,
+                    sequence: request.sequence,
+                    text: request.text)
+            },
+            deliver: { result in await delivered.append(result) }
+        )
+
+        await coordinator.submit(request(generation: 2, sequence: 1, text: "new"))
+        await started.wait()
+        await coordinator.invalidate(before: 2)
+        await release.open()
+        await coordinator.waitUntilIdle(generation: 2)
+
+        let results = await delivered.recordedResults()
+        XCTAssertEqual(results.map(\.text), ["new"])
+    }
+
     func testOldGenerationCannotDeliverAfterSessionChanges() async {
         let oldStarted = LiveInsertionTestLatch()
         let releaseOld = LiveInsertionTestLatch()

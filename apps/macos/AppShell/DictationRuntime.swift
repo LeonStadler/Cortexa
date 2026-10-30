@@ -1911,7 +1911,7 @@ final class DictationRuntime: @unchecked Sendable {
             let submission = Task { [weak self] in
                 guard let self else { return }
                 await previousSubmission?.value
-                await self.liveInsertionCoordinator.submit(request)
+                await self.liveCoordinator().submit(request)
             }
             self.withSessionLock { self.liveInsertionSubmissionTask = submission }
         }
@@ -2897,7 +2897,7 @@ final class DictationRuntime: @unchecked Sendable {
             (liveInsertionGeneration, liveInsertionSubmissionTask)
         }
         await submission?.value
-        await liveInsertionCoordinator.waitUntilIdle(generation: generation)
+        await liveCoordinator().waitUntilIdle(generation: generation)
     }
 
     private func isLiveInsertionGenerationCurrent(_ generation: UInt64) -> Bool {
@@ -2905,10 +2905,21 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func invalidateLiveInsertionTasks() {
-        withSessionLock {
+        let generation = withSessionLock { () -> UInt64 in
             liveInsertionGeneration += 1
             latestLiveInsertionVersion = nil
+            return liveInsertionGeneration
         }
+        notifyLiveCoordinatorOfInvalidation(before: generation)
+    }
+
+    private func liveCoordinator() -> LiveInsertionCoordinator {
+        withSessionLock { liveInsertionCoordinator }
+    }
+
+    private func notifyLiveCoordinatorOfInvalidation(before generation: UInt64) {
+        let coordinator = liveCoordinator()
+        Task { await coordinator.invalidate(before: generation) }
     }
 
     private func drainLiveInsertionQueue() {
@@ -2975,7 +2986,7 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func cleanupSession() {
         publishDebug("dictation.cleanup.begin")
-        let tasksToCancel = withSessionLock { () -> (Task<Void, Never>?, Task<Void, Never>?) in
+        let tasksToCancel = withSessionLock { () -> (Task<Void, Never>?, Task<Void, Never>?, UInt64) in
             let startTask = self.startTask
             let pendingTask = self.pendingStreamingInsertionTask
             self.startTask = nil
@@ -2997,10 +3008,11 @@ final class DictationRuntime: @unchecked Sendable {
             self.maxObservedPeak = 0
             self.lastRecoverableInsertDiagnosticAt = nil
             self.accessibilityPermissionGranted = false
-            return (startTask, pendingTask)
+            return (startTask, pendingTask, liveInsertionGeneration)
         }
         tasksToCancel.0?.cancel()
         tasksToCancel.1?.cancel()
+        notifyLiveCoordinatorOfInvalidation(before: tasksToCancel.2)
         stopAudioCapture()
         audioEngine.reset()
         converter = nil
