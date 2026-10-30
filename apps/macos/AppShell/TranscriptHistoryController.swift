@@ -110,7 +110,22 @@ final class TranscriptHistoryController {
             appendDiagnostic("History geladen: \(currentTranscriptHistory().count)")
         } catch {
             appendDiagnostic("History-Load fehlgeschlagen: \(error.localizedDescription)")
-            setTranscriptHistory(retainedLegacyEntries ?? [])
+            let legacyEntries = retainedLegacyEntries ?? []
+            do {
+                let persistentEntries = try loadPersistentHistory()
+                let legacyIDs = Set(legacyEntries.map(\.id))
+                let visibleEntries = legacyEntries + persistentEntries.filter { !legacyIDs.contains($0.id) }
+                setTranscriptHistory(visibleEntries.sorted {
+                    if $0.createdAt == $1.createdAt { return $0.id.uuidString < $1.id.uuidString }
+                    return $0.createdAt > $1.createdAt
+                })
+                if !legacyEntries.isEmpty && !persistentEntries.isEmpty {
+                    appendDiagnostic("Alte und gespeicherte History werden gemeinsam angezeigt. Bei gleicher ID bleibt die gespeicherte Version in SQLite erhalten; der Abgleich ist offen.")
+                }
+            } catch {
+                appendDiagnostic("Gespeicherte History konnte ebenfalls nicht geladen werden: \(error.localizedDescription)")
+                setTranscriptHistory(legacyEntries)
+            }
         }
     }
 

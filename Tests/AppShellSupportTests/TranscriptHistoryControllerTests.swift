@@ -67,6 +67,46 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertTrue(diagnostics.first?.hasPrefix("History-Load fehlgeschlagen:") == true)
     }
 
+    func testPersistentHistoryRemainsAvailableWhenLegacyLoadFails() {
+        let store = AppShellTestHistoryStore(loadResult: [])
+        store.loadError = AppShellTestHistoryStoreError.loadFailed
+        let saved = TranscriptHistoryEntry(text: "SQLite result", languageCode: "de", mode: "finalize")
+        var currentHistory: [TranscriptHistoryEntry] = []
+        var diagnostics: [String] = []
+        let controller = makeController(
+            historyStore: store,
+            currentTranscriptHistory: { currentHistory },
+            setTranscriptHistory: { currentHistory = $0 },
+            loadPersistentHistory: { [saved] },
+            appendDiagnostic: { diagnostics.append($0) })
+
+        controller.loadHistory()
+
+        XCTAssertEqual(currentHistory, [saved])
+        XCTAssertTrue(diagnostics.contains { $0.hasPrefix("History-Load fehlgeschlagen:") })
+        XCTAssertEqual(store.retiredLegacyHistoryCallCount, 0)
+    }
+
+    func testLegacyEntriesRemainAvailableWhenBothImportAndPersistentReadFail() {
+        let legacy = TranscriptHistoryEntry(text: "Legacy", languageCode: "de", mode: "finalize")
+        let store = AppShellTestHistoryStore(loadResult: [legacy])
+        var currentHistory: [TranscriptHistoryEntry] = []
+        var diagnostics: [String] = []
+        let controller = makeController(
+            historyStore: store,
+            currentTranscriptHistory: { currentHistory },
+            setTranscriptHistory: { currentHistory = $0 },
+            loadPersistentHistory: { throw AppShellTestHistoryStoreError.loadFailed },
+            importLegacyHistory: { _ in throw AppShellTestHistoryStoreError.importFailed },
+            appendDiagnostic: { diagnostics.append($0) })
+
+        controller.loadHistory()
+
+        XCTAssertEqual(currentHistory, [legacy])
+        XCTAssertTrue(diagnostics.contains { $0.hasPrefix("Gespeicherte History konnte ebenfalls nicht geladen werden:") })
+        XCTAssertEqual(store.retiredLegacyHistoryCallCount, 0)
+    }
+
     func testLoadHistoryKeepsReadableLegacyEntriesWhenImportFails() {
         let legacyEntry = TranscriptHistoryEntry(text: "still available", languageCode: "de", mode: "finalize")
         let store = AppShellTestHistoryStore(loadResult: [legacyEntry])
@@ -127,11 +167,17 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         let original = TranscriptHistoryEntry(
             id: id, createdAt: Date(timeIntervalSince1970: 1_700_000_000),
             text: "Original", languageCode: "de", mode: "finalize")
-        _ = try runtime.importLegacyHistoryEntries([original])
+        let sqliteOnly = TranscriptHistoryEntry(
+            id: UUID(), createdAt: original.createdAt.addingTimeInterval(1),
+            text: "Nur SQLite", languageCode: "de", mode: "finalize")
+        _ = try runtime.importLegacyHistoryEntries([original, sqliteOnly])
         let changed = TranscriptHistoryEntry(
             id: id, createdAt: original.createdAt,
             text: "Änderung der alten App", languageCode: "de", mode: "finalize")
-        let sourceData = try JSONEncoder().encode([changed])
+        let legacyOnly = TranscriptHistoryEntry(
+            id: UUID(), createdAt: original.createdAt.addingTimeInterval(2),
+            text: "Nur alte App", languageCode: "de", mode: "finalize")
+        let sourceData = try JSONEncoder().encode([changed, legacyOnly])
         try sourceData.write(to: sourceURL)
         var history: [TranscriptHistoryEntry] = []
         var diagnostics: [String] = []
@@ -146,9 +192,11 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         controller.loadHistory()
 
         XCTAssertEqual(try Data(contentsOf: sourceURL), sourceData)
-        XCTAssertEqual(history, [changed])
-        XCTAssertEqual(try runtime.loadCompletedHistoryEntries().map(\.text), ["Original"])
+        XCTAssertEqual(history, [legacyOnly, sqliteOnly, changed])
+        XCTAssertEqual(Set(try runtime.loadCompletedHistoryEntries().map(\.text)), ["Original", "Nur SQLite"])
         XCTAssertTrue(diagnostics.contains { $0.contains("Abgleich ist erforderlich") })
+        XCTAssertTrue(diagnostics.contains { $0.contains("gespeicherte Version in SQLite") })
+        XCTAssertThrowsError(try runtime.deleteHistoryJob(id: sqliteOnly.id))
     }
 
     func testLoadHistoryReconcilesCompletedJobResultsAndUsesPersistentTextAsCanonical() {
