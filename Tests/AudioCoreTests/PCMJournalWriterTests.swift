@@ -127,7 +127,8 @@ final class PCMJournalWriterTests: XCTestCase {
             journalURL: journalURL,
             sampleCount: 2,
             destinationURL: outputURL,
-            audioConfiguration: AudioProcessingConfiguration())
+            audioConfiguration: AudioProcessingConfiguration(),
+            encoding: .pcm16)
 
         let wav = try Data(contentsOf: outputURL)
         XCTAssertEqual(wav.count, 48)
@@ -151,7 +152,8 @@ final class PCMJournalWriterTests: XCTestCase {
                 journalURL: journalURL,
                 sampleCount: 2,
                 destinationURL: outputURL,
-                audioConfiguration: AudioProcessingConfiguration())) { error in
+                audioConfiguration: AudioProcessingConfiguration(),
+                encoding: .pcm16)) { error in
                     XCTAssertEqual(
                         error as? PCMJournalWAVConversionError,
                         .journalShorterThanCheckpoint(expectedBytes: 8, actualBytes: 4))
@@ -168,11 +170,39 @@ final class PCMJournalWriterTests: XCTestCase {
             journalURL: journalURL,
             sampleCount: 1,
             destinationURL: outputURL,
-            audioConfiguration: AudioProcessingConfiguration(inputLevelCompensationEnabled: true))
+            audioConfiguration: AudioProcessingConfiguration(inputLevelCompensationEnabled: true),
+            encoding: .pcm16)
 
         let wav = try Data(contentsOf: outputURL)
         let encoded = UInt16(wav[44]) | UInt16(wav[45]) << 8
         XCTAssertEqual(Int16(bitPattern: encoded), 10_239)
+    }
+
+    func testWAVConverterPreservesConfirmedPrefixInFloat32WAV() throws {
+        let journalURL = try temporaryFileURL()
+        let outputURL = journalURL.deletingLastPathComponent().appendingPathComponent("float.wav")
+        try littleEndianData([0.25, -0.5, 0.75]).write(to: journalURL)
+
+        try PCMJournalWAVConverter.convert(
+            journalURL: journalURL,
+            sampleCount: 2,
+            destinationURL: outputURL,
+            audioConfiguration: AudioProcessingConfiguration(noiseSuppressionLevel: 0),
+            encoding: .float32)
+
+        let wav = try Data(contentsOf: outputURL)
+        XCTAssertEqual(wav.count, 52)
+        XCTAssertEqual(String(data: wav[0..<4], encoding: .ascii), "RIFF")
+        XCTAssertEqual(String(data: wav[8..<12], encoding: .ascii), "WAVE")
+        XCTAssertEqual(String(data: wav[36..<40], encoding: .ascii), "data")
+        XCTAssertEqual(littleEndianUInt16(in: wav, at: 20), 3)
+        XCTAssertEqual(littleEndianUInt16(in: wav, at: 22), 1)
+        XCTAssertEqual(littleEndianUInt32(in: wav, at: 24), 16_000)
+        XCTAssertEqual(littleEndianUInt32(in: wav, at: 28), 64_000)
+        XCTAssertEqual(littleEndianUInt16(in: wav, at: 32), 4)
+        XCTAssertEqual(littleEndianUInt16(in: wav, at: 34), 32)
+        XCTAssertEqual(littleEndianUInt32(in: wav, at: 40), 8)
+        XCTAssertEqual(Data(wav[44..<52]), littleEndianData([0.25, -0.5]))
     }
 
     private func temporaryFileURL() throws -> URL {
@@ -184,6 +214,18 @@ final class PCMJournalWriterTests: XCTestCase {
 
     private func littleEndianData(_ samples: [Float]) -> Data {
         samples.map { $0.bitPattern.littleEndian }.withUnsafeBytes { Data($0) }
+    }
+
+    private func littleEndianUInt16(in data: Data, at offset: Int) -> UInt16 {
+        UInt16(littleEndian: data.withUnsafeBytes {
+            $0.loadUnaligned(fromByteOffset: offset, as: UInt16.self)
+        })
+    }
+
+    private func littleEndianUInt32(in data: Data, at offset: Int) -> UInt32 {
+        UInt32(littleEndian: data.withUnsafeBytes {
+            $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+        })
     }
 }
 

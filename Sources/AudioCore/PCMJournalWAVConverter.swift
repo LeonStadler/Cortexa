@@ -1,21 +1,40 @@
 import Foundation
 
+public enum PCMJournalWAVEncoding: Sendable {
+    case pcm16
+    case float32
+
+    fileprivate var bytesPerSample: Int {
+        switch self {
+        case .pcm16: 2
+        case .float32: 4
+        }
+    }
+
+    fileprivate var formatCode: UInt16 {
+        switch self {
+        case .pcm16: 1
+        case .float32: 3
+        }
+    }
+}
+
 public enum PCMJournalWAVConverter {
     private static let sampleRate: UInt32 = 16_000
-    private static let bytesPerSample = 2
     private static let chunkSampleCount = 1_024
 
-    /// Converts only the metadata-confirmed Float32 prefix into bounded PCM16 WAV chunks.
+    /// Converts only the metadata-confirmed Float32 prefix into bounded WAV chunks.
     public static func convert(
         journalURL: URL,
         sampleCount: Int64,
         destinationURL: URL,
-        audioConfiguration: AudioProcessingConfiguration
+        audioConfiguration: AudioProcessingConfiguration,
+        encoding: PCMJournalWAVEncoding
     ) throws {
         guard sampleCount > 0 else {
             throw PCMJournalWAVConversionError.invalidSampleCount(sampleCount)
         }
-        let dataBytes = sampleCount.multipliedReportingOverflow(by: Int64(bytesPerSample))
+        let dataBytes = sampleCount.multipliedReportingOverflow(by: Int64(encoding.bytesPerSample))
         guard !dataBytes.overflow, dataBytes.partialValue <= Int64(UInt32.max) - 36 else {
             throw PCMJournalWAVConversionError.audioTooLarge(sampleCount)
         }
@@ -56,7 +75,7 @@ public enum PCMJournalWAVConverter {
         do {
             let output = try FileHandle(forWritingTo: destinationURL)
             defer { try? output.close() }
-            try output.write(contentsOf: header(dataByteCount: 0))
+            try output.write(contentsOf: header(dataByteCount: 0, encoding: encoding))
 
             var remaining = sampleCount
             var preprocessor = AudioPreprocessor()
@@ -74,18 +93,18 @@ public enum PCMJournalWAVConverter {
                 if let processed = preprocessor.process(samples, configuration: audioConfiguration),
                     !processed.wasSilenceSuppressed
                 {
-                    let pcmData = pcm16Data(from: processed.samples)
+                    let encodedData = encodedData(from: processed.samples, encoding: encoding)
                     processedSampleCount += UInt64(processed.samples.count)
-                    guard processedSampleCount <= UInt64((UInt32.max - 36) / UInt32(bytesPerSample)) else {
+                    guard processedSampleCount <= UInt64((UInt32.max - 36) / UInt32(encoding.bytesPerSample)) else {
                         throw PCMJournalWAVConversionError.audioTooLarge(sampleCount)
                     }
-                    try output.write(contentsOf: pcmData)
+                    try output.write(contentsOf: encodedData)
                 }
                 remaining -= Int64(samplesToRead)
             }
-            let processedByteCount = UInt32(processedSampleCount * UInt64(bytesPerSample))
+            let processedByteCount = UInt32(processedSampleCount * UInt64(encoding.bytesPerSample))
             try output.seek(toOffset: 0)
-            try output.write(contentsOf: header(dataByteCount: processedByteCount))
+            try output.write(contentsOf: header(dataByteCount: processedByteCount, encoding: encoding))
             try output.synchronize()
         } catch let error as PCMJournalWAVConversionError {
             try? FileManager.default.removeItem(at: destinationURL)
@@ -98,18 +117,18 @@ public enum PCMJournalWAVConverter {
         }
     }
 
-    private static func header(dataByteCount: UInt32) -> Data {
+    private static func header(dataByteCount: UInt32, encoding: PCMJournalWAVEncoding) -> Data {
         var data = Data(capacity: 44)
         data.append(contentsOf: "RIFF".utf8)
         data.appendLE(dataByteCount + 36)
         data.append(contentsOf: "WAVEfmt ".utf8)
         data.appendLE(UInt32(16))
-        data.appendLE(UInt16(1))
+        data.appendLE(encoding.formatCode)
         data.appendLE(UInt16(1))
         data.appendLE(sampleRate)
-        data.appendLE(sampleRate * UInt32(bytesPerSample))
-        data.appendLE(UInt16(bytesPerSample))
-        data.appendLE(UInt16(bytesPerSample * 8))
+        data.appendLE(sampleRate * UInt32(encoding.bytesPerSample))
+        data.appendLE(UInt16(encoding.bytesPerSample))
+        data.appendLE(UInt16(encoding.bytesPerSample * 8))
         data.append(contentsOf: "data".utf8)
         data.appendLE(dataByteCount)
         return data
@@ -129,11 +148,32 @@ public enum PCMJournalWAVConverter {
         return samples
     }
 
+    private static func encodedData(
+        from samples: [Float],
+        encoding: PCMJournalWAVEncoding
+    ) -> Data {
+        switch encoding {
+        case .pcm16:
+            return pcm16Data(from: samples)
+        case .float32:
+            return float32Data(from: samples)
+        }
+    }
+
     private static func pcm16Data(from samples: [Float]) -> Data {
-        var result = Data(capacity: samples.count * bytesPerSample)
+        var result = Data(capacity: samples.count * 2)
         for sample in samples {
             let bounded = min(1, max(-1, sample.isFinite ? sample : 0))
             var encoded = Int16(bounded * Float(Int16.max)).littleEndian
+            withUnsafeBytes(of: &encoded) { result.append(contentsOf: $0) }
+        }
+        return result
+    }
+
+    private static func float32Data(from samples: [Float]) -> Data {
+        var result = Data(capacity: samples.count * MemoryLayout<Float>.size)
+        for sample in samples {
+            var encoded = sample.bitPattern.littleEndian
             withUnsafeBytes(of: &encoded) { result.append(contentsOf: $0) }
         }
         return result

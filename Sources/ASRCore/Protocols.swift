@@ -10,6 +10,9 @@ public protocol SpeechRecognitionEngine: AnyObject {
     func prepare(modelAt path: URL, config: ASRConfig) async throws
     func startStreaming() throws
     func pushAudioPCM16kMono(_ buffer: UnsafePointer<Float>, frameCount: Int) throws
+    /// Stops live capture and joins pending partial inference. The caller performs the final
+    /// transcription from its confirmed audio artifact via `transcribeFile(url:)`.
+    func finishStreamingForFileTranscription() async throws
     func stopStreaming() async throws -> FinalTranscript
     func resetStreaming()
     func cancelStreaming()

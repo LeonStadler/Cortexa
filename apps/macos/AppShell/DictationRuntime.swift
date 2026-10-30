@@ -748,7 +748,8 @@ final class DictationRuntime: @unchecked Sendable {
                     inputLevelCompensationEnabled: sourceAttempt.configuration.audioProcessing.inputLevelCompensationEnabled,
                     silenceRemovalEnabled: sourceAttempt.configuration.audioProcessing.silenceRemovalEnabled,
                     dynamicNormalizationEnabled: sourceAttempt.configuration.audioProcessing.dynamicNormalizationEnabled,
-                    noiseSuppressionLevel: sourceAttempt.configuration.audioProcessing.noiseSuppressionLevel))
+                    noiseSuppressionLevel: sourceAttempt.configuration.audioProcessing.noiseSuppressionLevel),
+                encoding: .float32)
             let (engine, modelURL, config) = try reprocessingEngine(for: sourceAttempt.configuration)
             defer { engine.releaseResources() }
             try await engine.prepare(modelAt: modelURL, config: config)
@@ -1082,6 +1083,45 @@ final class DictationRuntime: @unchecked Sendable {
             return task
         }
         try await task?.value
+    }
+
+    private func transcribeFinalizedAudioJournal() async throws -> FinalTranscript {
+        guard let (repository, jobID, attemptID, engine) = withSessionLock({ () -> (
+            any DictationJobRepository, UUID, UUID, any SpeechRecognitionEngine
+        )? in
+            guard let repository = jobRepository,
+                  let jobID = activeJobID,
+                  let attemptID = activeAttemptID
+            else { return nil }
+            return (repository, jobID, attemptID, speechRecognitionEngine)
+        }) else {
+            throw DictationRuntimeError.invalidAudioPipeline
+        }
+        let attempt = try repository.attempt(id: attemptID)
+        let journalURL = audioJournalDirectoryURL
+            .appendingPathComponent("\(jobID.uuidString).f32", isDirectory: false)
+        let temporaryWAVURL = audioJournalDirectoryURL
+            .appendingPathComponent("\(jobID.uuidString)-\(UUID().uuidString).wav", isDirectory: false)
+        defer {
+            if FileManager.default.fileExists(atPath: temporaryWAVURL.path) {
+                do {
+                    try FileManager.default.removeItem(at: temporaryWAVURL)
+                } catch {
+                    publishDiagnostic("Temporäre Finalisierungsdatei konnte nicht entfernt werden: \(error.localizedDescription)")
+                }
+            }
+        }
+        let savedAudio = attempt.configuration.audioProcessing
+        return try await JournalFinalTranscriptionService().transcribe(
+            engine: engine,
+            journalURL: journalURL,
+            confirmedSampleCount: attempt.checkpointOffset,
+            temporaryWAVURL: temporaryWAVURL,
+            audioConfiguration: AudioProcessingConfiguration(
+                inputLevelCompensationEnabled: savedAudio.inputLevelCompensationEnabled,
+                silenceRemovalEnabled: savedAudio.silenceRemovalEnabled,
+                dynamicNormalizationEnabled: savedAudio.dynamicNormalizationEnabled,
+                noiseSuppressionLevel: savedAudio.noiseSuppressionLevel))
     }
 
     private func finishJournalAndClearSession() {
@@ -1548,7 +1588,7 @@ final class DictationRuntime: @unchecked Sendable {
                 attemptState: .running,
                 checkpointStage: "audio-ready",
                 failureMessage: nil)
-            let final = try await speechRecognitionEngine.stopStreaming()
+            let final = try await transcribeFinalizedAudioJournal()
             try ensureSessionActive(sessionID)
             insertionQueue.sync {}
             await waitForLiveInsertionTasks()

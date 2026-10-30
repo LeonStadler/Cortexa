@@ -120,6 +120,41 @@ final class WhisperCppEngineLifecycleTests: XCTestCase {
         XCTAssertNoThrow(try engine.startStreaming())
         engine.resetStreaming()
     }
+
+    func testFinishStreamingForFileTranscriptionClearsLiveSessionAndKeepsModel() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("whisper_engine_file_finalize_\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let cliURL = root.appendingPathComponent("whisper-cli")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: cliURL)
+        #if os(macOS)
+        try fm.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: cliURL.path)
+        #endif
+        let modelURL = root.appendingPathComponent("ggml-base.bin")
+        try Data([0x00, 0x01, 0x02]).write(to: modelURL)
+        let engine = WhisperCppEngine(cliPath: cliURL)
+        try await engine.prepare(
+            modelAt: modelURL,
+            config: ASRConfig(
+                languageHint: "de",
+                modelID: "ggml-base.bin",
+                backend: .whisperCpp,
+                latencyProfile: .streaming))
+
+        try engine.startStreaming()
+        try await engine.finishStreamingForFileTranscription()
+
+        await XCTAssertThrowsErrorAsync(try await engine.stopStreaming()) { error in
+            guard case ASREngineError.engineNotRunning = error else {
+                return XCTFail("Expected file finalization to end the live session, got \(error)")
+            }
+        }
+        XCTAssertNoThrow(try engine.startStreaming())
+        engine.resetStreaming()
+    }
 }
 
 private func XCTAssertThrowsErrorAsync<T>(

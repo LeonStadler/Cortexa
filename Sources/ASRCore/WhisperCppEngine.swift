@@ -219,6 +219,22 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
         return final
     }
 
+    public func finishStreamingForFileTranscription() async throws {
+        let didFinish = stateQueue.sync { () -> Bool in
+            guard isStreaming else { return false }
+            isStreaming = false
+            sessionGeneration += 1
+            streamingSamples.removeAll(keepingCapacity: false)
+            isDecodingPartial = false
+            decodeVersion += 1
+            return true
+        }
+        guard didFinish else { throw ASREngineError.engineNotRunning }
+        await withCheckedContinuation { continuation in
+            decodeQueue.async { continuation.resume() }
+        }
+    }
+
     public func resetStreaming() {
         stateQueue.sync {
             isStreaming = false

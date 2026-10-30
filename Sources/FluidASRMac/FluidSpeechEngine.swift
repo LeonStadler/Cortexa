@@ -176,6 +176,22 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
         return transcript(result)
     }
 
+    public func finishStreamingForFileTranscription() async throws {
+        let pending = try locked { () throws -> Task<Void, Never>? in
+            guard running else { throw ASREngineError.engineNotRunning }
+            generation &+= 1
+            running = false
+            samples = []
+            committed = []
+            offset = 0
+            lastDecodedCount = 0
+            decoding = false
+            return partialTask
+        }
+        pending?.cancel()
+        await pending?.value
+    }
+
     public func resetStreaming() {
         let pending = locked { () -> Task<Void, Never>? in
             generation &+= 1
