@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import SessionCore
 
@@ -36,5 +37,23 @@ final class SynchronizedSessionStateTests: XCTestCase {
             state.handle(.startRequested(sessionID: secondID, mode: .streamingInsert)),
             .applied)
         XCTAssertEqual(state.snapshot().sessionID, secondID)
+    }
+
+    func testConcurrentStartRequestsAcceptOnlyOneSession() {
+        let state = SynchronizedSessionState()
+        let resultLock = NSLock()
+        var appliedCount = 0
+
+        DispatchQueue.concurrentPerform(iterations: 32) { _ in
+            let disposition = state.handle(
+                .startRequested(sessionID: UUID(), mode: .streamingInsert))
+            if disposition == .applied {
+                resultLock.lock()
+                appliedCount += 1
+                resultLock.unlock()
+            }
+        }
+
+        XCTAssertEqual(appliedCount, 1)
     }
 }

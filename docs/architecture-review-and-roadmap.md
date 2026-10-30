@@ -8,6 +8,7 @@ Status: Umsetzungsplan mit laufender Implementierung. Produktentscheidungen sind
 Der Befund weiter unten beschreibt den ursprünglichen `main`-Stand. Auf dem Integrationszweig `refactor/architecture-foundation-next` baut die Umsetzung auf Commit `1ed42c5` auf und ergänzt die folgenden, noch nicht abgeschlossenen Fundament-Slices:
 
 - Die produktive Runtime nutzt jetzt `TranscriptionSessionStateMachine` für Start, Aufnahme, Teilresultate, Finalisierung, Zustellung, Fehler und Abbruch. Die Maschine ist ein wertsemantischer `Sendable`-Typ.
+- Die Runtime greift auf die Session-State-Machine ausschließlich über `SynchronizedSessionState` zu. Dieser threadsichere Owner liefert konsistente Snapshots und serialisiert synchrone Audio-/Hotkey-Ereignisse; ein Actor-Koordinator und die Trennung weiterer Laufzeitdaten sind noch offen.
 - `ASRCore` stellt einen neutralen `SpeechRecognitionEngine`-Vertrag bereit; Whisper- und Fluid-Engines implementieren Prepare, Datei-/Streamingtranskription, Cancellation und Ressourcenfreigabe. Eine kleine Factory ordnet Backend-Auswahl den vorhandenen Adaptern zu. Eine vollständige Capability-Registry und Modellverwaltungstrennung stehen noch aus.
 - `JobPersistence` legt Jobs und Versuche in SQLite ab, speichert einen geheimnisfreien Verarbeitungssnapshot und schreibt Ergebnisrevision plus erfolgreichen Job-/Versuchsstatus transaktional. Ein Job und sein erster Versuch entstehen gemeinsam. Online-Backup/Restore prüft SQLite-Integrität; ein expliziter WAL-Checkpoint ist vorhanden.
 - `AudioCore` journalisiert normalisiertes 16-kHz-Mono-Float32-Audio über eine begrenzte Schreibqueue. Erst nach Dateisynchronisierung und erfolgreichem Metadaten-Checkpoint gilt ein Bereich als bestätigt. Die Runtime bindet den Writer an Aufnahme und Job.
@@ -22,7 +23,7 @@ Der Befund weiter unten beschreibt den ursprünglichen `main`-Stand. Auf dem Int
 
 Noch nicht abgeschlossen sind insbesondere Validierung an realen Bestandsdateien und älteren SQLite-Schemaversionen, Crash-Injection an Datei-/Metadaten-Grenzen, vollständige Lösch- und Uninstaller-/Diagnoseverträge, begrenzte ASR-Speichernutzung über die gesamte Diktatdauer, explizite Zustellung aus Recovery, Performance-Baselines, reale Modell-/Langlauftests sowie die strukturelle Aufteilung von `DictationRuntime` und `MacAppState`. Das Vorhandensein von SQLite- und Audiojournal-Code allein gilt nicht als Abschluss der zugehörigen Issues.
 
-Validierung des aktuellen Slices am 2026-10-30: vollständige Swift-Test-Suite ohne Fehler; vier echte ASR-Smoke-Szenarien wurden mangels bereitgestellter Test-Audios übersprungen. Der macOS-App-Build und `generate_macos_xcodeproj.sh --check` waren erfolgreich. Der App-Launch, manuelle Mikrofon-/Ziel-App-Tests, DMG-Installation und Performance-Messungen sind damit nicht nachgewiesen.
+Validierung des aktuellen Stands am 2026-10-30: vollständige Swift-Test-Suite ohne Fehler; vier echte ASR-Smoke-Szenarien wurden mangels bereitgestellter Test-Audios übersprungen. Nach der Session-State-Kapselung liefen 17 SessionCore-Tests erfolgreich; der macOS-26-Debug-App-Build war erfolgreich. Der App-Launch, manuelle Mikrofon-/Ziel-App-Tests, DMG-Installation und Performance-Messungen sind damit nicht nachgewiesen.
 
 ## Ziel und Grenze
 
@@ -72,7 +73,7 @@ Der Produktvertrag setzt macOS 26. `apps/macos/WisprLocalMac/project.yml` und di
 | Transcript-History | `Application Support/WisprLocal/transcript-history.json`; atomarer, gehärteter Schreibpfad; begrenzte Anzahl und wählbare Retention | Enthält fertige Transkripte, aber weder Audio noch Zwischenstände oder Schrittstatus |
 | Snippets/Wörterbuch | separate lokale JSON-Dateien mit gehärteter Persistenz | Einzelne Speicherverträge ohne gemeinsamen Migrations- oder Löschkoordinator |
 | Audit-/Debug-Logs | lokale Dateien mit Rotation bzw. Diagnosefunktionen | Kein Job-Ledger; Logs sind keine zuverlässige Quelle für Recovery |
-| Sessionzustand | eigenständiger Runtime-Zustand; zusätzliche, nicht durch die AppShell verwendete `SessionStateMachine` in `SessionCore` | Neustart beendet den Zustand; Core-Tests allein beweisen nicht die Runtime-Invarianten; keine dauerhaften Checkpoints |
+| Sessionzustand | `SessionCore` enthält die getestete `TranscriptionSessionStateMachine`; die Runtime verwendet sie inzwischen über `SynchronizedSessionState` für Übergänge und Snapshots | In-Memory-Zustand ist vereinheitlicht und synchronisiert; Actor-Koordinator, dauerhafte Recovery und Trennung weiterer Runtime-Statusfelder stehen noch aus |
 | Audio | Audio-Chunks gehen während der Aufnahme in den Streaming-/ASR-Pfad; finale WAV-Erzeugung materialisiert Samples in einer Datei | Kein dauerhaftes Audioartefakt oder bestätigter Chunk-Checkpoint für Reprocessing ist im Diktatvertrag sichtbar |
 
 History-Löschen entfernt Einträge aus der JSON-Datei. Da der aktuelle Vertrag keine Job-Artefakte daran bindet, ist dies konsistent für History, aber kein allgemeiner Löschvertrag für aufgenommene oder verarbeitete Jobs. Dateirechte und atomare Writes sind Schutzmaßnahmen, keine Verschlüsselung im Ruhezustand.
