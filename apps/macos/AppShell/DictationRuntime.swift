@@ -988,26 +988,14 @@ final class DictationRuntime: @unchecked Sendable {
 
     func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] {
         let repository = try openJobRepository()
-        let jobs = try repository.listJobsWithResults()
-        var entries: [TranscriptHistoryEntry] = []
-        for job in jobs {
-            guard let activeRevisionID = job.activeResultRevisionID else { continue }
-            guard let revision = try repository.resultRevisions(jobID: job.id)
-                .first(where: { $0.isActive && $0.id == activeRevisionID }) else {
-                continue
-            }
-            let attempts = try repository.listAttempts(jobID: job.id)
-            let attempt = attempts.first(where: { $0.id == revision.attemptID })
-            let mode = attempt?.pipeline == .live ? "streaming" : "finalize"
-            entries.append(
-                TranscriptHistoryEntry(
-                    id: job.id,
-                    createdAt: revision.createdAt,
-                    text: revision.transcript,
-                    languageCode: attempt?.configuration.languageCode ?? "auto",
-                    mode: mode))
+        return try repository.listActiveHistoryResults().map { result in
+            TranscriptHistoryEntry(
+                id: result.jobID,
+                createdAt: result.createdAt,
+                text: result.transcript,
+                languageCode: result.languageCode,
+                mode: result.pipeline == .live ? "streaming" : "finalize")
         }
-        return entries
     }
 
     func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int {

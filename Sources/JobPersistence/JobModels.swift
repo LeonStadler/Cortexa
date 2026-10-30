@@ -326,6 +326,14 @@ public struct DictationResultRevision: Equatable, Sendable {
     }
 }
 
+public struct StoredHistoryResult: Equatable, Sendable {
+    public let jobID: UUID
+    public let createdAt: Date
+    public let transcript: String
+    public let languageCode: String
+    public let pipeline: DictationPipeline?
+}
+
 /// A completed entry read from the pre-SQLite macOS history file.
 public struct LegacyTranscriptRecord: Equatable, Sendable {
     public let id: UUID

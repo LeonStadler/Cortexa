@@ -4,6 +4,24 @@ import XCTest
 @testable import JobPersistence
 
 final class JobPersistenceTests: XCTestCase {
+    func testHistoryProjectionReturnsOnlyActiveResultAndExcludesDeletingJobs() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        try repository.createJobAndAttempt(job: job, attempt: attempt)
+        _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id, transcript: "first", createdAt: Date())
+        let latest = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id, transcript: "second", createdAt: Date(timeIntervalSince1970: 1_700_000_010))
+
+        let entries = try repository.listActiveHistoryResults()
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertEqual(entries.first?.jobID, job.id)
+        XCTAssertEqual(entries.first?.transcript, "second")
+        XCTAssertEqual(entries.first?.createdAt, latest.createdAt)
+        XCTAssertEqual(entries.first?.languageCode, attempt.configuration.languageCode)
+        XCTAssertEqual(entries.first?.pipeline, .live)
+        try repository.beginJobDeletion(id: job.id, updatedAt: Date())
+        XCTAssertTrue(try repository.listActiveHistoryResults().isEmpty)
+    }
     func testStartupRecoveryIncludesJobsOlderThanTenThousandEntries() throws {
         let url = try temporaryDatabaseURL()
         let repository = try SQLiteDictationJobRepository(databaseURL: url)

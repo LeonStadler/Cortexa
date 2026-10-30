@@ -9,7 +9,7 @@ public protocol DictationJobRepository: Sendable {
     func job(id: UUID) throws -> DictationJob
     func listJobs(limit: Int) throws -> [DictationJob]
     func listRecoveryJobs() throws -> [DictationJob]
-    func listJobsWithResults() throws -> [DictationJob]
+    func listActiveHistoryResults() throws -> [StoredHistoryResult]
     func interruptOrphanedJobs(updatedAt: Date) throws -> [UUID]
     func beginJobDeletion(id: UUID, updatedAt: Date) throws
     func updateJob(_ job: DictationJob) throws
@@ -232,22 +232,47 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         }
     }
 
-    public func listJobsWithResults() throws -> [DictationJob] {
+    public func listActiveHistoryResults() throws -> [StoredHistoryResult] {
         try withLock {
             let statement = try prepare("""
-                SELECT id, created_at, updated_at, state, active_result_revision_id FROM jobs
-                WHERE active_result_revision_id IS NOT NULL AND state != 'deleting'
-                ORDER BY created_at DESC, id
+                SELECT jobs.id, result_revisions.created_at, result_revisions.transcript,
+                       attempts.pipeline, attempts.config_snapshot
+                FROM jobs JOIN result_revisions
+                    ON result_revisions.id = jobs.active_result_revision_id
+                    AND result_revisions.job_id = jobs.id AND result_revisions.is_active = 1
+                LEFT JOIN attempts ON attempts.id = result_revisions.attempt_id
+                WHERE jobs.state != 'deleting'
+                ORDER BY jobs.created_at DESC, jobs.id
                 """)
             defer { sqlite3_finalize(statement) }
-            var jobs: [DictationJob] = []
+            var entries: [StoredHistoryResult] = []
             while true {
                 let result = sqlite3_step(statement)
                 if result == SQLITE_DONE { break }
-                guard result == SQLITE_ROW else { throw databaseError("list jobs with results") }
-                jobs.append(try decodeJob(statement))
+                guard result == SQLITE_ROW else { throw databaseError("list active history results") }
+                guard let id = uuid(statement, column: 0), let transcript = text(statement, column: 2) else {
+                    throw JobPersistenceError.invalidData("Ungültiges History-Ergebnis in der Datenbank.")
+                }
+                let pipeline: DictationPipeline?
+                if let pipelineValue = text(statement, column: 3) {
+                    guard let decoded = DictationPipeline(rawValue: pipelineValue) else {
+                        throw JobPersistenceError.invalidData("Ungültige Pipeline im History-Ergebnis.")
+                    }
+                    pipeline = decoded
+                } else {
+                    pipeline = nil
+                }
+                let language: String
+                if let data = blob(statement, column: 4) {
+                    language = try JSONDecoder().decode(DictationConfigurationSnapshot.self, from: data).languageCode
+                } else {
+                    language = "auto"
+                }
+                entries.append(StoredHistoryResult(
+                    jobID: id, createdAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
+                    transcript: transcript, languageCode: language, pipeline: pipeline))
             }
-            return jobs
+            return entries
         }
     }
 
