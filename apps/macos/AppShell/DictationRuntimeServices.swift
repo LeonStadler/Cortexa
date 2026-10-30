@@ -6,6 +6,60 @@ import Carbon
 import Foundation
 import TextTargetMac
 
+final class AudioCaptureBufferGate: @unchecked Sendable {
+    enum Reservation: Equatable { case accepted, overflow, closed }
+    private let lock = NSLock()
+    private let maximumFrames: Int
+    private var pendingFrames = 0
+    private var closed = false
+
+    init(maximumFrames: Int) { self.maximumFrames = maximumFrames }
+
+    func reserve(frames: Int) -> Reservation {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return .closed }
+        guard frames > 0, frames <= maximumFrames - pendingFrames else {
+            closed = true
+            return .overflow
+        }
+        pendingFrames += frames
+        return .accepted
+    }
+
+    func release(frames: Int) {
+        lock.lock()
+        pendingFrames -= frames
+        lock.unlock()
+    }
+
+    func close() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return false }
+        closed = true
+        return true
+    }
+}
+
+func copyCapturedAudio(_ input: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
+    guard let copy = AVAudioPCMBuffer(pcmFormat: input.format, frameCapacity: input.frameLength) else {
+        throw DictationRuntimeError.audioBufferUnavailable
+    }
+    copy.frameLength = input.frameLength
+    let source = UnsafeMutableAudioBufferListPointer(input.mutableAudioBufferList)
+    let destination = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+    guard source.count == destination.count else { throw DictationRuntimeError.audioBufferUnavailable }
+    for index in source.indices {
+        guard let sourceData = source[index].mData, let destinationData = destination[index].mData,
+              destination[index].mDataByteSize >= source[index].mDataByteSize else {
+            throw DictationRuntimeError.audioBufferUnavailable
+        }
+        memcpy(destinationData, sourceData, Int(source[index].mDataByteSize))
+    }
+    return copy
+}
+
 func validateAudioConversion(status: AVAudioConverterOutputStatus, error: NSError?) throws {
     guard status != .error, error == nil else {
         throw DictationRuntimeError.audioConversionFailed(

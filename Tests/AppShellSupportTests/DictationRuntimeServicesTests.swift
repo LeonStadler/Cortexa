@@ -10,6 +10,38 @@ import XCTest
 
 @MainActor
 final class DictationRuntimeServicesTests: XCTestCase {
+    func testCaptureGateBoundsPendingFramesAndLatchesOverflow() {
+        let gate = AudioCaptureBufferGate(maximumFrames: 8)
+        XCTAssertEqual(gate.reserve(frames: 5), .accepted)
+        XCTAssertEqual(gate.reserve(frames: 3), .accepted)
+        XCTAssertEqual(gate.reserve(frames: 1), .overflow)
+        gate.release(frames: 5)
+        XCTAssertEqual(gate.reserve(frames: 1), .closed)
+        gate.release(frames: 3)
+    }
+
+    func testCapturedAudioCopyOwnsNoninterleavedAndInterleavedSamples() throws {
+        for interleaved in [false, true] {
+            let format = try XCTUnwrap(AVAudioFormat(
+                commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: interleaved))
+            let input = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4))
+            input.frameLength = 4
+            let source = UnsafeMutableAudioBufferListPointer(input.mutableAudioBufferList)
+            for index in source.indices {
+                let pointer = try XCTUnwrap(source[index].mData).assumingMemoryBound(to: UInt8.self)
+                for byte in 0..<Int(source[index].mDataByteSize) { pointer[byte] = UInt8(index + 17) }
+            }
+            let copy = try copyCapturedAudio(input)
+            let copied = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+            for index in source.indices {
+                let original = try XCTUnwrap(source[index].mData).assumingMemoryBound(to: UInt8.self)
+                let stored = try XCTUnwrap(copied[index].mData).assumingMemoryBound(to: UInt8.self)
+                original[0] = 0
+                XCTAssertEqual(stored[0], UInt8(index + 17))
+                XCTAssertEqual(copied[index].mDataByteSize, source[index].mDataByteSize)
+            }
+        }
+    }
     func testAudioConversionErrorsAreReportedAndEmptyInputIsAllowed() throws {
         XCTAssertNoThrow(try validateAudioConversion(status: .inputRanDry, error: nil))
         XCTAssertNoThrow(try validateAudioConversion(status: .haveData, error: nil))

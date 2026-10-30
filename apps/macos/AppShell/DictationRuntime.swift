@@ -2104,6 +2104,9 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func startAudioCapture() throws {
+        guard let sessionID = sessionState.snapshot().sessionID else {
+            throw DictationRuntimeError.invalidAudioPipeline
+        }
         let input = audioEngine.inputNode
         let inputFormat = input.inputFormat(forBus: 0)
 
@@ -2120,11 +2123,41 @@ final class DictationRuntime: @unchecked Sendable {
             throw DictationRuntimeError.invalidAudioPipeline
         }
 
+        let bufferGate = AudioCaptureBufferGate(maximumFrames: max(1024, Int(inputFormat.sampleRate * 2)))
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
-            self?.processQueue.async {
-                self?.handleAudioBuffer(
-                    buffer, inputFormat: inputFormat, targetFormat: targetFormat)
+            guard let self else { return }
+            let frames = Int(buffer.frameLength)
+            guard frames > 0 else { return }
+            switch bufferGate.reserve(frames: frames) {
+            case .closed:
+                return
+            case .overflow:
+                Task { [weak self] in
+                    self?.abortSession(reason: "Audioverarbeitung überlastet; das gesicherte Diktat bleibt zur Wiederherstellung erhalten.",
+                                       requiredActiveSession: sessionID)
+                }
+                return
+            case .accepted:
+                break
+            }
+            let ownedBuffer: AVAudioPCMBuffer
+            do {
+                ownedBuffer = try copyCapturedAudio(buffer)
+            } catch {
+                bufferGate.release(frames: frames)
+                if bufferGate.close() {
+                    Task { [weak self] in
+                        self?.abortSession(reason: error.localizedDescription, requiredActiveSession: sessionID)
+                    }
+                }
+                return
+            }
+            self.processQueue.async { [weak self] in
+                defer { bufferGate.release(frames: frames) }
+                guard let self, self.sessionState.snapshot().sessionID == sessionID else { return }
+                self.handleAudioBuffer(
+                    ownedBuffer, inputFormat: inputFormat, targetFormat: targetFormat)
             }
         }
 
