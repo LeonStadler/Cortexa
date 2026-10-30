@@ -10,6 +10,14 @@ import XCTest
 
 @MainActor
 final class DictationRuntimeServicesTests: XCTestCase {
+    func testUnusedAudioConverterCanFinishWithoutSamples() throws {
+        let input = try XCTUnwrap(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false))
+        let output = try XCTUnwrap(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false))
+        let converter = try XCTUnwrap(AVAudioConverter(from: input, to: output))
+        XCTAssertTrue(try drainCapturedAudio(converter: converter).isEmpty)
+    }
     func testStreamingConverterDoesNotRepeatInputWhenRequestingMoreData() throws {
         let inputFormat = try XCTUnwrap(AVAudioFormat(
             commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false))
@@ -26,7 +34,10 @@ final class DictationRuntimeServicesTests: XCTestCase {
                 input, inputFormat: inputFormat, targetFormat: outputFormat, converter: converter)
             outputFrames += Int(output.frameLength)
         }
-        XCTAssertGreaterThan(outputFrames, 10_700)
+        let tail = try drainCapturedAudio(converter: converter)
+        XCTAssertFalse(tail.isEmpty, "The converter should flush its delayed output at end of stream.")
+        outputFrames += tail.count
+        XCTAssertGreaterThanOrEqual(outputFrames, 10_920)
         XCTAssertLessThanOrEqual(outputFrames, 10_923)
     }
     func testCaptureGateBoundsPendingFramesAndLatchesOverflow() {

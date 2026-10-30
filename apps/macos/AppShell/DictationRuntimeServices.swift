@@ -91,6 +91,32 @@ func convertCapturedAudio(
     return output
 }
 
+func drainCapturedAudio(converter: AVAudioConverter) throws -> [Float] {
+    var samples: [Float] = []
+    for _ in 0..<16 {
+        guard let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: 1024) else {
+            throw DictationRuntimeError.audioBufferUnavailable
+        }
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, inputStatus in
+            inputStatus.pointee = .endOfStream
+            return nil
+        }
+        try validateAudioConversion(status: status, error: error)
+        if output.frameLength > 0 {
+            guard let channel = output.floatChannelData?.pointee else {
+                throw DictationRuntimeError.audioBufferUnavailable
+            }
+            samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
+        }
+        if status == .endOfStream { return samples }
+        guard status == .haveData else {
+            throw DictationRuntimeError.audioConversionFailed("Der Audiokonverter konnte den Abschluss nicht bestätigen.")
+        }
+    }
+    throw DictationRuntimeError.audioConversionFailed("Der Audiokonverter lieferte beim Abschluss zu viele Daten.")
+}
+
 struct DictationTextProcessor {
     func normalize(_ text: String) -> String {
         text

@@ -1109,6 +1109,13 @@ final class DictationRuntime: @unchecked Sendable {
         audioJournalBuffer.removeAll(keepingCapacity: true)
     }
 
+    private func flushAudioConverterTail() throws {
+        guard let converter, withSessionLock({ audioJournalWriter != nil }) else { return }
+        let tail = try drainCapturedAudio(converter: converter)
+        if !tail.isEmpty { try appendToAudioJournal(tail) }
+        self.converter = nil
+    }
+
     private func appendToAudioJournal(_ samples: [Float]) throws {
         guard let writer = withSessionLock({ audioJournalWriter }) else {
             throw PCMJournalWriterError.writerClosed
@@ -1143,6 +1150,7 @@ final class DictationRuntime: @unchecked Sendable {
                                 return
                             }
                             do {
+                                try self.flushAudioConverterTail()
                                 try self.flushAudioJournalBuffer()
                                 continuation.resume()
                             } catch {
@@ -1481,7 +1489,10 @@ final class DictationRuntime: @unchecked Sendable {
         stopAudioCapture()
         processQueue.sync {}
         do {
-            try processQueue.sync { try flushAudioJournalBuffer() }
+            try processQueue.sync {
+                try flushAudioConverterTail()
+                try flushAudioJournalBuffer()
+            }
         } catch {
             publishDiagnostic("Gesichertes Audio konnte nicht vollständig geschrieben werden: \(error.localizedDescription)")
         }
