@@ -1,6 +1,7 @@
 import Foundation
 
 public final class WhisperCppEngine: SpeechRecognitionEngine {
+    private enum AudioRetention { case inMemory, externalFile }
     public var onFailure: ((Error) -> Void)?
     public var onDiagnostic: ((String) -> Void)?
     public var onPartial: ((PartialTranscript) -> Void)?
@@ -16,14 +17,19 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
     private var resolvedCLIPath: URL?
     private var isStreaming = false
     private var streamingSamples: [Float] = []
+    private var rollingSamples: BoundedAudioWindow?
+    private var totalStreamingSamples = 0
+    private var audioRetention: AudioRetention = .inMemory
     private var isDecodingPartial = false
     private var sequence = 0
     private var decodeVersion = 0
     private var sessionGeneration = 0
 
-    // Keep enough context for responsive live partials without letting decode cost grow
-    // unbounded, while preserving a much longer final buffer for stop/finalize accuracy.
+    // Live partials use at most this much audio; standalone sessions also retain audio for stopStreaming().
     private let maxPartialDecodeWindowSamples = 16_000 * 45
+    var bufferedAudioSampleCount: Int {
+        stateQueue.sync { rollingSamples?.count ?? streamingSamples.count }
+    }
     public init(cliPath: URL? = nil, nemoSpeechCLIPath: URL? = nil) {
         self.explicitCLIPath = cliPath
         self.nemoSpeechCLIPath = nemoSpeechCLIPath
@@ -45,6 +51,8 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             sessionGeneration += 1
             isStreaming = false
             streamingSamples.removeAll(keepingCapacity: false)
+            rollingSamples = nil
+            totalStreamingSamples = 0
             modelPath = nil
             self.config = nil
             resolvedCLIPath = nil
@@ -111,13 +119,25 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
     }
 
     public func startStreaming() throws {
+        try beginStreaming(retention: .inMemory)
+    }
+
+    public func startStreamingForFileTranscription() throws {
+        try beginStreaming(retention: .externalFile)
+    }
+
+    private func beginStreaming(retention: AudioRetention) throws {
         let didStart = stateQueue.sync { () -> Bool in
             guard modelPath != nil, config != nil, resolvedCLIPath != nil else { return false }
             guard !isStreaming else { return false }
             guard !isDecodingPartial else { return false }
             isStreaming = true
             sessionGeneration += 1
-            streamingSamples.removeAll(keepingCapacity: true)
+            streamingSamples.removeAll(keepingCapacity: false)
+            audioRetention = retention
+            totalStreamingSamples = 0
+            rollingSamples = retention == .externalFile && config?.backend != .nemoSpeech
+                ? BoundedAudioWindow(capacity: maxPartialDecodeWindowSamples) : nil
             isDecodingPartial = false
             sequence = 0
             decodeVersion = 0
@@ -145,23 +165,31 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
 
             let maximumDurationSeconds = config?.maximumRecordingDurationSeconds ?? 600
             let maximumSamples = 16_000 * maximumDurationSeconds
-            guard streamingSamples.count + frameCount <= maximumSamples else {
+            guard frameCount <= maximumSamples - totalStreamingSamples else {
                 isStreaming = false
                 return ([], -2, sessionGeneration, maximumDurationSeconds)
             }
 
-            let incoming = Array(UnsafeBufferPointer(start: buffer, count: frameCount))
-            streamingSamples.append(contentsOf: incoming)
+            totalStreamingSamples += frameCount
+            let incoming = UnsafeBufferPointer(start: buffer, count: frameCount)
+            if audioRetention == .inMemory {
+                streamingSamples.append(contentsOf: incoming)
+            } else {
+                rollingSamples?.append(incoming)
+            }
 
             let partialThreshold = minimumSamplesForPartial(for: config)
             guard config?.backend != .nemoSpeech,
-                  streamingSamples.count >= partialThreshold,
+                  totalStreamingSamples >= partialThreshold,
                   !isDecodingPartial else {
                 return ([], -1, sessionGeneration, maximumDurationSeconds)
             }
 
             isDecodingPartial = true
             decodeVersion += 1
+            if audioRetention == .externalFile, let rollingSamples {
+                return (rollingSamples.snapshot(), decodeVersion, sessionGeneration, maximumDurationSeconds)
+            }
             if streamingSamples.count > maxPartialDecodeWindowSamples {
                 let partialSlice = streamingSamples.suffix(maxPartialDecodeWindowSamples)
                 return (Array(partialSlice), decodeVersion, sessionGeneration, maximumDurationSeconds)
@@ -184,20 +212,17 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
     }
 
     public func stopStreaming() async throws -> FinalTranscript {
-        let snapshot: ([Float], ASRConfig, URL, URL, Int)? = stateQueue.sync {
+        let snapshot: ([Float], ASRConfig, URL, URL, Int) = try stateQueue.sync {
             guard isStreaming,
                   let config,
                   let modelPath,
                   let cliPath = resolvedCLIPath else {
-                return nil
+                throw ASREngineError.engineNotRunning
             }
+            guard audioRetention == .inMemory else { throw ASREngineError.fileTranscriptionRequired }
 
             isStreaming = false
             return (streamingSamples, config, modelPath, cliPath, sessionGeneration)
-        }
-
-        guard let snapshot else {
-            throw ASREngineError.engineNotRunning
         }
 
         let finalConfig = snapshot.1.finalizationConfiguration()
@@ -222,6 +247,8 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             isStreaming = false
             sessionGeneration += 1
             streamingSamples.removeAll(keepingCapacity: false)
+            rollingSamples = nil
+            totalStreamingSamples = 0
             isDecodingPartial = false
             decodeVersion += 1
             return true
@@ -237,6 +264,8 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             isStreaming = false
             sessionGeneration += 1
             streamingSamples.removeAll(keepingCapacity: false)
+            rollingSamples = nil
+            totalStreamingSamples = 0
             sequence = 0
             decodeVersion += 1
         }
@@ -252,6 +281,8 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             isStreaming = false
             sessionGeneration += 1
             streamingSamples.removeAll(keepingCapacity: false)
+            rollingSamples = nil
+            totalStreamingSamples = 0
             sequence = 0
             decodeVersion += 1
             modelPath = nil

@@ -1650,7 +1650,7 @@ final class DictationRuntime: @unchecked Sendable {
                 try Task.checkCancellation()
                 try beginDurableJob(options: options, runtimeMode: effectiveMode)
                 try Task.checkCancellation()
-                try speechRecognitionEngine.startStreaming()
+                try speechRecognitionEngine.startStreamingForFileTranscription()
                 try Task.checkCancellation()
                 processQueue.sync { self.audioJournalBuffer.removeAll(keepingCapacity: true) }
                 if options.muteMusicWhileDictating {

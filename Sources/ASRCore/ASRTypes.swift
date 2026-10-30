@@ -142,6 +142,7 @@ public enum ASREngineError: Error, LocalizedError {
     case engineAlreadyRunning
     case engineBusy
     case engineNotRunning
+    case fileTranscriptionRequired
     case invalidAudioBuffer
     case recordingDurationExceeded(seconds: Int)
     case backendUnavailable(String)
@@ -158,6 +159,8 @@ public enum ASREngineError: Error, LocalizedError {
             return "A previous inference operation is still winding down. Try again shortly."
         case .engineNotRunning:
             return "Streaming has not been started."
+        case .fileTranscriptionRequired:
+            return "This streaming session requires final transcription from its audio file."
         case .invalidAudioBuffer:
             return "Audio input buffer is invalid."
         case let .recordingDurationExceeded(seconds):
