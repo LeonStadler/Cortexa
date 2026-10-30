@@ -531,56 +531,25 @@ final class DictationRuntime: @unchecked Sendable {
             includeParakeet: true)
         let aiModel = aiProcessingService.catalog().model(
             id: options.aiProcessing.selectedModelID)
-        let aiOptions = options.aiProcessing
-        return DictationConfigurationSnapshot(
-            snapshotSchemaVersion: 3,
-            pipelineVersion: 1,
-            modelProviderID: descriptor?.providerID ?? options.selectedVoiceProviderID,
-            modelID: descriptor?.id ?? options.selectedVoiceModelID,
-            modelRevision: NativeVoiceModelBundle.all.first(where: {
+        let modelRevision = NativeVoiceModelBundle.all.first(where: {
                 $0.modelID == options.selectedVoiceModelID
-            })?.revision,
-            languageCode: options.language.rawValue,
-            translationEnabled: config.translationMode == .toEnglish,
-            preprocessingVersion: 1,
-            audioProcessing: SnapshotAudioProcessingOptions(
-                inputLevelCompensationEnabled: options.audioProcessing.inputLevelCompensationEnabled,
-                silenceRemovalEnabled: options.audioProcessing.silenceRemovalEnabled,
-                dynamicNormalizationEnabled: options.audioProcessing.dynamicNormalizationEnabled,
-                noiseSuppressionLevel: options.audioProcessing.noiseSuppressionLevel),
-            asrOptions: SnapshotASROptions(
-                effectiveLatencyProfile: config.latencyProfile.rawValue,
-                effectiveThreadCount: config.threadCount,
-                effectiveBeamSize: config.beamSize,
-                effectiveChunkMilliseconds: config.chunkMilliseconds,
-                maximumRecordingDurationSeconds: config.maximumRecordingDurationSeconds),
-            aiProviderID: aiModel?.providerID,
-            aiModelID: aiModel?.id,
-            snippetRules: options.snippetRules.map {
-                SnapshotSnippetRule(
-                    id: $0.id,
-                    trigger: $0.trigger,
-                    replacement: $0.replacement,
-                    caseSensitive: $0.caseSensitive,
-                    localeIdentifier: $0.localeIdentifier)
-            },
-            dictionaryTerms: options.dictionaryTerms,
-            aiOptions: SnapshotAIOptions(
-                enabled: aiOptions.enabled,
-                applyDuringLiveInsertion: aiOptions.applyDuringLiveInsertion,
-                applyToFinalResult: aiOptions.applyToFinalResult,
-                revisionGoal: aiOptions.revisionGoal.rawValue,
-                formattingMode: aiOptions.formattingMode.rawValue,
-                writingStyle: aiOptions.style.rawValue,
-                salutation: aiOptions.salutation.rawValue,
-                cleanupEnabled: aiOptions.cleanupEnabled,
-                cleanupIntensity: aiOptions.cleanupIntensity,
-                toneAdjustmentEnabled: aiOptions.toneAdjustmentEnabled,
-                salutationAdjustmentEnabled: aiOptions.salutationAdjustmentEnabled,
-                formatAdaptationEnabled: aiOptions.formatAdaptationEnabled),
-            asrPrompt: options.asrInitialPrompt,
-            livePromptContext: options.liveContextText,
-            finalPromptContext: options.finalContextText)
+            })?.revision
+        return DictationConfigurationSnapshotFactory().make(
+            from: DictationConfigurationSnapshotInput(
+                selectedVoiceProviderID: options.selectedVoiceProviderID,
+                selectedVoiceModelID: options.selectedVoiceModelID,
+                voiceModel: descriptor,
+                modelRevision: modelRevision,
+                languageCode: options.language.rawValue,
+                asrConfig: config,
+                audioProcessing: options.audioProcessing,
+                snippetRules: options.snippetRules,
+                dictionaryTerms: options.dictionaryTerms,
+                aiProcessing: options.aiProcessing,
+                aiModel: aiModel,
+                asrPrompt: options.asrInitialPrompt,
+                liveContextText: options.liveContextText,
+                finalContextText: options.finalContextText))
     }
 
     private func updateDurableState(
