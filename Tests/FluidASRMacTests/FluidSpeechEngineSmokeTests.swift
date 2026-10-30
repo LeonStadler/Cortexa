@@ -24,6 +24,59 @@ private final class LivePartialRecorder: @unchecked Sendable {
 }
 
 final class FluidSpeechEngineSmokeTests: XCTestCase {
+    func testFileBackedStreamingCompactsOnlyCommittedSamples() throws {
+        var audio = FluidStreamingAudioBuffer(retention: .externalFile)
+        let first = (0..<240_000).map(Float.init)
+        try first.withUnsafeBufferPointer { try audio.append($0) }
+        XCTAssertTrue(audio.shouldDecode)
+        let initial = audio.nextWindow()
+        XCTAssertEqual(initial.offset, 0)
+        XCTAssertEqual(initial.samples, first)
+        try audio.advance(to: 192_000)
+        XCTAssertEqual(audio.samples.count, 48_000)
+        XCTAssertEqual(audio.samples.first, 192_000)
+        let next = (240_000..<432_000).map(Float.init)
+        try next.withUnsafeBufferPointer { try audio.append($0) }
+        let second = audio.nextWindow()
+        XCTAssertEqual(second.offset, 192_000)
+        XCTAssertEqual(second.samples.count, 240_000)
+        XCTAssertEqual(second.samples.first, 192_000)
+        XCTAssertEqual(second.samples.last, 431_999)
+    }
+
+    func testFileBackedStreamingCatchesUpAndRejectsExcessBacklog() throws {
+        var audio = FluidStreamingAudioBuffer(retention: .externalFile)
+        let backlog = [Float](repeating: 0, count: 16_000 * 60)
+        try backlog.withUnsafeBufferPointer { try audio.append($0) }
+        XCTAssertThrowsError(try [Float(0)].withUnsafeBufferPointer { try audio.append($0) }) { error in
+            guard case ASREngineError.streamingBacklogExceeded(seconds: 60) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+        XCTAssertEqual(audio.samples.count, backlog.count)
+        _ = audio.nextWindow()
+        try audio.advance(to: 192_000)
+        XCTAssertTrue(audio.shouldDecode, "A lagging decoder must continue without waiting for new audio.")
+        XCTAssertEqual(audio.samples.count, 16_000 * 48)
+        XCTAssertEqual(audio.nextWindow().offset, 192_000)
+    }
+
+    func testStandaloneStreamingRetainsAudioForItsFinalResult() throws {
+        var audio = FluidStreamingAudioBuffer(retention: .fullRecording)
+        let samples = [Float](repeating: 0.5, count: 16_000 * 61)
+        try samples.withUnsafeBufferPointer { try audio.append($0) }
+        _ = audio.nextWindow()
+        try audio.advance(to: 192_000)
+        XCTAssertEqual(audio.samples.count, samples.count)
+        XCTAssertEqual(audio.baseOffset, 0)
+        XCTAssertFalse(audio.requiresFileTranscription)
+    }
+
+    func testZeroLengthBoundaryTokenDoesNotPreventWindowProgress() {
+        let update = makeStreamingWindowUpdate(
+            words: [WordTiming(word: "zero", startTime: 0, endTime: 0)], committed: [], baseTime: 0)
+        XCTAssertEqual(update.offset, 12 * 16_000)
+    }
     func testUnknownModelIDIsRejectedInsteadOfSelectingRedux() async {
         let engine = FluidSpeechEngine()
         let config = ASRConfig(
@@ -150,7 +203,7 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
                 partialRecorder.record()
                 live.fulfill()
             }
-            try engine.startStreaming()
+            try engine.startStreamingForFileTranscription()
             let firstLiveStarted = ProcessInfo.processInfo.systemUptime
             var audioOffset = 0
             while audioOffset < Int(buffer.frameLength) {

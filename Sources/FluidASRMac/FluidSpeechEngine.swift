@@ -7,7 +7,7 @@ func makeStreamingWindowUpdate(
     words: [WordTiming], committed: [WordTiming], baseTime: TimeInterval
 ) -> (committed: [WordTiming], mutable: [WordTiming], offset: Int) {
     let boundary = baseTime + 12
-    let lastStableWord = words.last { $0.endTime <= boundary }
+    let lastStableWord = words.last { $0.endTime > baseTime && $0.endTime <= boundary }
     let newBoundary = lastStableWord?.endTime ?? boundary
     let newlyCommitted = words.filter { word in
         // The next window may emit the previously committed final token at time zero again.
@@ -24,12 +24,10 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
     public var onDiagnostic: ((String) -> Void)?
     private let lock = NSLock()
     private var manager: AsrManager?
-    private var samples: [Float] = []
+    private var audio = FluidStreamingAudioBuffer(retention: .fullRecording)
     private var generation: UInt64 = 0
     private var running = false
     private var decoding = false
-    private var lastDecodedCount = 0
-    private var offset = 0
     private var committed: [WordTiming] = []
     private var language: Language?
     private var config: ASRCore.ASRConfig?
@@ -42,7 +40,7 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
         let preparationGeneration = locked { () -> UInt64 in
             generation &+= 1
             running = false
-            samples = []
+            audio = FluidStreamingAudioBuffer(retention: .fullRecording)
             committed = []
             manager = nil
             language = nil
@@ -90,13 +88,22 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
     }
 
     public func startStreaming() throws {
+        try beginStreaming(retention: .fullRecording)
+    }
+
+    public func startStreamingForFileTranscription() throws {
+        try beginStreaming(retention: .externalFile)
+    }
+
+    private func beginStreaming(retention: FluidStreamingAudioBuffer.Retention) throws {
         try locked {
             guard manager != nil else { throw ASREngineError.modelNotLoaded }
             guard !running else { throw ASREngineError.engineAlreadyRunning }
             guard !decoding else { throw ASREngineError.engineBusy }
             generation &+= 1
             running = true
-            samples = []; committed = []; offset = 0; lastDecodedCount = 0; sequence = 0
+            audio = FluidStreamingAudioBuffer(retention: retention)
+            committed = []; sequence = 0
         }
     }
 
@@ -104,8 +111,13 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
         guard frameCount > 0 else { throw ASREngineError.invalidAudioBuffer }
         let shouldDecode = try locked {
             guard running else { throw ASREngineError.engineNotRunning }
-            samples.append(contentsOf: UnsafeBufferPointer(start: buffer, count: frameCount))
-            return !decoding && samples.count - offset >= 16_000 && samples.count - lastDecodedCount >= 8_000
+            do {
+                try audio.append(UnsafeBufferPointer(start: buffer, count: frameCount))
+            } catch {
+                running = false
+                throw error
+            }
+            return !decoding && audio.shouldDecode
         }
         if shouldDecode { schedulePartial() }
     }
@@ -114,16 +126,16 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
         let snapshot = locked { () -> (AsrManager, [Float], UInt64, Int, Language?)? in
             guard running, !decoding, let manager else { return nil }
             decoding = true
-            lastDecodedCount = samples.count
-            let end = min(samples.count, offset + 240_000)
-            return (manager, Array(samples[offset..<end]), generation, offset, language)
+            let window = audio.nextWindow()
+            return (manager, window.samples, generation, window.offset, language)
         }
         guard let snapshot else { return }
         let task = Task.detached { [self] in
+            var failed = false
             do {
                 var state = try TdtDecoderState()
                 let result = try await snapshot.0.transcribe(snapshot.1, decoderState: &state, language: snapshot.4)
-                let partial = locked { () -> PartialTranscript? in
+                let partial = try locked { () throws -> PartialTranscript? in
                     guard running, generation == snapshot.2 else { return nil }
                     let baseTime = Double(snapshot.3) / 16_000
                     let words = buildWordTimings(from: result.tokenTimings ?? []).map {
@@ -134,8 +146,8 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
                     if snapshot.1.count == 240_000 {
                         let update = makeStreamingWindowUpdate(
                             words: words, committed: committed, baseTime: baseTime)
+                        try audio.advance(to: update.offset)
                         committed = update.committed
-                        offset = update.offset
                         mutableWords = update.mutable
                     } else {
                         mutableWords = words
@@ -146,13 +158,13 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
                 }
                 if let partial { onPartial?(partial) }
             } catch {
+                failed = true
                 if locked({ running && generation == snapshot.2 }) { onFailure?(error) }
             }
             let shouldScheduleNext = locked {
                 guard generation == snapshot.2 else { return false }
                 decoding = false
-                return running && samples.count - offset >= 16_000
-                    && samples.count - lastDecodedCount >= 8_000
+                return !failed && running && audio.shouldDecode
             }
             if shouldScheduleNext { schedulePartial() }
         }
@@ -167,8 +179,9 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
     public func stopStreaming() async throws -> FinalTranscript {
         let snapshot = try locked { () -> (AsrManager, [Float], UInt64, Language?) in
             guard running, let manager else { throw ASREngineError.engineNotRunning }
+            guard !audio.requiresFileTranscription else { throw ASREngineError.fileTranscriptionRequired }
             running = false
-            return (manager, samples, generation, language)
+            return (manager, audio.samples, generation, language)
         }
         let pending = locked { partialTask }
         await pending?.value
@@ -184,10 +197,8 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
             guard running else { throw ASREngineError.engineNotRunning }
             generation &+= 1
             running = false
-            samples = []
+            audio = FluidStreamingAudioBuffer(retention: .fullRecording)
             committed = []
-            offset = 0
-            lastDecodedCount = 0
             decoding = false
             return partialTask
         }
@@ -199,7 +210,7 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
         let pending = locked { () -> Task<Void, Never>? in
             generation &+= 1
             running = false
-            samples = []
+            audio = FluidStreamingAudioBuffer(retention: .fullRecording)
             committed = []
             return partialTask
         }
@@ -214,7 +225,7 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
         let pending = locked { () -> Task<Void, Never>? in
             generation &+= 1
             running = false
-            samples = []
+            audio = FluidStreamingAudioBuffer(retention: .fullRecording)
             committed = []
             manager = nil
             language = nil

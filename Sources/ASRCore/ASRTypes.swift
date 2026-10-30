@@ -144,6 +144,7 @@ public enum ASREngineError: Error, LocalizedError {
     case engineNotRunning
     case fileTranscriptionRequired
     case invalidAudioBuffer
+    case streamingBacklogExceeded(seconds: Int)
     case recordingDurationExceeded(seconds: Int)
     case backendUnavailable(String)
 
@@ -163,6 +164,8 @@ public enum ASREngineError: Error, LocalizedError {
             return "This streaming session requires final transcription from its audio file."
         case .invalidAudioBuffer:
             return "Audio input buffer is invalid."
+        case let .streamingBacklogExceeded(seconds):
+            return "Live audio processing exceeded its \(seconds)-second backlog limit. The recording can be recovered from its saved audio."
         case let .recordingDurationExceeded(seconds):
             return "Recording exceeded the model's maximum supported duration of \(seconds) seconds. Stop and start a new dictation."
         case let .backendUnavailable(reason):
