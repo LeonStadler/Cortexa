@@ -40,6 +40,39 @@ final class LiveInsertionCoordinatorTests: XCTestCase {
         XCTAssertEqual(results.map(\.text), ["processed 2"])
     }
 
+    func testNewerPartialCancelsSupersededProcessing() async {
+        let firstStarted = LiveInsertionTestLatch()
+        let firstCancelled = LiveInsertionTestLatch()
+        let delivered = LiveInsertionTestRecorder()
+        let generation: UInt64 = 1
+        let coordinator = LiveInsertionCoordinator(
+            process: { request in
+                if request.sequence == 1 {
+                    await firstStarted.open()
+                    do {
+                        try await Task.sleep(for: .seconds(30))
+                    } catch {
+                        await firstCancelled.open()
+                    }
+                }
+                return LiveInsertionResult(
+                    generation: request.generation,
+                    sequence: request.sequence,
+                    text: "processed \(request.sequence)")
+            },
+            deliver: { result in await delivered.append(result) }
+        )
+
+        await coordinator.submit(request(generation: generation, sequence: 1))
+        await firstStarted.wait()
+        await coordinator.submit(request(generation: generation, sequence: 2))
+        await firstCancelled.wait()
+        await coordinator.waitUntilIdle(generation: generation)
+
+        let results = await delivered.recordedResults()
+        XCTAssertEqual(results.map(\.sequence), [2])
+    }
+
     func testOldGenerationCannotDeliverAfterSessionChanges() async {
         let oldStarted = LiveInsertionTestLatch()
         let releaseOld = LiveInsertionTestLatch()

@@ -31,6 +31,7 @@ actor LiveInsertionCoordinator {
     private var latestSequence: UInt64?
     private var pendingRequest: LiveInsertionRequest?
     private var workerTask: Task<Void, Never>?
+    private var processingTask: Task<LiveInsertionResult, Never>?
 
     init(process: @escaping Processor, deliver: @escaping Delivery) {
         self.process = process
@@ -40,6 +41,8 @@ actor LiveInsertionCoordinator {
     func submit(_ request: LiveInsertionRequest) {
         if let generation, request.generation < generation { return }
         if generation != request.generation {
+            processingTask?.cancel()
+            processingTask = nil
             workerTask?.cancel()
             workerTask = nil
             pendingRequest = nil
@@ -49,6 +52,7 @@ actor LiveInsertionCoordinator {
         guard latestSequence.map({ request.sequence > $0 }) ?? true else { return }
         latestSequence = request.sequence
         pendingRequest = request
+        processingTask?.cancel()
         guard workerTask == nil else { return }
         workerTask = Task { await drain(generation: request.generation) }
     }
@@ -67,8 +71,11 @@ actor LiveInsertionCoordinator {
             }
             pendingRequest = nil
 
-            let result = await process(request)
+            let task = Task { await process(request) }
+            processingTask = task
+            let result = await task.value
             guard !Task.isCancelled, generation == expectedGeneration else { return }
+            processingTask = nil
             guard pendingRequest == nil else { continue }
             await deliver(result)
         }
