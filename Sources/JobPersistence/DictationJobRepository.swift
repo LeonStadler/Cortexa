@@ -8,6 +8,7 @@ public protocol DictationJobRepository: Sendable {
     func beginAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws
     func job(id: UUID) throws -> DictationJob
     func listJobs(limit: Int) throws -> [DictationJob]
+    func listRecoveryJobs() throws -> [DictationJob]
     func interruptOrphanedJobs(updatedAt: Date) throws -> [UUID]
     func beginJobDeletion(id: UUID, updatedAt: Date) throws
     func updateJob(_ job: DictationJob) throws
@@ -208,6 +209,25 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             guard sqlite3_changes(database) == 1 else {
                 throw JobPersistenceError.notFound(entity: "job", id: job.id)
             }
+        }
+    }
+
+    public func listRecoveryJobs() throws -> [DictationJob] {
+        try withLock {
+            let statement = try prepare("""
+                SELECT id, created_at, updated_at, state, active_result_revision_id FROM jobs
+                WHERE state IN ('interrupted', 'failed', 'readyForReview', 'completed')
+                ORDER BY created_at DESC, id
+                """)
+            defer { sqlite3_finalize(statement) }
+            var jobs: [DictationJob] = []
+            while true {
+                let result = sqlite3_step(statement)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else { throw databaseError("list recovery jobs") }
+                jobs.append(try decodeJob(statement))
+            }
+            return jobs
         }
     }
 

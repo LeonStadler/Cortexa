@@ -2,6 +2,7 @@
 import AppKit
 import Foundation
 import JobPersistence
+import SQLite3
 import XCTest
 @testable import AppShellSupport
 
@@ -444,6 +445,36 @@ final class TranscriptHistoryControllerTests: XCTestCase {
 
         XCTAssertEqual(try runtime.markOrphanedJobsInterrupted(), [jobID])
         XCTAssertEqual(try repository.job(id: jobID).state, .interrupted)
+    }
+
+    func testRecoveryListIncludesInterruptedJobBehindTenThousandCompletedJobs() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("recovery-large-history-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let oldID = UUID()
+        _ = try repository.importLegacyHistory([
+            LegacyTranscriptRecord(id: oldID, createdAt: Date(timeIntervalSince1970: 1),
+                                   transcript: "saved", languageCode: "de", mode: "finalize")
+        ])
+        var oldJob = try repository.job(id: oldID)
+        oldJob.state = .interrupted
+        try repository.updateJob(oldJob)
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(databaseURL.path, &handle), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        let sql = """
+            WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 10000)
+            INSERT INTO jobs(id, created_at, updated_at, state, active_result_revision_id)
+            SELECT printf('00000000-0000-0000-0000-%012d', n), n + 100, n + 100, 'completed', NULL FROM numbers;
+            """
+        XCTAssertEqual(sqlite3_exec(database, sql, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+
+        let recoverable = try DictationRuntime(storageRootDirectory: root).loadRecoverableDictations()
+        XCTAssertEqual(recoverable.map(\.id), [oldID])
+        XCTAssertEqual(recoverable.first?.state, .interrupted)
     }
 
     func testHistoryRetainsPreviousResultDuringAndAfterInterruptedReprocessing() throws {

@@ -729,13 +729,14 @@ final class DictationRuntime: @unchecked Sendable {
 
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary] {
         let repository = try openJobRepository()
-        return try repository.listJobs(limit: 10_000).compactMap { job in
-            guard job.state == .interrupted || job.state == .failed || job.state == .readyForReview
-                || job.state == .completed else { return nil }
-            let attempts = try repository.listAttempts(jobID: job.id)
-            guard let attempt = attempts.max(by: { $0.updatedAt < $1.updatedAt }) else { return nil }
+        return try repository.listRecoveryJobs().compactMap { job in
             let audioURL = audioJournalDirectoryURL
                 .appendingPathComponent("\(job.id.uuidString).f32", isDirectory: false)
+            if job.state == .completed && !FileManager.default.fileExists(atPath: audioURL.path) {
+                return nil
+            }
+            let attempts = try repository.listAttempts(jobID: job.id)
+            guard let attempt = attempts.max(by: { $0.updatedAt < $1.updatedAt }) else { return nil }
             let byteOffset = attempt.checkpointOffset.multipliedReportingOverflow(by: 4)
             let audioAvailable: Bool
             if !byteOffset.overflow,
