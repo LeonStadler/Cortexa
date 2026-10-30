@@ -369,20 +369,20 @@ final class DictationRuntime: @unchecked Sendable {
     private let audioEngine = AVAudioEngine()
     private var converter: AVAudioConverter?
     private var audioPreprocessor = AudioPreprocessor()
-    private var sessionStateMachine = TranscriptionSessionStateMachine()
+    private let sessionState = SynchronizedSessionState()
     private var runningLocale: Locale = Locale(identifier: "de_DE")
     private var target: LockedTextTarget?
     private var isRunning: Bool {
-        switch sessionStateMachine.state {
+        switch sessionState.snapshot().state {
         case .recording, .transcribingStreaming, .finalizing, .inserting:
             return true
         default:
             return false
         }
     }
-    private var isStarting: Bool { sessionStateMachine.state == .armingTarget }
+    private var isStarting: Bool { sessionState.snapshot().state == .armingTarget }
     private var runningMode: DictationMode? {
-        switch sessionStateMachine.mode {
+        switch sessionState.snapshot().mode {
         case .finalizeInsert: return .finalize
         case .streamingInsert: return .streaming
         case nil: return nil
@@ -1158,21 +1158,14 @@ final class DictationRuntime: @unchecked Sendable {
 
     @discardableResult
     private func handleSessionEvent(_ event: SessionEvent) -> SessionEventDisposition {
-        withSessionLock { sessionStateMachine.handle(event) }
+        sessionState.handle(event)
     }
 
     private func updateTargetAvailability(_ target: LockedTextTarget?) {
-        withSessionLock {
-            guard let sessionID = sessionStateMachine.sessionID else { return }
-            let bindingID: UUID?
-            if target == nil {
-                bindingID = nil
-            } else {
-                bindingID = sessionStateMachine.targetBindingID ?? UUID()
-            }
-            _ = sessionStateMachine.handle(
-                .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID))
-        }
+        let snapshot = sessionState.snapshot()
+        guard let sessionID = snapshot.sessionID else { return }
+        let bindingID = target == nil ? nil : (snapshot.targetBindingID ?? UUID())
+        _ = sessionState.handle(.targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID))
     }
 
     private func publishPermissionInteractionFinished() {
@@ -1366,7 +1359,7 @@ final class DictationRuntime: @unchecked Sendable {
         let pendingStartTask = withSessionLock { startTask }
         pendingStartTask?.cancel()
         speechRecognitionEngine.cancelStreaming()
-        if let sessionID = withSessionLock({ sessionStateMachine.sessionID }) {
+        if let sessionID = sessionState.snapshot().sessionID {
             _ = handleSessionEvent(.cancelRequested(sessionID: sessionID))
         }
         do {
@@ -1406,7 +1399,7 @@ final class DictationRuntime: @unchecked Sendable {
             }
             let sessionID = UUID()
             let mode: SessionMode = options.mode == .streaming ? .streamingInsert : .finalizeInsert
-            guard sessionStateMachine.handle(.startRequested(sessionID: sessionID, mode: mode)) == .applied else {
+            guard sessionState.handle(.startRequested(sessionID: sessionID, mode: mode)) == .applied else {
                 return "Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden."
             }
             return nil
@@ -1434,14 +1427,14 @@ final class DictationRuntime: @unchecked Sendable {
             publishPermissionInteractionFinished()
             self.publishDebug("permissions.microphone granted=\(micGranted)")
             guard micGranted else {
-                if let sessionID = withSessionLock({ self.sessionStateMachine.sessionID }) {
+                if let sessionID = self.sessionState.snapshot().sessionID {
                     _ = handleSessionEvent(
                         .permissionChanged(sessionID: sessionID, granted: false))
                 }
                 publishStatus("Error")
                 publishDiagnostic(
                     DictationRuntimeError.microphonePermissionDenied.localizedDescription)
-                withSessionLock { self.sessionStateMachine.reset() }
+                self.sessionState.reset()
                 return
             }
 
@@ -1463,7 +1456,7 @@ final class DictationRuntime: @unchecked Sendable {
                 let requestedMode: DictationMode = modelRequiresOfflineTranscription
                     ? .finalize : options.mode
                 let effectiveMode: DictationMode = accessibilityGranted ? requestedMode : .finalize
-                if let sessionID = withSessionLock({ self.sessionStateMachine.sessionID }) {
+                if let sessionID = self.sessionState.snapshot().sessionID {
                     let mode: SessionMode = effectiveMode == .streaming
                         ? .streamingInsert : .finalizeInsert
                     _ = handleSessionEvent(.modeResolved(sessionID: sessionID, mode: mode))
@@ -1478,10 +1471,11 @@ final class DictationRuntime: @unchecked Sendable {
                     }
                     withSessionLock {
                         self.target = lockedTarget
-                        if let sessionID = self.sessionStateMachine.sessionID {
+                        let sessionSnapshot = self.sessionState.snapshot()
+                        if let sessionID = sessionSnapshot.sessionID {
                             let bindingID = lockedTarget == nil
-                                ? nil : (self.sessionStateMachine.targetBindingID ?? UUID())
-                            _ = self.sessionStateMachine.handle(
+                                ? nil : (sessionSnapshot.targetBindingID ?? UUID())
+                            _ = self.sessionState.handle(
                                 .targetAvailabilityChanged(
                                     sessionID: sessionID, bindingID: bindingID))
                         }
@@ -1500,8 +1494,8 @@ final class DictationRuntime: @unchecked Sendable {
                 } else {
                     withSessionLock {
                         self.target = nil
-                        if let sessionID = self.sessionStateMachine.sessionID {
-                            _ = self.sessionStateMachine.handle(
+                        if let sessionID = self.sessionState.snapshot().sessionID {
+                            _ = self.sessionState.handle(
                                 .targetAvailabilityChanged(sessionID: sessionID, bindingID: nil))
                         }
                         self.waitingForInsertionTarget = false
@@ -1543,8 +1537,8 @@ final class DictationRuntime: @unchecked Sendable {
                 )
 
                 withSessionLock {
-                    if let sessionID = self.sessionStateMachine.sessionID {
-                        _ = self.sessionStateMachine.handle(
+                    if let sessionID = self.sessionState.snapshot().sessionID {
+                        _ = self.sessionState.handle(
                             .recordingStarted(sessionID: sessionID))
                     }
                 }
@@ -1576,7 +1570,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func stop() async {
-        guard let sessionID = withSessionLock({ isRunning ? sessionStateMachine.sessionID : nil }) else {
+        guard let sessionID = withSessionLock({ isRunning ? sessionState.snapshot().sessionID : nil }) else {
             publishDiagnostic(DictationRuntimeError.notRunning.localizedDescription)
             return
         }
@@ -1624,7 +1618,7 @@ final class DictationRuntime: @unchecked Sendable {
             try ensureSessionActive(sessionID)
             let finalText = sanitizeTranscriptArtifacts(
                 in: finalProcessingOutcome.text, stage: .final)
-            if let sessionID = withSessionLock({ sessionStateMachine.sessionID }) {
+            if let sessionID = withSessionLock({ sessionState.snapshot().sessionID }) {
                 _ = handleSessionEvent(.finalSegment(sessionID: sessionID, text: finalText))
             }
 
@@ -1671,7 +1665,7 @@ final class DictationRuntime: @unchecked Sendable {
                 "dictation.stop.completed textLength=\(finalText.count) delivery=\(String(describing: deliveryOutcome))"
             )
         } catch {
-            guard withSessionLock({ sessionStateMachine.sessionID == sessionID }) else { return }
+            guard withSessionLock({ sessionState.snapshot().sessionID == sessionID }) else { return }
             if error is CancellationError {
                 do {
                     try updateDurableState(
@@ -1685,7 +1679,7 @@ final class DictationRuntime: @unchecked Sendable {
                 finishJournalAndClearSession()
                 return
             }
-            if let sessionID = withSessionLock({ sessionStateMachine.sessionID }) {
+            if let sessionID = withSessionLock({ sessionState.snapshot().sessionID }) {
                 _ = handleSessionEvent(
                     .sessionFailed(sessionID: sessionID, reason: error.localizedDescription))
             }
@@ -1711,8 +1705,8 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func ensureSessionActive(_ sessionID: UUID) throws {
         let isActive = withSessionLock {
-            sessionStateMachine.sessionID == sessionID
-                && sessionStateMachine.snapshot().state != .cancelled
+            let snapshot = sessionState.snapshot()
+            return snapshot.sessionID == sessionID && snapshot.state != .cancelled
         }
         guard isActive else { throw CancellationError() }
     }
@@ -1756,7 +1750,7 @@ final class DictationRuntime: @unchecked Sendable {
             )
         }
         guard snapshot.isRunning, snapshot.runningMode == .streaming else { return }
-        if let sessionID = withSessionLock({ sessionStateMachine.sessionID }) {
+        if let sessionID = withSessionLock({ sessionState.snapshot().sessionID }) {
             _ = handleSessionEvent(.partialSegment(sessionID: sessionID, text: partial.text))
         }
         // Ohne gesichertes Textziel: RMS-Gate, sonst „Warten auf Ziel“ nur durch echten Sprachbeginn auslösen.
@@ -1776,7 +1770,7 @@ final class DictationRuntime: @unchecked Sendable {
             guard stillStreaming else { return }
             do {
                 let stable = self.stableCommitter.ingestPartial(normalized)
-                if let sessionID = self.withSessionLock({ self.sessionStateMachine.sessionID }) {
+                if let sessionID = self.withSessionLock({ self.sessionState.snapshot().sessionID }) {
                     _ = self.handleSessionEvent(
                         .stableCommit(
                             sessionID: sessionID,
@@ -2069,13 +2063,13 @@ final class DictationRuntime: @unchecked Sendable {
             return
         }
         do {
-            if let sessionID = withSessionLock({ sessionStateMachine.sessionID }) {
+            if let sessionID = withSessionLock({ sessionState.snapshot().sessionID }) {
                 _ = handleSessionEvent(.audioChunk(sessionID: sessionID))
             }
             try speechRecognitionEngine.pushAudioPCM16kMono(
                 processed.samples, frameCount: processed.samples.count)
         } catch {
-            if let sessionID = withSessionLock({ sessionStateMachine.sessionID }) {
+            if let sessionID = withSessionLock({ sessionState.snapshot().sessionID }) {
                 _ = handleSessionEvent(
                     .audioInterrupted(sessionID: sessionID, reason: error.localizedDescription))
             }
@@ -2923,7 +2917,7 @@ final class DictationRuntime: @unchecked Sendable {
             let startTask = self.startTask
             let pendingTask = self.pendingStreamingInsertionTask
             self.startTask = nil
-            self.sessionStateMachine.reset()
+            self.sessionState.reset()
             self.currentOptions = nil
             self.target = nil
             self.latestInsertedPreview = ""
@@ -3147,7 +3141,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
         guard shouldAbort else { return }
         let feedback = withSessionLock { currentOptions?.soundFeedback }
-        if let sessionID = withSessionLock({ sessionStateMachine.sessionID }) {
+        if let sessionID = withSessionLock({ sessionState.snapshot().sessionID }) {
             _ = handleSessionEvent(.sessionFailed(sessionID: sessionID, reason: reason))
         }
         do {
@@ -3167,7 +3161,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func finishSessionDelivery(_ outcome: FinalTranscriptDeliveryOutcome) {
-        guard let sessionID = withSessionLock({ sessionStateMachine.sessionID }) else { return }
+        guard let sessionID = withSessionLock({ sessionState.snapshot().sessionID }) else { return }
         let operationID = UUID()
         switch outcome {
         case .failed(let reason):
