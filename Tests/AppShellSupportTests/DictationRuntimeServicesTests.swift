@@ -10,6 +10,25 @@ import XCTest
 
 @MainActor
 final class DictationRuntimeServicesTests: XCTestCase {
+    func testStreamingConverterDoesNotRepeatInputWhenRequestingMoreData() throws {
+        let inputFormat = try XCTUnwrap(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false))
+        let outputFormat = try XCTUnwrap(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false))
+        let converter = try XCTUnwrap(AVAudioConverter(from: inputFormat, to: outputFormat))
+        var outputFrames = 0
+        for _ in 0..<32 {
+            let input = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: 1024))
+            input.frameLength = 1024
+            let samples = try XCTUnwrap(input.floatChannelData?.pointee)
+            for index in 0..<1024 { samples[index] = 0.25 }
+            let output = try convertCapturedAudio(
+                input, inputFormat: inputFormat, targetFormat: outputFormat, converter: converter)
+            outputFrames += Int(output.frameLength)
+        }
+        XCTAssertGreaterThan(outputFrames, 10_700)
+        XCTAssertLessThanOrEqual(outputFrames, 10_923)
+    }
     func testCaptureGateBoundsPendingFramesAndLatchesOverflow() {
         let gate = AudioCaptureBufferGate(maximumFrames: 8)
         XCTAssertEqual(gate.reserve(frames: 5), .accepted)

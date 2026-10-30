@@ -2181,28 +2181,10 @@ final class DictationRuntime: @unchecked Sendable {
         let isCurrentlyRunning = isRunning(state: sessionSnapshot.state)
         guard let converter else { return }
 
-        let capacity =
-            AVAudioFrameCount(
-                (Double(buffer.frameLength) * targetFormat.sampleRate) / inputFormat.sampleRate)
-            + 64
-        guard let converted = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity)
-        else {
-            if let sessionID = sessionSnapshot.sessionID {
-                abortSession(reason: DictationRuntimeError.audioBufferUnavailable.localizedDescription,
-                             requiredActiveSession: sessionID)
-            }
-            return
-        }
-
-        var error: NSError?
-        let inputBlock: AVAudioConverterInputBlock = { _, outStatus in
-            outStatus.pointee = .haveData
-            return buffer
-        }
-
-        let status = converter.convert(to: converted, error: &error, withInputFrom: inputBlock)
+        let converted: AVAudioPCMBuffer
         do {
-            try validateAudioConversion(status: status, error: error)
+            converted = try convertCapturedAudio(
+                buffer, inputFormat: inputFormat, targetFormat: targetFormat, converter: converter)
         } catch {
             if let sessionID = sessionSnapshot.sessionID {
                 abortSession(reason: error.localizedDescription, requiredActiveSession: sessionID)

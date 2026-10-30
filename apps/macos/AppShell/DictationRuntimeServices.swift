@@ -67,6 +67,30 @@ func validateAudioConversion(status: AVAudioConverterOutputStatus, error: NSErro
     }
 }
 
+func convertCapturedAudio(
+    _ input: AVAudioPCMBuffer, inputFormat: AVAudioFormat,
+    targetFormat: AVAudioFormat, converter: AVAudioConverter
+) throws -> AVAudioPCMBuffer {
+    let capacity = AVAudioFrameCount(
+        (Double(input.frameLength) * targetFormat.sampleRate) / inputFormat.sampleRate) + 64
+    guard let output = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else {
+        throw DictationRuntimeError.audioBufferUnavailable
+    }
+    var supplied = false
+    var error: NSError?
+    let status = converter.convert(to: output, error: &error) { _, inputStatus in
+        guard !supplied else {
+            inputStatus.pointee = .noDataNow
+            return nil
+        }
+        supplied = true
+        inputStatus.pointee = .haveData
+        return input
+    }
+    try validateAudioConversion(status: status, error: error)
+    return output
+}
+
 struct DictationTextProcessor {
     func normalize(_ text: String) -> String {
         text
