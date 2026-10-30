@@ -494,6 +494,9 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func beginDurableJob(options: DictationStartOptions, runtimeMode: DictationMode) throws {
+        guard let sessionID = sessionState.snapshot().sessionID else {
+            throw DictationRuntimeError.invalidAudioPipeline
+        }
         let repository = try openJobRepository()
         try SecurePersistence.ensureDirectory(audioJournalDirectoryURL)
 
@@ -538,7 +541,7 @@ final class DictationRuntime: @unchecked Sendable {
                     attemptID: attemptID, sampleOffset: checkpoint.sampleOffset, updatedAt: Date())
             },
             failureHandler: { [weak self] error in
-                self?.handleAudioJournalFailure(error)
+                self?.handleAudioJournalFailure(error, jobID: jobID, sessionID: sessionID)
             })
         withSessionLock {
             audioJournalFinishTask = nil
@@ -1097,10 +1100,21 @@ final class DictationRuntime: @unchecked Sendable {
         removeAudioJournal(jobID: jobID)
     }
 
-    private func handleAudioJournalFailure(_ error: PCMJournalWriterError) {
-        withSessionLock { audioJournalFailure = error }
+    private func handleAudioJournalFailure(
+        _ error: PCMJournalWriterError, jobID: UUID, sessionID: UUID
+    ) {
+        let belongsToCurrentJob = withSessionLock { () -> Bool in
+            guard activeJobID == jobID else { return false }
+            audioJournalFailure = error
+            return true
+        }
+        guard belongsToCurrentJob else { return }
         publishDiagnostic("Audiojournal fehlgeschlagen: \(error.localizedDescription)")
-        Task { [weak self] in self?.abortSession(reason: "Audiojournal fehlgeschlagen: \(error.localizedDescription)") }
+        Task { [weak self] in
+            self?.abortSession(
+                reason: "Audiojournal fehlgeschlagen: \(error.localizedDescription)",
+                requiredActiveSession: sessionID)
+        }
     }
 
     private func flushAudioJournalBuffer() throws {
