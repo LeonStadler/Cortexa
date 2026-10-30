@@ -150,6 +150,43 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(try repository.job(id: job.id).state, .failed)
     }
 
+    func testCheckpointAfterInterruptionPreservesStateAndCannotMoveBackwards() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        try repository.createJobAndAttempt(job: job, attempt: attempt)
+        try repository.transitionJobAndAttempt(
+            jobID: job.id, attemptID: attempt.id, jobState: .interrupted,
+            attemptState: .interrupted, checkpointStage: nil,
+            failureMessage: "interrupted", updatedAt: Date())
+        try repository.updateAudioCheckpoint(attemptID: attempt.id, sampleOffset: 32_000, updatedAt: Date())
+
+        let saved = try repository.attempt(id: attempt.id)
+        XCTAssertEqual(saved.state, .interrupted)
+        XCTAssertEqual(saved.failureMessage, "interrupted")
+        XCTAssertEqual(saved.checkpointOffset, 32_000)
+        XCTAssertEqual(try repository.job(id: job.id).state, .interrupted)
+        XCTAssertThrowsError(try repository.updateAudioCheckpoint(
+            attemptID: attempt.id, sampleOffset: 16_000, updatedAt: Date()))
+        XCTAssertEqual(try repository.attempt(id: attempt.id).checkpointOffset, 32_000)
+    }
+
+    func testJobTransitionRollsBackWhenAttemptBelongsToAnotherJob() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let firstJob = makeJob()
+        let secondJob = makeJob()
+        let secondAttempt = makeAttempt(jobID: secondJob.id)
+        try repository.createJob(firstJob)
+        try repository.createJobAndAttempt(job: secondJob, attempt: secondAttempt)
+
+        XCTAssertThrowsError(try repository.transitionJobAndAttempt(
+            jobID: firstJob.id, attemptID: secondAttempt.id, jobState: .failed,
+            attemptState: .failed, checkpointStage: nil,
+            failureMessage: "error", updatedAt: Date()))
+        XCTAssertEqual(try repository.job(id: firstJob.id), firstJob)
+        XCTAssertEqual(try repository.attempt(id: secondAttempt.id), secondAttempt)
+    }
+
     #if os(macOS)
     func testDatabaseDirectoryAndFileAreOwnerOnly() throws {
         let directory = FileManager.default.temporaryDirectory

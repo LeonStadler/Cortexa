@@ -525,11 +525,8 @@ final class DictationRuntime: @unchecked Sendable {
             confirmedSampleOffset: 0,
             maximumPendingSamples: audioJournalBatchSampleCount,
             checkpointHandler: { checkpoint in
-                var savedAttempt = try repository.attempt(id: attemptID)
-                savedAttempt.checkpointStage = "audio"
-                savedAttempt.checkpointOffset = checkpoint.sampleOffset
-                savedAttempt.updatedAt = Date()
-                try repository.updateAttempt(savedAttempt)
+                try repository.updateAudioCheckpoint(
+                    attemptID: attemptID, sampleOffset: checkpoint.sampleOffset, updatedAt: Date())
             },
             failureHandler: { [weak self] error in
                 self?.handleAudioJournalFailure(error)
@@ -586,18 +583,10 @@ final class DictationRuntime: @unchecked Sendable {
             return (repository, jobID, attemptID)
         }) else { return }
 
-        let now = Date()
-        var attempt = try repository.attempt(id: attemptID)
-        attempt.state = attemptState
-        attempt.updatedAt = now
-        attempt.failureMessage = failureMessage
-        if let checkpointStage { attempt.checkpointStage = checkpointStage }
-        try repository.updateAttempt(attempt)
-
-        var job = try repository.job(id: jobID)
-        job.state = jobState
-        job.updatedAt = now
-        try repository.updateJob(job)
+        try repository.transitionJobAndAttempt(
+            jobID: jobID, attemptID: attemptID, jobState: jobState,
+            attemptState: attemptState, checkpointStage: checkpointStage,
+            failureMessage: failureMessage, updatedAt: Date())
     }
 
     private func persistFinalResult(_ transcript: String) throws -> UUID? {
@@ -918,17 +907,14 @@ final class DictationRuntime: @unchecked Sendable {
             emitProcessingDiagnosticIfNeeded(processingOutcome, stage: .final)
         } catch {
             let wasCancelled = error is CancellationError || Task.isCancelled
-            var failedAttempt = try repository.attempt(id: attempt.id)
-            failedAttempt.state = wasCancelled ? .interrupted : .failed
-            failedAttempt.updatedAt = Date()
-            failedAttempt.failureMessage = wasCancelled ? nil : error.localizedDescription
-            try repository.updateAttempt(failedAttempt)
-
-            var failedJob = try repository.job(id: jobID)
-            failedJob.state = job.activeResultRevisionID == nil
+            let jobState: DictationJobState = job.activeResultRevisionID == nil
                 ? (wasCancelled ? .interrupted : .failed) : job.state
-            failedJob.updatedAt = Date()
-            try repository.updateJob(failedJob)
+            try repository.transitionJobAndAttempt(
+                jobID: jobID, attemptID: attempt.id, jobState: jobState,
+                attemptState: wasCancelled ? .interrupted : .failed,
+                checkpointStage: nil,
+                failureMessage: wasCancelled ? nil : error.localizedDescription,
+                updatedAt: Date())
             if wasCancelled { throw CancellationError() }
             throw error
         }

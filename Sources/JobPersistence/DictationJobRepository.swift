@@ -14,6 +14,10 @@ public protocol DictationJobRepository: Sendable {
     func attempt(id: UUID) throws -> DictationProcessingAttempt
     func listAttempts(jobID: UUID) throws -> [DictationProcessingAttempt]
     func updateAttempt(_ attempt: DictationProcessingAttempt) throws
+    func updateAudioCheckpoint(attemptID: UUID, sampleOffset: Int64, updatedAt: Date) throws
+    func transitionJobAndAttempt(jobID: UUID, attemptID: UUID, jobState: DictationJobState,
+                                 attemptState: ProcessingAttemptState, checkpointStage: String?,
+                                 failureMessage: String?, updatedAt: Date) throws
     func appendResultRevision(
         jobID: UUID,
         attemptID: UUID,
@@ -273,6 +277,76 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             try stepDone(statement, operation: "update attempt")
             guard sqlite3_changes(database) == 1 else {
                 throw JobPersistenceError.notFound(entity: "attempt", id: attempt.id)
+            }
+        }
+    }
+
+    public func updateAudioCheckpoint(attemptID: UUID, sampleOffset: Int64, updatedAt: Date) throws {
+        guard sampleOffset >= 0 else {
+            throw JobPersistenceError.invalidData("Audio checkpoint offset must not be negative.")
+        }
+        try withLock {
+            let statement = try prepare("""
+                UPDATE attempts SET checkpoint_stage = 'audio', checkpoint_offset = ?,
+                    updated_at = MAX(updated_at, ?)
+                WHERE id = ? AND checkpoint_offset <= ?
+                    AND EXISTS (SELECT 1 FROM jobs WHERE jobs.id = attempts.job_id AND jobs.state != 'deleting')
+                """)
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_int64(statement, 1, sampleOffset)
+            sqlite3_bind_double(statement, 2, updatedAt.timeIntervalSince1970)
+            try bind(attemptID.uuidString, at: 3, to: statement, operation: "checkpoint attempt id")
+            sqlite3_bind_int64(statement, 4, sampleOffset)
+            try stepDone(statement, operation: "update audio checkpoint")
+            guard sqlite3_changes(database) == 1 else {
+                throw JobPersistenceError.invalidData("Audio checkpoint rejected for attempt \(attemptID.uuidString).")
+            }
+        }
+    }
+
+    public func transitionJobAndAttempt(
+        jobID: UUID, attemptID: UUID, jobState: DictationJobState,
+        attemptState: ProcessingAttemptState, checkpointStage: String?,
+        failureMessage: String?, updatedAt: Date
+    ) throws {
+        try withLock {
+            try execute("BEGIN IMMEDIATE", operation: "begin job and attempt transition")
+            do {
+                let job = try prepare("UPDATE jobs SET state = ?, updated_at = MAX(updated_at, ?) WHERE id = ?")
+                defer { sqlite3_finalize(job) }
+                try bind(jobState.rawValue, at: 1, to: job, operation: "transition job state")
+                sqlite3_bind_double(job, 2, updatedAt.timeIntervalSince1970)
+                try bind(jobID.uuidString, at: 3, to: job, operation: "transition job id")
+                try stepDone(job, operation: "transition job")
+                guard sqlite3_changes(database) == 1 else {
+                    throw JobPersistenceError.notFound(entity: "job", id: jobID)
+                }
+                let attempt = try prepare("""
+                    UPDATE attempts SET state = ?, updated_at = MAX(updated_at, ?),
+                        checkpoint_stage = COALESCE(?, checkpoint_stage), failure_message = ?
+                    WHERE id = ? AND job_id = ?
+                    """)
+                defer { sqlite3_finalize(attempt) }
+                try bind(attemptState.rawValue, at: 1, to: attempt, operation: "transition attempt state")
+                sqlite3_bind_double(attempt, 2, updatedAt.timeIntervalSince1970)
+                bind(checkpointStage, at: 3, to: attempt)
+                bind(failureMessage, at: 4, to: attempt)
+                try bind(attemptID.uuidString, at: 5, to: attempt, operation: "transition attempt id")
+                try bind(jobID.uuidString, at: 6, to: attempt, operation: "transition attempt job id")
+                try stepDone(attempt, operation: "transition attempt")
+                guard sqlite3_changes(database) == 1 else {
+                    throw JobPersistenceError.notFound(entity: "attempt for job", id: attemptID)
+                }
+                try execute("COMMIT", operation: "commit job and attempt transition")
+            } catch let operationError {
+                do {
+                    try execute("ROLLBACK", operation: "rollback job and attempt transition")
+                } catch let rollbackError {
+                    throw JobPersistenceError.transactionRollbackFailed(
+                        originalError: String(describing: operationError),
+                        rollbackError: String(describing: rollbackError))
+                }
+                throw operationError
             }
         }
     }
