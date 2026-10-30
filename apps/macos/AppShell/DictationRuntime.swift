@@ -298,6 +298,8 @@ enum DictationRuntimeError: LocalizedError {
     case focusedElementUnavailable
     case unsupportedTextTarget
     case invalidAudioPipeline
+    case audioConversionFailed(String)
+    case audioBufferUnavailable
     case unsafePasteFallback
     case audioRetentionCleanupFailed([String])
     case pendingDeletionCleanupFailed([String])
@@ -318,6 +320,10 @@ enum DictationRuntimeError: LocalizedError {
             return "Das fokussierte Element unterstützt keine Texteingabe."
         case .invalidAudioPipeline:
             return "Audio-Pipeline konnte nicht initialisiert werden."
+        case let .audioConversionFailed(reason):
+            return "Audio-Konvertierung fehlgeschlagen: \(reason)"
+        case .audioBufferUnavailable:
+            return "Audio-Puffer konnte nicht erstellt oder gelesen werden."
         case .unsafePasteFallback:
             return
                 "Paste-Fallback wurde blockiert, weil der Fokus nicht mehr auf der ursprünglichen Ziel-App liegt."
@@ -2138,7 +2144,8 @@ final class DictationRuntime: @unchecked Sendable {
     private func handleAudioBuffer(
         _ buffer: AVAudioPCMBuffer, inputFormat: AVAudioFormat, targetFormat: AVAudioFormat
     ) {
-        let isCurrentlyRunning = withSessionLock { isRunning }
+        let sessionSnapshot = sessionState.snapshot()
+        let isCurrentlyRunning = isRunning(state: sessionSnapshot.state)
         guard let converter else { return }
 
         let capacity =
@@ -2147,6 +2154,10 @@ final class DictationRuntime: @unchecked Sendable {
             + 64
         guard let converted = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity)
         else {
+            if let sessionID = sessionSnapshot.sessionID {
+                abortSession(reason: DictationRuntimeError.audioBufferUnavailable.localizedDescription,
+                             requiredActiveSession: sessionID)
+            }
             return
         }
 
@@ -2157,11 +2168,21 @@ final class DictationRuntime: @unchecked Sendable {
         }
 
         let status = converter.convert(to: converted, error: &error, withInputFrom: inputBlock)
-        guard status != .error, error == nil else {
+        do {
+            try validateAudioConversion(status: status, error: error)
+        } catch {
+            if let sessionID = sessionSnapshot.sessionID {
+                abortSession(reason: error.localizedDescription, requiredActiveSession: sessionID)
+            }
             return
         }
 
+        guard converted.frameLength > 0 else { return }
         guard let channelData = converted.floatChannelData?.pointee else {
+            if let sessionID = sessionSnapshot.sessionID {
+                abortSession(reason: DictationRuntimeError.audioBufferUnavailable.localizedDescription,
+                             requiredActiveSession: sessionID)
+            }
             return
         }
 
@@ -3226,9 +3247,17 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func abortSession(reason: String) {
+        abortSession(reason: reason, requiredActiveSession: nil)
+    }
+
+    private func abortSession(reason: String, requiredActiveSession: UUID?) {
         let shouldAbort = withSessionLock { () -> Bool in
             guard !abortInProgress else { return false }
             let session = sessionState.snapshot()
+            if let requiredActiveSession {
+                guard session.sessionID == requiredActiveSession,
+                      isStarting(state: session.state) || isRunning(state: session.state) else { return false }
+            }
             guard isStarting(state: session.state) || isRunning(state: session.state)
                 || activeJobID != nil || activeAttemptID != nil
                 || audioJournalWriter != nil

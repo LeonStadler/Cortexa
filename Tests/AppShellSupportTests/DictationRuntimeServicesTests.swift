@@ -1,6 +1,7 @@
 #if canImport(XCTest)
 import AIProcessingCore
 import ASRCore
+import AVFoundation
 import AudioCore
 import Foundation
 import SnippetCore
@@ -9,6 +10,17 @@ import XCTest
 
 @MainActor
 final class DictationRuntimeServicesTests: XCTestCase {
+    func testAudioConversionErrorsAreReportedAndEmptyInputIsAllowed() throws {
+        XCTAssertNoThrow(try validateAudioConversion(status: .inputRanDry, error: nil))
+        XCTAssertNoThrow(try validateAudioConversion(status: .haveData, error: nil))
+        XCTAssertThrowsError(try validateAudioConversion(status: .error, error: nil)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("Audio-Konvertierung fehlgeschlagen"))
+        }
+        let failure = NSError(domain: "AudioTest", code: 7, userInfo: [NSLocalizedDescriptionKey: "conversion failed"])
+        XCTAssertThrowsError(try validateAudioConversion(status: .haveData, error: failure)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("conversion failed"))
+        }
+    }
     func testStreamingPreservedPrefixLengthUsesCommonPrefixWithinMutableWindow() {
         let service = StreamingTextInsertionService()
 

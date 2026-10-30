@@ -6,6 +6,13 @@ import Carbon
 import Foundation
 import TextTargetMac
 
+func validateAudioConversion(status: AVAudioConverterOutputStatus, error: NSError?) throws {
+    guard status != .error, error == nil else {
+        throw DictationRuntimeError.audioConversionFailed(
+            error?.localizedDescription ?? "Der Audiokonverter meldete einen Fehler ohne weitere Details.")
+    }
+}
+
 struct DictationTextProcessor {
     func normalize(_ text: String) -> String {
         text
