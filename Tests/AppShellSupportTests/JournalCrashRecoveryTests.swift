@@ -25,7 +25,11 @@ final class JournalCrashRecoveryTests: XCTestCase {
                 effectiveLatencyProfile: "quality", effectiveThreadCount: 4,
                 effectiveBeamSize: 1, effectiveChunkMilliseconds: 500,
                 maximumRecordingDurationSeconds: nil),
-            aiProviderID: nil, aiModelID: nil, snippetRules: [], dictionaryTerms: [],
+            aiProviderID: nil, aiModelID: nil,
+            snippetRules: [SnapshotSnippetRule(
+                id: UUID(), trigger: "saved text", replacement: "processed text",
+                caseSensitive: false, localeIdentifier: "en_US")],
+            dictionaryTerms: [],
             aiOptions: SnapshotAIOptions(
                 enabled: false, applyDuringLiveInsertion: false, applyToFinalResult: false,
                 revisionGoal: "cleanup", formattingMode: "asSpoken", writingStyle: "none",
@@ -56,7 +60,7 @@ final class JournalCrashRecoveryTests: XCTestCase {
         try await runtime.reprocessDictation(jobID: jobID)
         let revisions = try repository.resultRevisions(jobID: jobID)
         XCTAssertEqual(revisions.count, 2)
-        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "saved text")
+        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "processed text")
         XCTAssertEqual(try repository.job(id: jobID).state, .completed)
     }
 

@@ -905,26 +905,18 @@ final class DictationRuntime: @unchecked Sendable {
                         caseSensitive: $0.caseSensitive,
                         localeIdentifier: $0.localeIdentifier)
                 })
-            transcript = snippetMatcher.applyToFinal(transcript, locale: locale)
-
             let aiSettings = try reprocessingAIConfiguration(snapshot)
-            let processingOutcome: AIProcessingOutcome
-            if aiSettings.applyToFinalResult {
-                processingOutcome = await withSessionLock { aiProcessingService }.process(
-                    AIProcessingRequest(
-                        text: transcript,
-                        stage: .final,
-                        locale: locale,
-                        configuration: aiSettings,
-                        appContextText: snapshot.finalPromptContext,
-                        dictionaryTerms: snapshot.dictionaryTerms))
-            } else {
-                processingOutcome = .bypassed(
-                    text: transcript,
-                    reason: "Final AI processing is disabled in the saved attempt settings.")
-            }
+            let processed = await FinalTextPipeline().process(
+                text: transcript,
+                locale: locale,
+                snippetMatcher: snippetMatcher,
+                aiService: withSessionLock { aiProcessingService },
+                configuration: aiSettings,
+                context: snapshot.finalPromptContext,
+                dictionaryTerms: snapshot.dictionaryTerms,
+                aiDisabledReason: "Final AI processing is disabled in the saved attempt settings.")
             try Task.checkCancellation()
-            transcript = textProcessor.sanitize(processingOutcome.text, stage: .final)
+            transcript = processed.transcript
             guard !transcript.isEmpty else {
                 throw JobPersistenceError.invalidData("Die Wiederverarbeitung ergab keinen Transkripttext.")
             }
@@ -942,7 +934,7 @@ final class DictationRuntime: @unchecked Sendable {
                     mode: sourceAttempt.pipeline == .live ? .streaming : .finalize,
                     deliveryOutcome: .historyOnlyNoTarget,
                     jobID: jobID))
-            emitProcessingDiagnosticIfNeeded(processingOutcome, stage: .final)
+            emitProcessingDiagnosticIfNeeded(processed.outcome, stage: .final)
         } catch {
             let wasCancelled = error is CancellationError || Task.isCancelled
             let jobState: DictationJobState = job.activeResultRevisionID == nil
@@ -1763,31 +1755,17 @@ final class DictationRuntime: @unchecked Sendable {
             try ensureSessionActive(sessionID)
             let detectedLanguageCode = resolvedLanguageCode(from: final)
             let effectiveLocale = locale(for: detectedLanguageCode) ?? runningLocale
-            let normalized = textProcessor.sanitize(
-                textProcessor.normalize(final.text), stage: .final)
-            let snippetAdjustedText = applySnippetsToFinalText(normalized, locale: effectiveLocale)
-            let processingService = withSessionLock { aiProcessingService }
-            let finalProcessingOutcome: AIProcessingOutcome
-            if shouldRunFinalAIProcessing() {
-                finalProcessingOutcome = await processingService.process(
-                    AIProcessingRequest(
-                        text: snippetAdjustedText,
-                        stage: .final,
-                        locale: effectiveLocale,
-                        configuration: currentAIProcessingConfiguration(),
-                        appContextText: withSessionLock { currentOptions?.finalContextText },
-                        dictionaryTerms: withSessionLock { currentOptions?.dictionaryTerms ?? [] }
-                    )
-                )
-            } else {
-                finalProcessingOutcome = .bypassed(
-                    text: snippetAdjustedText,
-                    reason: "Final AI processing is skipped while live insertion is active."
-                )
-            }
+            let finalProcessing = await FinalTextPipeline().process(
+                text: final.text,
+                locale: effectiveLocale,
+                snippetMatcher: withSessionLock { snippetMatcher },
+                aiService: withSessionLock { aiProcessingService },
+                configuration: currentAIProcessingConfiguration(),
+                context: withSessionLock { currentOptions?.finalContextText },
+                dictionaryTerms: withSessionLock { currentOptions?.dictionaryTerms ?? [] },
+                aiDisabledReason: "Final AI processing is skipped while live insertion is active.")
             try ensureSessionActive(sessionID)
-            let finalText = textProcessor.sanitize(
-                finalProcessingOutcome.text, stage: .final)
+            let finalText = finalProcessing.transcript
             if let sessionID = withSessionLock({ sessionState.snapshot().sessionID }) {
                 _ = handleSessionEvent(.finalSegment(sessionID: sessionID, text: finalText))
             }
@@ -1812,7 +1790,7 @@ final class DictationRuntime: @unchecked Sendable {
             finishSessionDelivery(deliveryOutcome)
 
             publishTranscript(finalText)
-            emitProcessingDiagnosticIfNeeded(finalProcessingOutcome, stage: .final)
+            emitProcessingDiagnosticIfNeeded(finalProcessing.outcome, stage: .final)
             let finalEventMetadata = withSessionLock {
                 (
                     languageCode: detectedLanguageCode,
@@ -2847,13 +2825,6 @@ final class DictationRuntime: @unchecked Sendable {
     ) {
         guard let settings, settings.enabled else { return }
         soundFeedbackPlayer.play(event: event, volume: settings.volume)
-    }
-
-    private func shouldRunFinalAIProcessing() -> Bool {
-        withSessionLock {
-            guard let currentOptions else { return false }
-            return currentOptions.aiProcessing.applyToFinalResult
-        }
     }
 
     private func processLiveTextIfNeeded(
