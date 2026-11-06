@@ -6,6 +6,60 @@ import XCTest
 @testable import AppShellSupport
 
 final class JournalCrashRecoveryTests: XCTestCase {
+    func testCompletedTranscriptWithoutAudioRemainsAvailableForTextReprocessing() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("text-only-reprocess-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try SQLiteDictationJobRepository(
+            databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root))
+        let jobID = UUID()
+        let createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let snapshot = DictationConfigurationSnapshot(
+            snapshotSchemaVersion: 1, pipelineVersion: 1, modelProviderID: "local",
+            modelID: "whisper-small", modelRevision: nil, languageCode: "de",
+            translationEnabled: false, preprocessingVersion: 1,
+            audioProcessing: SnapshotAudioProcessingOptions(
+                inputLevelCompensationEnabled: false, silenceRemovalEnabled: false,
+                dynamicNormalizationEnabled: false, noiseSuppressionLevel: 0),
+            asrOptions: SnapshotASROptions(
+                effectiveLatencyProfile: "quality", effectiveThreadCount: 4,
+                effectiveBeamSize: 1, effectiveChunkMilliseconds: 500,
+                maximumRecordingDurationSeconds: nil),
+            aiProviderID: nil, aiModelID: nil, snippetRules: [], dictionaryTerms: [],
+            aiOptions: SnapshotAIOptions(
+                enabled: false, applyDuringLiveInsertion: false, applyToFinalResult: false,
+                revisionGoal: "cleanup", formattingMode: "asSpoken", writingStyle: "none",
+                salutation: "none", cleanupEnabled: false, cleanupIntensity: 0,
+                toneAdjustmentEnabled: false, salutationAdjustmentEnabled: false,
+                formatAdaptationEnabled: false),
+            asrPrompt: nil, livePromptContext: nil, finalPromptContext: nil)
+        let attemptID = UUID()
+        try repository.createJobAndAttempt(
+            job: DictationJob(
+                id: jobID, createdAt: createdAt, updatedAt: createdAt,
+                state: .completed, activeResultRevisionID: nil),
+            attempt: DictationProcessingAttempt(
+                id: attemptID, jobID: jobID, pipeline: .finalize, state: .succeeded,
+                configuration: snapshot, createdAt: createdAt, updatedAt: createdAt,
+                checkpointStage: "complete", checkpointOffset: 16_000,
+                failureMessage: nil))
+        _ = try repository.appendResultRevision(
+            jobID: jobID, attemptID: attemptID, transcript: "saved text", createdAt: createdAt)
+
+        let runtime = DictationRuntime(storageRootDirectory: root)
+        let recoverable = try runtime.loadRecoverableDictations()
+
+        XCTAssertEqual(recoverable.map(\.id), [jobID])
+        XCTAssertFalse(try XCTUnwrap(recoverable.first).hasConfirmedAudio)
+        XCTAssertTrue(try XCTUnwrap(recoverable.first).canReprocessText)
+
+        try await runtime.reprocessDictation(jobID: jobID)
+        let revisions = try repository.resultRevisions(jobID: jobID)
+        XCTAssertEqual(revisions.count, 2)
+        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "saved text")
+        XCTAssertEqual(try repository.job(id: jobID).state, .completed)
+    }
+
     func testProcessDeathAroundCheckpointRecoversOnlyConfirmedAudio() async throws {
         for boundary in ["before", "after"] {
             let root = FileManager.default.temporaryDirectory

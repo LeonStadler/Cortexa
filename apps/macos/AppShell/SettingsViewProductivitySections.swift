@@ -221,8 +221,12 @@ extension SettingsView {
                             if !dictation.hasConfirmedAudio {
                                 Text(
                                     text(
-                                        "Kein bestätigtes Audio verfügbar. Dieser Lauf kann nicht erneut transkribiert werden.",
-                                        "No confirmed audio is available. This run cannot be transcribed again."
+                                        dictation.canReprocessText
+                                            ? "Audio wurde aufbewahrungsgemäß entfernt. Das gespeicherte Transkript kann weiterhin mit Snippets und Text-AI nachbearbeitet werden."
+                                            : "Kein bestätigtes Audio oder gespeichertes Transkript verfügbar.",
+                                        dictation.canReprocessText
+                                            ? "Audio was removed according to retention. The saved transcript can still be processed with snippets and text AI."
+                                            : "No confirmed audio or saved transcript is available."
                                     )
                                 )
                                 .font(.caption)
@@ -237,11 +241,15 @@ extension SettingsView {
                                 ProgressView()
                                     .controlSize(.small)
                             } else {
-                                Text(text("Erneut verarbeiten", "Reprocess"))
+                                Text(
+                                    dictation.hasConfirmedAudio
+                                        ? text("Erneut transkribieren", "Transcribe again")
+                                        : text("Text nachbearbeiten", "Reprocess text")
+                                )
                             }
                         }
                         .disabled(
-                            !dictation.hasConfirmedAudio
+                            !(dictation.hasConfirmedAudio || dictation.canReprocessText)
                                 || appState.reprocessingDictationID != nil)
 
                         Button(role: .destructive) {

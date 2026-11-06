@@ -287,6 +287,7 @@ struct RecoverableDictationSummary: Identifiable, Equatable {
     let languageCode: String
     let confirmedSampleCount: Int64
     let hasConfirmedAudio: Bool
+    let canReprocessText: Bool
     let failureMessage: String?
 }
 
@@ -746,25 +747,27 @@ final class DictationRuntime: @unchecked Sendable {
         } else {
             journalNames = []
         }
+        let activeHistoryJobIDs = try repository.activeHistoryJobIDs()
         return try repository.listRecoveryJobs().compactMap { job in
             let journalName = "\(job.id.uuidString).f32"
             let audioURL = audioJournalDirectoryURL
                 .appendingPathComponent(journalName, isDirectory: false)
-            if job.state == .completed && !journalNames.contains(journalName) {
-                return nil
-            }
+            let hasAudioJournal = journalNames.contains(journalName)
+            let hasActiveResult = activeHistoryJobIDs.contains(job.id)
+            guard job.state != .completed || hasAudioJournal || hasActiveResult else { return nil }
             let attempts = try repository.listAttempts(jobID: job.id)
             guard let attempt = attempts.max(by: { $0.updatedAt < $1.updatedAt }) else { return nil }
+            let hasActiveTranscript = attempt.configuration.pipelineVersion > 0 && hasActiveResult
             let byteOffset = attempt.checkpointOffset.multipliedReportingOverflow(by: 4)
             let audioAvailable: Bool
-            if !byteOffset.overflow, journalNames.contains(journalName),
+            if !byteOffset.overflow, hasAudioJournal,
                let attributes = try? fileManager.attributesOfItem(atPath: audioURL.path),
                let fileSize = attributes[.size] as? NSNumber {
                 audioAvailable = fileSize.int64Value >= byteOffset.partialValue && byteOffset.partialValue > 0
             } else {
                 audioAvailable = false
             }
-            guard job.state != .completed || audioAvailable else { return nil }
+            guard job.state != .completed || audioAvailable || hasActiveTranscript else { return nil }
             return RecoverableDictationSummary(
                 id: job.id,
                 createdAt: job.createdAt,
@@ -773,6 +776,7 @@ final class DictationRuntime: @unchecked Sendable {
                 languageCode: attempt.configuration.languageCode,
                 confirmedSampleCount: attempt.checkpointOffset,
                 hasConfirmedAudio: audioAvailable,
+                canReprocessText: hasActiveTranscript,
                 failureMessage: attempt.failureMessage)
         }
     }
@@ -829,6 +833,23 @@ final class DictationRuntime: @unchecked Sendable {
             .appendingPathComponent("\(jobID.uuidString)-\(UUID().uuidString).wav", isDirectory: false)
         defer { try? FileManager.default.removeItem(at: temporaryWAVURL) }
 
+        let activeTranscript = try repository.resultRevisions(jobID: jobID).first(where: \.isActive)
+        let expectedByteCount = sourceAttempt.checkpointOffset.multipliedReportingOverflow(by: 4)
+        let hasConfirmedAudio: Bool
+        if !expectedByteCount.overflow, sourceAttempt.checkpointOffset > 0,
+           let audioAttributes = try? FileManager.default.attributesOfItem(atPath: audioURL.path),
+           let audioFileSize = audioAttributes[.size] as? NSNumber {
+            hasConfirmedAudio = audioFileSize.int64Value >= expectedByteCount.partialValue
+        } else {
+            hasConfirmedAudio = false
+        }
+        let canReprocessText = sourceAttempt.configuration.pipelineVersion > 0
+            && activeTranscript != nil
+        guard hasConfirmedAudio || canReprocessText else {
+            throw JobPersistenceError.invalidData(
+                "Für dieses Diktat sind weder bestätigtes Audio noch ein gespeichertes Transkript verfügbar.")
+        }
+
         let startedAt = Date()
         let attempt = DictationProcessingAttempt(
             id: UUID(),
@@ -838,33 +859,41 @@ final class DictationRuntime: @unchecked Sendable {
             configuration: sourceAttempt.configuration,
             createdAt: startedAt,
             updatedAt: startedAt,
-            checkpointStage: "asr",
+            checkpointStage: hasConfirmedAudio ? "asr" : "text",
             checkpointOffset: sourceAttempt.checkpointOffset,
             failureMessage: nil)
         try repository.beginAttempt(attempt, updatedAt: startedAt)
 
         do {
             try Task.checkCancellation()
-            try PCMJournalWAVConverter.convert(
-                journalURL: audioURL,
-                sampleCount: sourceAttempt.checkpointOffset,
-                destinationURL: temporaryWAVURL,
-                audioConfiguration: AudioProcessingConfiguration(
-                    inputLevelCompensationEnabled: sourceAttempt.configuration.audioProcessing.inputLevelCompensationEnabled,
-                    silenceRemovalEnabled: sourceAttempt.configuration.audioProcessing.silenceRemovalEnabled,
-                    dynamicNormalizationEnabled: sourceAttempt.configuration.audioProcessing.dynamicNormalizationEnabled,
-                    noiseSuppressionLevel: sourceAttempt.configuration.audioProcessing.noiseSuppressionLevel),
-                encoding: .float32)
+            let recognition: FinalTranscript?
+            var transcript: String
+            if hasConfirmedAudio {
+                try PCMJournalWAVConverter.convert(
+                    journalURL: audioURL,
+                    sampleCount: sourceAttempt.checkpointOffset,
+                    destinationURL: temporaryWAVURL,
+                    audioConfiguration: AudioProcessingConfiguration(
+                        inputLevelCompensationEnabled: sourceAttempt.configuration.audioProcessing.inputLevelCompensationEnabled,
+                        silenceRemovalEnabled: sourceAttempt.configuration.audioProcessing.silenceRemovalEnabled,
+                        dynamicNormalizationEnabled: sourceAttempt.configuration.audioProcessing.dynamicNormalizationEnabled,
+                        noiseSuppressionLevel: sourceAttempt.configuration.audioProcessing.noiseSuppressionLevel),
+                    encoding: .float32)
+                try Task.checkCancellation()
+                let (engine, modelURL, config) = try reprocessingEngine(for: sourceAttempt.configuration)
+                defer { engine.releaseResources() }
+                try await engine.prepare(modelAt: modelURL, config: config)
+                try Task.checkCancellation()
+                let final = try await engine.transcribeFile(
+                    url: temporaryWAVURL,
+                    configuration: config)
+                recognition = final
+                transcript = textProcessor.normalize(final.text)
+            } else {
+                recognition = nil
+                transcript = textProcessor.normalize(activeTranscript?.transcript ?? "")
+            }
             try Task.checkCancellation()
-            let (engine, modelURL, config) = try reprocessingEngine(for: sourceAttempt.configuration)
-            defer { engine.releaseResources() }
-            try await engine.prepare(modelAt: modelURL, config: config)
-            try Task.checkCancellation()
-            let recognition = try await engine.transcribeFile(
-                url: temporaryWAVURL,
-                configuration: config)
-            try Task.checkCancellation()
-            var transcript = textProcessor.normalize(recognition.text)
             let snapshot = sourceAttempt.configuration
             let locale = reprocessingLocale(snapshot.languageCode)
             let snippetMatcher = DefaultSnippetMatcher(
@@ -909,7 +938,7 @@ final class DictationRuntime: @unchecked Sendable {
             publishFinalTranscript(
                 FinalTranscriptEvent(
                     text: transcript,
-                    languageCode: recognition.language ?? snapshot.languageCode,
+                    languageCode: recognition?.language ?? snapshot.languageCode,
                     mode: sourceAttempt.pipeline == .live ? .streaming : .finalize,
                     deliveryOutcome: .historyOnlyNoTarget,
                     jobID: jobID))

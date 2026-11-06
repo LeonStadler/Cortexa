@@ -9,6 +9,7 @@ public protocol DictationJobRepository: Sendable {
     func job(id: UUID) throws -> DictationJob
     func listJobs(limit: Int) throws -> [DictationJob]
     func listRecoveryJobs() throws -> [DictationJob]
+    func activeHistoryJobIDs() throws -> Set<UUID>
     func listActiveHistoryResults() throws -> [StoredHistoryResult]
     func interruptOrphanedJobs(updatedAt: Date) throws -> [UUID]
     func beginJobDeletion(id: UUID, updatedAt: Date) throws
@@ -231,6 +232,28 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 jobs.append(try decodeJob(statement))
             }
             return jobs
+        }
+    }
+
+    public func activeHistoryJobIDs() throws -> Set<UUID> {
+        try withLock {
+            let statement = try prepare("""
+                SELECT jobs.id FROM jobs JOIN result_revisions
+                    ON result_revisions.id = jobs.active_result_revision_id
+                    AND result_revisions.job_id = jobs.id AND result_revisions.is_active = 1
+                WHERE jobs.state != 'deleting'
+                """)
+            defer { sqlite3_finalize(statement) }
+            var ids = Set<UUID>()
+            while true {
+                let result = sqlite3_step(statement)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW, let id = uuid(statement, column: 0) else {
+                    throw JobPersistenceError.invalidData("Malformed active history job id.")
+                }
+                ids.insert(id)
+            }
+            return ids
         }
     }
 
