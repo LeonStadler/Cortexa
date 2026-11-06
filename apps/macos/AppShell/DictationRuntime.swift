@@ -2564,7 +2564,12 @@ final class DictationRuntime: @unchecked Sendable {
     private func bindEngineCallbacks() {
         speechRecognitionEngine.onPartial = { [weak self] partial in self?.handlePartialText(partial) }
         speechRecognitionEngine.onFailure = { [weak self] error in
-            self?.publishDiagnostic("Live transcription failed: \(error.localizedDescription)")
+            guard let self,
+                  let sessionID = self.sessionState.snapshot().sessionID
+            else { return }
+            self.abortSession(
+                reason: "Live transcription failed: \(error.localizedDescription)",
+                requiredActiveSession: sessionID)
         }
         speechRecognitionEngine.onDiagnostic = { [weak self] diagnostic in
             self?.publishDebug(diagnostic)
