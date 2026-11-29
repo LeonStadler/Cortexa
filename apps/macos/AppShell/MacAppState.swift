@@ -309,14 +309,14 @@ final class MacAppState: ObservableObject {
 
     @Published var streamingEnabled: Bool {
         didSet {
-            userDefaults.set(streamingEnabled, forKey: UserDefaultsKeys.streamingEnabled)
+            userDefaults.set(streamingEnabled, forKey: MacAppPreferencesStore.Keys.streamingEnabled)
         }
     }
 
     @Published var selectedLanguage: DictationLanguage {
         didSet {
             if oldValue != selectedLanguage { voiceSelectionRevision &+= 1 }
-            userDefaults.set(selectedLanguage.rawValue, forKey: UserDefaultsKeys.selectedLanguage)
+            userDefaults.set(selectedLanguage.rawValue, forKey: MacAppPreferencesStore.Keys.selectedLanguage)
             sanitizeSpeechModelSelections()
         }
     }
@@ -324,7 +324,7 @@ final class MacAppState: ObservableObject {
     @Published var translationOutputMode: TranslationOutputMode {
         didSet {
             userDefaults.set(
-                translationOutputMode.rawValue, forKey: UserDefaultsKeys.translationOutputMode)
+                translationOutputMode.rawValue, forKey: MacAppPreferencesStore.Keys.translationOutputMode)
             sanitizeSpeechModelSelections()
         }
     }
@@ -332,7 +332,7 @@ final class MacAppState: ObservableObject {
     @Published var visibleMenuBarLanguages: [String] {
         didSet {
             userDefaults.set(
-                visibleMenuBarLanguages, forKey: UserDefaultsKeys.visibleMenuBarLanguages)
+                visibleMenuBarLanguages, forKey: MacAppPreferencesStore.Keys.visibleMenuBarLanguages)
             sanitizeVisibleMenuBarLanguages()
         }
     }
@@ -340,7 +340,7 @@ final class MacAppState: ObservableObject {
     @Published var performanceProfile: DictationPerformance {
         didSet {
             userDefaults.set(
-                performanceProfile.rawValue, forKey: UserDefaultsKeys.performanceProfile)
+                performanceProfile.rawValue, forKey: MacAppPreferencesStore.Keys.performanceProfile)
         }
     }
 
@@ -348,7 +348,7 @@ final class MacAppState: ObservableObject {
         didSet {
             userDefaults.set(
                 autoResolveVoiceModelConflicts,
-                forKey: UserDefaultsKeys.autoResolveVoiceModelConflicts)
+                forKey: MacAppPreferencesStore.Keys.autoResolveVoiceModelConflicts)
         }
     }
 
@@ -356,7 +356,7 @@ final class MacAppState: ObservableObject {
         didSet {
             if oldValue != selectedVoiceProviderID { voiceSelectionRevision &+= 1 }
             userDefaults.set(
-                selectedVoiceProviderID, forKey: UserDefaultsKeys.selectedVoiceProviderID)
+                selectedVoiceProviderID, forKey: MacAppPreferencesStore.Keys.selectedVoiceProviderID)
             sanitizeSpeechModelSelections()
         }
     }
@@ -364,7 +364,7 @@ final class MacAppState: ObservableObject {
     @Published var selectedVoiceModelID: String {
         didSet {
             if oldValue != selectedVoiceModelID { voiceSelectionRevision &+= 1 }
-            userDefaults.set(selectedVoiceModelID, forKey: UserDefaultsKeys.selectedVoiceModelID)
+            userDefaults.set(selectedVoiceModelID, forKey: MacAppPreferencesStore.Keys.selectedVoiceModelID)
             sanitizeSpeechModelSelections()
         }
     }
@@ -378,42 +378,42 @@ final class MacAppState: ObservableObject {
 
     @Published var selectedHotkey: HotkeyBinding {
         didSet {
-            userDefaults.set(selectedHotkey.rawValue, forKey: UserDefaultsKeys.selectedHotkey)
+            userDefaults.set(selectedHotkey.rawValue, forKey: MacAppPreferencesStore.Keys.selectedHotkey)
             registerSelectedHotkey(force: true)
         }
     }
 
     @Published var toggleShortcutEnabled: Bool {
         didSet {
-            userDefaults.set(toggleShortcutEnabled, forKey: UserDefaultsKeys.toggleShortcutEnabled)
+            userDefaults.set(toggleShortcutEnabled, forKey: MacAppPreferencesStore.Keys.toggleShortcutEnabled)
             registerSelectedHotkey(force: true)
         }
     }
 
     @Published var holdToDictateEnabled: Bool {
         didSet {
-            userDefaults.set(holdToDictateEnabled, forKey: UserDefaultsKeys.holdToDictateEnabled)
+            userDefaults.set(holdToDictateEnabled, forKey: MacAppPreferencesStore.Keys.holdToDictateEnabled)
             registerSelectedHotkey(force: true)
         }
     }
 
     @Published var holdShortcut: HotkeyBinding {
         didSet {
-            userDefaults.set(holdShortcut.rawValue, forKey: UserDefaultsKeys.holdShortcut)
+            userDefaults.set(holdShortcut.rawValue, forKey: MacAppPreferencesStore.Keys.holdShortcut)
             registerSelectedHotkey(force: true)
         }
     }
 
     @Published var cancelShortcutEnabled: Bool {
         didSet {
-            userDefaults.set(cancelShortcutEnabled, forKey: UserDefaultsKeys.cancelShortcutEnabled)
+            userDefaults.set(cancelShortcutEnabled, forKey: MacAppPreferencesStore.Keys.cancelShortcutEnabled)
             registerSelectedHotkey(force: true)
         }
     }
 
     @Published var cancelShortcut: HotkeyBinding {
         didSet {
-            userDefaults.set(cancelShortcut.rawValue, forKey: UserDefaultsKeys.cancelShortcut)
+            userDefaults.set(cancelShortcut.rawValue, forKey: MacAppPreferencesStore.Keys.cancelShortcut)
             registerSelectedHotkey(force: true)
         }
     }
@@ -421,7 +421,7 @@ final class MacAppState: ObservableObject {
     @Published var modeSwitchShortcutEnabled: Bool {
         didSet {
             userDefaults.set(
-                modeSwitchShortcutEnabled, forKey: UserDefaultsKeys.modeSwitchShortcutEnabled)
+                modeSwitchShortcutEnabled, forKey: MacAppPreferencesStore.Keys.modeSwitchShortcutEnabled)
             registerSelectedHotkey(force: true)
         }
     }
@@ -429,7 +429,7 @@ final class MacAppState: ObservableObject {
     @Published var modeSwitchShortcut: HotkeyBinding {
         didSet {
             userDefaults.set(
-                modeSwitchShortcut.rawValue, forKey: UserDefaultsKeys.modeSwitchShortcut)
+                modeSwitchShortcut.rawValue, forKey: MacAppPreferencesStore.Keys.modeSwitchShortcut)
             registerSelectedHotkey(force: true)
         }
     }
@@ -437,7 +437,7 @@ final class MacAppState: ObservableObject {
     @Published var finalResultDeliveryMode: FinalResultDeliveryMode {
         didSet {
             userDefaults.set(
-                finalResultDeliveryMode.rawValue, forKey: UserDefaultsKeys.finalResultDeliveryMode)
+                finalResultDeliveryMode.rawValue, forKey: MacAppPreferencesStore.Keys.finalResultDeliveryMode)
         }
     }
 
@@ -445,32 +445,32 @@ final class MacAppState: ObservableObject {
         didSet {
             userDefaults.set(
                 clipboardFallbackWhenNoTarget,
-                forKey: UserDefaultsKeys.clipboardFallbackWhenNoTarget)
+                forKey: MacAppPreferencesStore.Keys.clipboardFallbackWhenNoTarget)
         }
     }
 
     @Published var liveRewriteScope: LiveRewriteScope {
         didSet {
-            userDefaults.set(liveRewriteScope.rawValue, forKey: UserDefaultsKeys.liveRewriteScope)
+            userDefaults.set(liveRewriteScope.rawValue, forKey: MacAppPreferencesStore.Keys.liveRewriteScope)
         }
     }
 
     @Published var showMenuBarShortcutHints: Bool {
         didSet {
             userDefaults.set(
-                showMenuBarShortcutHints, forKey: UserDefaultsKeys.showMenuBarShortcutHints)
+                showMenuBarShortcutHints, forKey: MacAppPreferencesStore.Keys.showMenuBarShortcutHints)
         }
     }
 
     @Published var compactMenuBarDesign: Bool {
         didSet {
-            userDefaults.set(compactMenuBarDesign, forKey: UserDefaultsKeys.compactMenuBarDesign)
+            userDefaults.set(compactMenuBarDesign, forKey: MacAppPreferencesStore.Keys.compactMenuBarDesign)
         }
     }
 
     @Published var showInDock: Bool {
         didSet {
-            userDefaults.set(showInDock, forKey: UserDefaultsKeys.showInDock)
+            userDefaults.set(showInDock, forKey: MacAppPreferencesStore.Keys.showInDock)
             let policyApplied = applyActivationPolicy()
             if policyApplied {
                 scheduleSettingsReopenAfterDockPolicyChange()
@@ -480,7 +480,7 @@ final class MacAppState: ObservableObject {
 
     @Published var launchOnLoginEnabled: Bool {
         didSet {
-            userDefaults.set(launchOnLoginEnabled, forKey: UserDefaultsKeys.launchOnLoginEnabled)
+            userDefaults.set(launchOnLoginEnabled, forKey: MacAppPreferencesStore.Keys.launchOnLoginEnabled)
             syncLaunchOnLogin()
         }
     }
@@ -488,14 +488,14 @@ final class MacAppState: ObservableObject {
     @Published var automaticallyCheckForUpdates: Bool {
         didSet {
             userDefaults.set(
-                automaticallyCheckForUpdates, forKey: UserDefaultsKeys.automaticallyCheckForUpdates)
+                automaticallyCheckForUpdates, forKey: MacAppPreferencesStore.Keys.automaticallyCheckForUpdates)
             syncAutomaticUpdateChecks()
         }
     }
 
     @Published var debugModeEnabled: Bool {
         didSet {
-            userDefaults.set(debugModeEnabled, forKey: UserDefaultsKeys.debugModeEnabled)
+            userDefaults.set(debugModeEnabled, forKey: MacAppPreferencesStore.Keys.debugModeEnabled)
             if debugModeEnabled {
                 appendDebug("debug-mode.enabled")
             } else {
@@ -506,13 +506,13 @@ final class MacAppState: ObservableObject {
 
     @Published var aiProcessingEnabled: Bool {
         didSet {
-            userDefaults.set(aiProcessingEnabled, forKey: UserDefaultsKeys.aiProcessingEnabled)
+            userDefaults.set(aiProcessingEnabled, forKey: MacAppPreferencesStore.Keys.aiProcessingEnabled)
         }
     }
 
     @Published var selectedAIModelID: String? {
         didSet {
-            userDefaults.set(selectedAIModelID, forKey: UserDefaultsKeys.selectedAIModelID)
+            userDefaults.set(selectedAIModelID, forKey: MacAppPreferencesStore.Keys.selectedAIModelID)
             rebuildAIProcessingStack(reason: "model-selection")
         }
     }
@@ -521,7 +521,7 @@ final class MacAppState: ObservableObject {
         didSet {
             userDefaults.set(
                 aiProcessingApplyDuringLiveInsertion,
-                forKey: UserDefaultsKeys.aiProcessingApplyDuringLiveInsertion)
+                forKey: MacAppPreferencesStore.Keys.aiProcessingApplyDuringLiveInsertion)
         }
     }
 
@@ -529,20 +529,20 @@ final class MacAppState: ObservableObject {
         didSet {
             userDefaults.set(
                 aiProcessingApplyToFinalResult,
-                forKey: UserDefaultsKeys.aiProcessingApplyToFinalResult)
+                forKey: MacAppPreferencesStore.Keys.aiProcessingApplyToFinalResult)
         }
     }
 
     @Published var aiTaskCleanupEnabled: Bool {
         didSet {
-            userDefaults.set(aiTaskCleanupEnabled, forKey: UserDefaultsKeys.aiTaskCleanupEnabled)
+            userDefaults.set(aiTaskCleanupEnabled, forKey: MacAppPreferencesStore.Keys.aiTaskCleanupEnabled)
             sanitizeAIProcessingSelections()
         }
     }
 
     @Published var aiTaskToneEnabled: Bool {
         didSet {
-            userDefaults.set(aiTaskToneEnabled, forKey: UserDefaultsKeys.aiTaskToneEnabled)
+            userDefaults.set(aiTaskToneEnabled, forKey: MacAppPreferencesStore.Keys.aiTaskToneEnabled)
             sanitizeAIProcessingSelections()
         }
     }
@@ -550,27 +550,27 @@ final class MacAppState: ObservableObject {
     @Published var aiTaskSalutationEnabled: Bool {
         didSet {
             userDefaults.set(
-                aiTaskSalutationEnabled, forKey: UserDefaultsKeys.aiTaskSalutationEnabled)
+                aiTaskSalutationEnabled, forKey: MacAppPreferencesStore.Keys.aiTaskSalutationEnabled)
             sanitizeAIProcessingSelections()
         }
     }
 
     @Published var aiTaskFormatEnabled: Bool {
         didSet {
-            userDefaults.set(aiTaskFormatEnabled, forKey: UserDefaultsKeys.aiTaskFormatEnabled)
+            userDefaults.set(aiTaskFormatEnabled, forKey: MacAppPreferencesStore.Keys.aiTaskFormatEnabled)
             sanitizeAIProcessingSelections()
         }
     }
 
     @Published var aiRevisionGoal: AIRevisionGoal {
         didSet {
-            userDefaults.set(aiRevisionGoal.rawValue, forKey: UserDefaultsKeys.aiRevisionGoal)
+            userDefaults.set(aiRevisionGoal.rawValue, forKey: MacAppPreferencesStore.Keys.aiRevisionGoal)
         }
     }
 
     @Published var aiFormattingMode: AIFormattingMode {
         didSet {
-            userDefaults.set(aiFormattingMode.rawValue, forKey: UserDefaultsKeys.aiFormattingMode)
+            userDefaults.set(aiFormattingMode.rawValue, forKey: MacAppPreferencesStore.Keys.aiFormattingMode)
             sanitizeAIProcessingSelections()
         }
     }
@@ -581,7 +581,7 @@ final class MacAppState: ObservableObject {
                 aiWritingStyle = .none
                 return
             }
-            userDefaults.set(aiWritingStyle.rawValue, forKey: UserDefaultsKeys.aiWritingStyle)
+            userDefaults.set(aiWritingStyle.rawValue, forKey: MacAppPreferencesStore.Keys.aiWritingStyle)
         }
     }
 
@@ -591,7 +591,7 @@ final class MacAppState: ObservableObject {
                 aiSalutation = .none
                 return
             }
-            userDefaults.set(aiSalutation.rawValue, forKey: UserDefaultsKeys.aiSalutation)
+            userDefaults.set(aiSalutation.rawValue, forKey: MacAppPreferencesStore.Keys.aiSalutation)
         }
     }
 
@@ -603,14 +603,14 @@ final class MacAppState: ObservableObject {
                 aiCleanupIntensity = clamped
                 return
             }
-            userDefaults.set(aiCleanupIntensity, forKey: UserDefaultsKeys.aiCleanupIntensity)
+            userDefaults.set(aiCleanupIntensity, forKey: MacAppPreferencesStore.Keys.aiCleanupIntensity)
         }
     }
 
     @Published var voiceModelActiveDuration: VoiceModelActiveDuration {
         didSet {
             userDefaults.set(
-                voiceModelActiveDuration.rawValue, forKey: UserDefaultsKeys.voiceModelActiveDuration
+                voiceModelActiveDuration.rawValue, forKey: MacAppPreferencesStore.Keys.voiceModelActiveDuration
             )
             dictationRuntime.setVoiceModelActiveDuration(voiceModelActiveDuration)
         }
@@ -619,93 +619,93 @@ final class MacAppState: ObservableObject {
     @Published var automaticMicrophoneGainBoost: Bool {
         didSet {
             userDefaults.set(
-                automaticMicrophoneGainBoost, forKey: UserDefaultsKeys.automaticMicrophoneGainBoost)
+                automaticMicrophoneGainBoost, forKey: MacAppPreferencesStore.Keys.automaticMicrophoneGainBoost)
         }
     }
 
     @Published var silenceRemovalEnabled: Bool {
         didSet {
-            userDefaults.set(silenceRemovalEnabled, forKey: UserDefaultsKeys.silenceRemovalEnabled)
+            userDefaults.set(silenceRemovalEnabled, forKey: MacAppPreferencesStore.Keys.silenceRemovalEnabled)
         }
     }
 
     @Published var dynamicNormalizationEnabled: Bool {
         didSet {
             userDefaults.set(
-                dynamicNormalizationEnabled, forKey: UserDefaultsKeys.dynamicNormalizationEnabled)
+                dynamicNormalizationEnabled, forKey: MacAppPreferencesStore.Keys.dynamicNormalizationEnabled)
         }
     }
 
     @Published var noiseSuppressionLevel: Double {
         didSet {
-            userDefaults.set(noiseSuppressionLevel, forKey: UserDefaultsKeys.noiseSuppressionLevel)
+            userDefaults.set(noiseSuppressionLevel, forKey: MacAppPreferencesStore.Keys.noiseSuppressionLevel)
         }
     }
 
     @Published var soundEffectsEnabled: Bool {
         didSet {
-            userDefaults.set(soundEffectsEnabled, forKey: UserDefaultsKeys.soundEffectsEnabled)
+            userDefaults.set(soundEffectsEnabled, forKey: MacAppPreferencesStore.Keys.soundEffectsEnabled)
         }
     }
 
     @Published var soundEffectsVolume: Double {
         didSet {
-            userDefaults.set(soundEffectsVolume, forKey: UserDefaultsKeys.soundEffectsVolume)
+            userDefaults.set(soundEffectsVolume, forKey: MacAppPreferencesStore.Keys.soundEffectsVolume)
         }
     }
 
     @Published var historyRetentionPolicy: HistoryRetentionPolicy {
         didSet {
             userDefaults.set(
-                historyRetentionPolicy.rawValue, forKey: UserDefaultsKeys.historyRetentionPolicy)
+                historyRetentionPolicy.rawValue, forKey: MacAppPreferencesStore.Keys.historyRetentionPolicy)
             pruneHistoryIfNeeded()
         }
     }
 
     @Published var audioRetentionPolicy: AudioRetentionPolicy {
         didSet {
-            userDefaults.set(audioRetentionPolicy.rawValue, forKey: UserDefaultsKeys.audioRetentionPolicy)
+            userDefaults.set(audioRetentionPolicy.rawValue, forKey: MacAppPreferencesStore.Keys.audioRetentionPolicy)
             dictationRuntime.setAudioRetentionPolicy(audioRetentionPolicy)
         }
     }
 
     @Published var autoSendAfterPaste: Bool {
         didSet {
-            userDefaults.set(autoSendAfterPaste, forKey: UserDefaultsKeys.autoSendAfterPaste)
+            userDefaults.set(autoSendAfterPaste, forKey: MacAppPreferencesStore.Keys.autoSendAfterPaste)
         }
     }
 
     @Published var restoreClipboardAfterPaste: Bool {
         didSet {
             userDefaults.set(
-                restoreClipboardAfterPaste, forKey: UserDefaultsKeys.restoreClipboardAfterPaste)
+                restoreClipboardAfterPaste, forKey: MacAppPreferencesStore.Keys.restoreClipboardAfterPaste)
         }
     }
 
     @Published var simulateKeypresses: Bool {
         didSet {
-            userDefaults.set(simulateKeypresses, forKey: UserDefaultsKeys.simulateKeypresses)
+            userDefaults.set(simulateKeypresses, forKey: MacAppPreferencesStore.Keys.simulateKeypresses)
         }
     }
 
     @Published var muteMusicWhileDictating: Bool {
         didSet {
             userDefaults.set(
-                muteMusicWhileDictating, forKey: UserDefaultsKeys.muteMusicWhileDictating)
+                muteMusicWhileDictating, forKey: MacAppPreferencesStore.Keys.muteMusicWhileDictating)
         }
     }
 
     @Published var contextAwarenessMode: ContextAwarenessMode {
         didSet {
             userDefaults.set(
-                contextAwarenessMode.rawValue, forKey: UserDefaultsKeys.contextAwarenessMode)
+                contextAwarenessMode.rawValue, forKey: MacAppPreferencesStore.Keys.contextAwarenessMode)
         }
     }
 
     @Published var dictionaryAutoAddEnabled: Bool {
         didSet {
             userDefaults.set(
-                dictionaryAutoAddEnabled, forKey: UserDefaultsKeys.dictionaryAutoAddEnabled)
+                dictionaryAutoAddEnabled, forKey: MacAppPreferencesStore.Keys.dictionaryAutoAddEnabled)
         }
     }
 
@@ -719,7 +719,7 @@ final class MacAppState: ObservableObject {
     @Published var selectedRemoteProviderID: String? {
         didSet {
             userDefaults.set(
-                selectedRemoteProviderID, forKey: UserDefaultsKeys.selectedRemoteProviderID)
+                selectedRemoteProviderID, forKey: MacAppPreferencesStore.Keys.selectedRemoteProviderID)
             remoteProviderAPIKeyDraft =
                 selectedRemoteProviderID.flatMap {
                     aiRemoteProviderSecretStore.loadAPIKey(providerID: $0)
@@ -754,455 +754,6 @@ final class MacAppState: ObservableObject {
     @Published var updaterConfigured: Bool = false
     @Published var updaterFeedURLText: String = ""
     @Published var isSessionActive: Bool = false
-
-    var menuBarIconName: String {
-        switch recordingStatus {
-        case "Recording":
-            return "mic.fill"
-        case "Error":
-            return "exclamationmark.triangle.fill"
-        default:
-            return "waveform"
-        }
-    }
-
-    var menuBarTitle: String {
-        ""
-    }
-
-    var hotkeyDisplayText: String {
-        selectedHotkey.displayName
-    }
-
-    var holdShortcutDisplayText: String {
-        holdShortcut.displayName
-    }
-
-    var latestDictationText: String {
-        transcriptHistory.first?.text ?? lastTranscript
-    }
-
-    var dictationCapability: DictationCapability {
-        if !onboardingStore.isComplete {
-            return .unavailable
-        }
-        if !isStandardModelInstalled {
-            return .unavailable
-        }
-        if microphonePermissionStatus != .granted {
-            return .unavailable
-        }
-
-        if accessibilityPermissionStatus == .granted {
-            return .fullSystemInsertion
-        }
-
-        return .limitedTranscription
-    }
-
-    var isOnboardingComplete: Bool {
-        onboardingStore.isComplete
-    }
-
-    var isStandardModelInstalled: Bool {
-        installedVoiceModelFileNames.contains(LocalVoiceModelCatalog.defaultModelFileName)
-    }
-
-    var isStandardModelDownloadBusy: Bool {
-        guard
-            let standardModel = voiceModels.first(where: {
-                $0.id == LocalVoiceModelCatalog.defaultModelID
-            })
-        else { return false }
-        return speechModelController.isVoiceModelBusy(standardModel)
-    }
-
-    var dictationBlockedReason: String? {
-        if !onboardingStore.isComplete {
-            return "Einrichtung erforderlich — bitte den Onboarding-Assistenten abschließen."
-        }
-        if !isStandardModelInstalled {
-            return "Standard-Sprachmodell fehlt — bitte im Onboarding oder in den Einstellungen installieren."
-        }
-        return nil
-    }
-
-    var hotkeyHintText: String {
-        switch recordingStatus {
-        case "Recording":
-            return "Diktat stoppen: \(selectedHotkey.displayName)"
-        default:
-            return "Diktat starten: \(selectedHotkey.displayName)"
-        }
-    }
-
-    var hotkeyAdvisory: HotkeyAdvisory? {
-        HotkeyAdvisor.advisory(for: selectedHotkey)
-    }
-
-    var holdShortcutAdvisory: HotkeyAdvisory? {
-        if holdShortcut == selectedHotkey {
-            return HotkeyAdvisory(
-                severity: .critical,
-                title: "Konflikt mit Start/Stop-Shortcut",
-                message:
-                    "Hold-to-dictate und der normale Diktier-Shortcut dürfen nicht dieselbe Kombination verwenden."
-            )
-        }
-        return HotkeyAdvisor.advisory(for: holdShortcut)
-    }
-
-    var cancelShortcutAdvisory: HotkeyAdvisory? {
-        if cancelShortcut == selectedHotkey || cancelShortcut == holdShortcut {
-            return HotkeyAdvisory(
-                severity: .warning,
-                title: "Konflikt mit Diktier-Shortcuts",
-                message:
-                    "Der Abbrechen-Shortcut sollte nicht mit Start/Stopp oder Hold-to-dictate kollidieren."
-            )
-        }
-        return HotkeyAdvisor.advisory(for: cancelShortcut)
-    }
-
-    var modeSwitchShortcutAdvisory: HotkeyAdvisory? {
-        if modeSwitchShortcut == selectedHotkey || modeSwitchShortcut == holdShortcut
-            || modeSwitchShortcut == cancelShortcut
-        {
-            return HotkeyAdvisory(
-                severity: .warning,
-                title: "Konflikt mit anderen Shortcuts",
-                message:
-                    "Der Moduswechsel-Shortcut sollte eine eigene, eindeutige Kombination verwenden."
-            )
-        }
-        return HotkeyAdvisor.advisory(for: modeSwitchShortcut)
-    }
-
-    var statusBadgeText: String {
-        switch recordingStatus {
-        case "Recording":
-            return "Aufnahme läuft"
-        case "Error":
-            return "Fehler"
-        default:
-            return "Bereit"
-        }
-    }
-
-    var statusBadgeColor: Color {
-        switch recordingStatus {
-        case "Recording":
-            return .green
-        case "Error":
-            return .red
-        default:
-            return .secondary
-        }
-    }
-
-    var statusHintText: String {
-        let latestDiagnosticLine = Self.latestDiagnosticLine(from: diagnosticsText)
-        switch recordingStatus {
-        case "Recording":
-            return lastTranscript.isEmpty
-                ? "Mikrofon aktiv – sprich, um Text einzufügen."
-                : "Letztes Transkript: \(Self.summarize(lastTranscript))"
-        case "Error":
-            return Self.stripDiagnosticPrefix(latestDiagnosticLine)
-        default:
-            return lastTranscript.isEmpty
-                ? "Bereit für ein neues Diktat."
-                : "Letztes Transkript: \(Self.summarize(lastTranscript))"
-        }
-    }
-
-    var permissionSummary: String {
-        switch dictationCapability {
-        case .fullSystemInsertion:
-            return "Alle Berechtigungen erteilt."
-        case .limitedTranscription:
-            return
-                "Bedienungshilfen fehlen. Diktate bleiben als Verlauf oder Zwischenablage verfügbar."
-        case .unavailable:
-            let missing = missingPermissionTargets
-            return "Fehlende Berechtigungen: \(missing.joined(separator: ", "))."
-        }
-    }
-
-    /// Kurztext für die Menüleisten-Popup-Zeile (verhindert breite Layouts durch lange Sätze).
-    var menuBarCompactPermissionHint: String {
-        let mic = microphonePermissionStatus != .granted
-        let ax = accessibilityPermissionStatus != .granted
-        switch (mic, ax) {
-        case (true, true):
-            return "Mikrofon & Bedienungshilfen prüfen"
-        case (true, false):
-            return "Mikrofon prüfen"
-        case (false, true):
-            return "Bedienungshilfen prüfen"
-        case (false, false):
-            return ""
-        }
-    }
-
-    var missingPermissionTargets: [String] {
-        var result: [String] = []
-        if microphonePermissionStatus != .granted {
-            result.append("Mikrofon")
-        }
-        if accessibilityPermissionStatus != .granted {
-            result.append("Bedienungshilfen")
-        }
-        return result
-    }
-
-    var hasPermissionProblems: Bool {
-        !missingPermissionTargets.isEmpty
-    }
-
-    var appSupportDirectoryURL: URL {
-        Self.appSupportDirectory()
-    }
-
-    var appSupportDirectoryPathText: String {
-        Self.appSupportDirectory().path
-    }
-
-    var dockVisibilityStatusText: String {
-        showInDock
-            ? "Im Dock sichtbar"
-            : "Nur in der Menüleiste sichtbar"
-    }
-
-    var launchOnLoginStatusText: String {
-        launchOnLoginEnabled
-            ? "Beim Anmelden automatisch starten"
-            : "Nicht beim Anmelden starten"
-    }
-
-    var availableQuickSettingsAIModels: [AIModelDescriptor] {
-        aiModels.filter { $0.quickSettingsEligible && $0.availability.isAvailable }
-    }
-
-    var visibleAIModels: [AIModelDescriptor] {
-        aiModels
-    }
-
-    var selectedAIModel: AIModelDescriptor? {
-        guard let selectedAIModelID else { return nil }
-        return aiModels.first(where: { $0.id == selectedAIModelID })
-    }
-
-    var selectedRemoteProvider: AIRemoteProviderConfiguration? {
-        guard let selectedRemoteProviderID else { return nil }
-        return remoteProviders.first(where: { $0.id == selectedRemoteProviderID })
-    }
-
-    var selectedVoiceProvider: VoiceProviderDescriptor? {
-        voiceProviders.first(where: { $0.id == selectedVoiceProviderID })
-    }
-
-    var visibleVoiceModels: [VoiceModelDescriptor] {
-        voiceModels.filter { $0.providerID == selectedVoiceProviderID }
-    }
-
-    var allVoiceModels: [VoiceModelDescriptor] {
-        voiceModels
-    }
-
-    var visibleSelectableVoiceModels: [VoiceModelDescriptor] {
-        voiceModels
-    }
-
-    var selectedVoiceModel: VoiceModelDescriptor? {
-        voiceModels.first(where: { $0.id == selectedVoiceModelID })
-    }
-
-    var selectedVoiceModelSupportsTranslation: Bool {
-        activeVoiceModel?.supportsTranslationToEnglish ?? false
-    }
-
-    var selectedVoiceModelSupportsLiveTranscription: Bool {
-        activeVoiceModel?.supportsLiveTranscription ?? false
-    }
-
-    var speechTranslationAvailable: Bool {
-        selectedVoiceModelSupportsTranslation
-    }
-
-    var speechTranslationUnavailableReason: String? {
-        guard !speechTranslationAvailable else { return nil }
-        guard let selectedVoiceModel = activeVoiceModel else {
-            return "Kein Speech-Modell ausgewählt."
-        }
-        return
-            "\(selectedVoiceModel.displayName) unterstützt keine lokale Übersetzung nach Englisch."
-    }
-
-    var selectedVoiceModelLanguageOptions: [DictationLanguage] {
-        guard let model = activeVoiceModel ?? selectedVoiceModel else {
-            return [.auto] + DictationLanguage.allCases.filter { $0 != .auto }
-        }
-        let supported = VoiceModelCapabilityPolicy().supportedLanguages(for: model)
-        return supported.filter { $0 == .auto } + supported.filter { $0 != .auto }
-    }
-
-    var menuBarLanguageOptions: [DictationLanguage] {
-        selectedVoiceModelLanguageOptions.filter {
-            $0 == .auto || visibleMenuBarLanguages.contains($0.rawValue) || $0 == selectedLanguage
-        }
-    }
-
-    var selectedVoiceModelLanguageHintText: String? {
-        guard let selectedVoiceModel else { return nil }
-        if let languageCode = selectedVoiceModel.languageCode {
-            let languageName =
-                DictationLanguage(rawValue: languageCode)?.displayName ?? languageCode.uppercased()
-            return
-                "Dieses Modell ist auf \(languageName) festgelegt. Andere Sprachen erfordern einen Modellwechsel."
-        }
-        return nil
-    }
-
-    var selectedLanguageVoiceOverride: VoiceLanguageOverride? {
-        guard selectedLanguage != .auto else { return nil }
-        return voiceLanguageOverrides.first(where: { $0.languageCode == selectedLanguage.rawValue })
-    }
-
-    var effectiveAIProcessingEnabled: Bool {
-        aiProcessingEnabled && (selectedAIModel?.availability.isAvailable ?? false)
-    }
-
-    var availableAIWritingStyles: [AIWritingStyle] {
-        aiFormattingMode.allowedWritingStyles
-    }
-
-    var aiFormattingModeSupportsSalutation: Bool {
-        aiFormattingMode.supportsSalutation
-    }
-
-    /// „Modus“ (Format/Zieltext) nur bei aktiver Aufgabe „Format / Modus“, nicht bei reiner Stil-/Anrede-Aufgabe.
-    var aiShowsModeControls: Bool {
-        aiTaskFormatEnabled
-    }
-
-    var aiShowsWritingStyleControls: Bool {
-        aiTaskToneEnabled
-    }
-
-    var aiShowsSalutationControls: Bool {
-        aiTaskSalutationEnabled && aiFormattingModeSupportsSalutation
-    }
-
-    var aiDerivedRevisionGoal: AIRevisionGoal {
-        if aiTaskFormatEnabled {
-            return .adaptFormat
-        }
-        if aiTaskToneEnabled {
-            return .adjustTone
-        }
-        if aiTaskSalutationEnabled {
-            return .adjustSalutation
-        }
-        return .cleanup
-    }
-
-    var aiProcessingConfiguration: AIProcessingConfiguration {
-        AIProcessingConfiguration(
-            enabled: effectiveAIProcessingEnabled,
-            selectedModelID: selectedAIModelID,
-            applyDuringLiveInsertion: aiProcessingApplyDuringLiveInsertion,
-            applyToFinalResult: aiProcessingApplyToFinalResult,
-            revisionGoal: aiDerivedRevisionGoal,
-            formattingMode: aiFormattingMode,
-            style: aiTaskToneEnabled && availableAIWritingStyles.contains(aiWritingStyle)
-                ? aiWritingStyle : .none,
-            salutation: aiTaskSalutationEnabled && aiFormattingModeSupportsSalutation
-                ? aiSalutation : .none,
-            cleanupEnabled: aiTaskCleanupEnabled,
-            cleanupIntensity: aiCleanupIntensity,
-            toneAdjustmentEnabled: aiTaskToneEnabled,
-            salutationAdjustmentEnabled: aiTaskSalutationEnabled,
-            formatAdaptationEnabled: aiTaskFormatEnabled
-        )
-    }
-
-    var audioProcessingConfiguration: AudioProcessingConfiguration {
-        AudioProcessingConfiguration(
-            inputLevelCompensationEnabled: automaticMicrophoneGainBoost,
-            silenceRemovalEnabled: silenceRemovalEnabled,
-            dynamicNormalizationEnabled: dynamicNormalizationEnabled,
-            noiseSuppressionLevel: Float(noiseSuppressionLevel)
-        )
-    }
-
-    var soundFeedbackConfiguration: SoundFeedbackConfiguration {
-        SoundFeedbackConfiguration(
-            enabled: soundEffectsEnabled,
-            volume: soundEffectsVolume
-        )
-    }
-
-    private enum UserDefaultsKeys {
-        static let streamingEnabled = "wispr.settings.streamingEnabled"
-        static let selectedLanguage = "wispr.settings.selectedLanguage"
-        static let translationOutputMode = "wispr.settings.translationOutputMode"
-        static let visibleMenuBarLanguages = "wispr.settings.visibleMenuBarLanguages"
-        static let performanceProfile = "wispr.settings.performanceProfile"
-        static let autoResolveVoiceModelConflicts = "wispr.settings.autoResolveVoiceModelConflicts"
-        static let selectedVoiceProviderID = "wispr.settings.selectedVoiceProviderID"
-        static let selectedVoiceModelID = "wispr.settings.selectedVoiceModelID"
-        static let voiceLanguageOverrides = "wispr.settings.voiceLanguageOverrides"
-        static let selectedHotkey = "wispr.settings.selectedHotkey"
-        static let toggleShortcutEnabled = "wispr.settings.toggleShortcutEnabled"
-        static let holdToDictateEnabled = "wispr.settings.holdToDictateEnabled"
-        static let holdShortcut = "wispr.settings.holdShortcut"
-        static let cancelShortcutEnabled = "wispr.settings.cancelShortcutEnabled"
-        static let cancelShortcut = "wispr.settings.cancelShortcut"
-        static let modeSwitchShortcutEnabled = "wispr.settings.modeSwitchShortcutEnabled"
-        static let modeSwitchShortcut = "wispr.settings.modeSwitchShortcut"
-        static let finalResultDeliveryMode = "wispr.settings.finalResultDeliveryMode"
-        static let clipboardFallbackWhenNoTarget = "wispr.settings.clipboardFallbackWhenNoTarget"
-        static let liveRewriteScope = "wispr.settings.liveRewriteScope"
-        static let showMenuBarShortcutHints = "wispr.settings.showMenuBarShortcutHints"
-        static let compactMenuBarDesign = "wispr.settings.compactMenuBarDesign"
-        static let showInDock = "wispr.settings.showInDock"
-        static let launchOnLoginEnabled = "wispr.settings.launchOnLoginEnabled"
-        static let automaticallyCheckForUpdates = "wispr.settings.automaticallyCheckForUpdates"
-        static let debugModeEnabled = "wispr.settings.debugModeEnabled"
-        static let aiProcessingEnabled = "wispr.settings.aiProcessingEnabled"
-        static let selectedAIModelID = "wispr.settings.selectedAIModelID"
-        static let aiProcessingApplyDuringLiveInsertion =
-            "wispr.settings.aiProcessing.applyDuringLiveInsertion"
-        static let aiProcessingApplyToFinalResult = "wispr.settings.aiProcessing.applyToFinalResult"
-        static let aiTaskCleanupEnabled = "wispr.settings.aiProcessing.task.cleanup"
-        static let aiTaskToneEnabled = "wispr.settings.aiProcessing.task.tone"
-        static let aiTaskSalutationEnabled = "wispr.settings.aiProcessing.task.salutation"
-        static let aiTaskFormatEnabled = "wispr.settings.aiProcessing.task.format"
-        static let legacyAIProcessingScope = "wispr.settings.aiProcessingScope"
-        static let aiRevisionGoal = "wispr.settings.aiProcessing.revisionGoal"
-        static let aiFormattingMode = "wispr.settings.aiProcessing.formattingMode"
-        static let aiWritingStyle = "wispr.settings.aiWritingStyle"
-        static let aiSalutation = "wispr.settings.aiSalutation"
-        static let aiCleanupIntensity = "wispr.settings.aiProcessing.cleanupIntensity"
-        static let voiceModelActiveDuration = "wispr.settings.ai.voiceModelActiveDuration"
-        static let automaticMicrophoneGainBoost = "wispr.settings.automaticMicrophoneGainBoost"
-        static let silenceRemovalEnabled = "wispr.settings.silenceRemovalEnabled"
-        static let dynamicNormalizationEnabled = "wispr.settings.dynamicNormalizationEnabled"
-        static let noiseSuppressionLevel = "wispr.settings.noiseSuppressionLevel"
-        static let soundEffectsEnabled = "wispr.settings.soundEffectsEnabled"
-        static let soundEffectsVolume = "wispr.settings.soundEffectsVolume"
-        static let historyRetentionPolicy = "wispr.settings.historyRetentionPolicy"
-        static let audioRetentionPolicy = "wispr.settings.audioRetentionPolicy"
-        static let autoSendAfterPaste = "wispr.settings.autoSendAfterPaste"
-        static let restoreClipboardAfterPaste = "wispr.settings.restoreClipboardAfterPaste"
-        static let simulateKeypresses = "wispr.settings.simulateKeypresses"
-        static let muteMusicWhileDictating = "wispr.settings.muteMusicWhileDictating"
-        static let contextAwarenessMode = "wispr.settings.contextAwarenessMode"
-        static let dictionaryAutoAddEnabled = "wispr.settings.dictionaryAutoAddEnabled"
-        static let remoteProviders = "wispr.settings.ai.remoteProviders"
-        static let selectedRemoteProviderID = "wispr.settings.ai.selectedRemoteProviderID"
-    }
 
     private let userDefaults: UserDefaults
     private let preferencesStore: MacAppPreferencesStore
@@ -1880,7 +1431,7 @@ final class MacAppState: ObservableObject {
         }
         if filtered != visibleMenuBarLanguages {
             visibleMenuBarLanguages = filtered
-            userDefaults.set(filtered, forKey: UserDefaultsKeys.visibleMenuBarLanguages)
+            userDefaults.set(filtered, forKey: MacAppPreferencesStore.Keys.visibleMenuBarLanguages)
         }
     }
 
@@ -2097,28 +1648,6 @@ final class MacAppState: ObservableObject {
         return formatter.string(from: date)
     }
 
-    private static func summarize(_ text: String, limit: Int = 120) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > limit else {
-            return trimmed
-        }
-        return "\(trimmed.prefix(limit))…"
-    }
-
-    private static func stripDiagnosticPrefix(_ diagnostic: String) -> String {
-        guard let closingBracket = diagnostic.firstIndex(of: "]") else {
-            return diagnostic
-        }
-        let nextIndex = diagnostic.index(after: closingBracket)
-        return diagnostic[nextIndex...].trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func latestDiagnosticLine(from diagnostics: String) -> String {
-        diagnostics
-            .split(separator: "\n", omittingEmptySubsequences: true)
-            .last
-            .map(String.init) ?? diagnostics
-    }
 
 }
 

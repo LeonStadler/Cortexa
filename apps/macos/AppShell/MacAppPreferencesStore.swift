@@ -134,7 +134,7 @@ struct MacAppPreferencesStore {
                 1,
                 max(0, userDefaults.object(forKey: Keys.aiCleanupIntensity) as? Double ?? 0.5)
             ),
-            voiceModelActiveDuration: enumValue(Keys.voiceModelActiveDuration, default: .oneMinute),
+            voiceModelActiveDuration: loadVoiceModelActiveDuration(),
             automaticMicrophoneGainBoost: bool(Keys.automaticMicrophoneGainBoost, default: false),
             silenceRemovalEnabled: bool(Keys.silenceRemovalEnabled, default: false),
             dynamicNormalizationEnabled: bool(Keys.dynamicNormalizationEnabled, default: false),
@@ -246,6 +246,20 @@ struct MacAppPreferencesStore {
         return min(100, max(0, steppedSoundVolume))
     }
 
+    private func loadVoiceModelActiveDuration() -> VoiceModelActiveDuration {
+        if let rawValue = userDefaults.string(forKey: Keys.voiceModelActiveDuration),
+            let duration = VoiceModelActiveDuration(rawValue: rawValue)
+        {
+            return duration
+        }
+        if let rawValue = userDefaults.string(forKey: Keys.legacyVoiceModelActiveDuration),
+            let duration = VoiceModelActiveDuration(rawValue: rawValue)
+        {
+            return duration
+        }
+        return .oneMinute
+    }
+
     internal enum Keys {
         static let streamingEnabled = "wispr.settings.streamingEnabled"
         static let selectedLanguage = "wispr.settings.selectedLanguage"
@@ -288,7 +302,8 @@ struct MacAppPreferencesStore {
         static let aiWritingStyle = "wispr.settings.aiWritingStyle"
         static let aiSalutation = "wispr.settings.aiSalutation"
         static let aiCleanupIntensity = "wispr.settings.aiProcessing.cleanupIntensity"
-        static let voiceModelActiveDuration = "wispr.settings.voiceModelActiveDuration"
+        static let voiceModelActiveDuration = "wispr.settings.ai.voiceModelActiveDuration"
+        static let legacyVoiceModelActiveDuration = "wispr.settings.voiceModelActiveDuration"
         static let automaticMicrophoneGainBoost = "wispr.settings.automaticMicrophoneGainBoost"
         static let silenceRemovalEnabled = "wispr.settings.silenceRemovalEnabled"
         static let dynamicNormalizationEnabled = "wispr.settings.dynamicNormalizationEnabled"

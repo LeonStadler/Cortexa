@@ -64,5 +64,39 @@ final class MacAppPreferencesStoreTests: XCTestCase {
         XCTAssertFalse(snapshot.autoResolveVoiceModelConflicts)
         XCTAssertEqual(snapshot.audioRetentionPolicy, .immediately)
     }
+
+    func testVoiceModelActiveDurationLoadsCanonicalPersistedKey() {
+        let defaultsName = "MacAppPreferencesStoreTests.voiceDuration.\(UUID().uuidString)"
+        let userDefaults = UserDefaults(suiteName: defaultsName)!
+        defer { userDefaults.removePersistentDomain(forName: defaultsName) }
+
+        userDefaults.set(
+            VoiceModelActiveDuration.fifteenMinutes.rawValue,
+            forKey: MacAppPreferencesStore.Keys.voiceModelActiveDuration
+        )
+
+        let snapshot = MacAppPreferencesStore(userDefaults: userDefaults).loadInitialState(
+            currentLaunchOnLoginEnabled: false
+        )
+
+        XCTAssertEqual(snapshot.voiceModelActiveDuration, .fifteenMinutes)
+    }
+
+    func testVoiceModelActiveDurationLoadsLegacyPreferenceWhenCanonicalKeyIsUnset() {
+        let defaultsName = "MacAppPreferencesStoreTests.legacyVoiceDuration.\(UUID().uuidString)"
+        let userDefaults = UserDefaults(suiteName: defaultsName)!
+        defer { userDefaults.removePersistentDomain(forName: defaultsName) }
+
+        userDefaults.set(
+            VoiceModelActiveDuration.fiveMinutes.rawValue,
+            forKey: MacAppPreferencesStore.Keys.legacyVoiceModelActiveDuration
+        )
+
+        let snapshot = MacAppPreferencesStore(userDefaults: userDefaults).loadInitialState(
+            currentLaunchOnLoginEnabled: false
+        )
+
+        XCTAssertEqual(snapshot.voiceModelActiveDuration, .fiveMinutes)
+    }
 }
 #endif
