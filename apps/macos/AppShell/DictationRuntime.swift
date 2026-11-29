@@ -377,9 +377,7 @@ final class DictationRuntime: @unchecked Sendable {
     private var audioJournalFinishTask: Task<Void, Error>?
     private let audioJournalBatchSampleCount = 16_000
 
-    private let audioEngine = AVAudioEngine()
-    private var captureBufferGate: AudioCaptureBufferGate?
-    private var converter: AVAudioConverter?
+    private let audioCaptureService = AVAudioCaptureService()
     private var audioPreprocessor = AudioPreprocessor()
     private let sessionState = SynchronizedSessionState()
     private var runningLocale: Locale = Locale(identifier: "de_DE")
@@ -1145,13 +1143,6 @@ final class DictationRuntime: @unchecked Sendable {
         audioJournalBuffer.removeAll(keepingCapacity: true)
     }
 
-    private func flushAudioConverterTail() throws {
-        guard let converter, withSessionLock({ audioJournalWriter != nil }) else { return }
-        let tail = try drainCapturedAudio(converter: converter)
-        if !tail.isEmpty { try appendToAudioJournal(tail) }
-        self.converter = nil
-    }
-
     private func appendToAudioJournal(_ samples: [Float]) throws {
         guard let writer = withSessionLock({ audioJournalWriter }) else {
             throw PCMJournalWriterError.writerClosed
@@ -1186,7 +1177,6 @@ final class DictationRuntime: @unchecked Sendable {
                                 return
                             }
                             do {
-                                try self.flushAudioConverterTail()
                                 try self.flushAudioJournalBuffer()
                                 continuation.resume()
                             } catch {
@@ -1522,13 +1512,14 @@ final class DictationRuntime: @unchecked Sendable {
         } catch {
             publishDiagnostic("Diktatstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
         }
-        stopAudioCapture()
+        do {
+            try stopAudioCapture()
+        } catch {
+            publishDiagnostic("Audioaufnahme konnte nicht vollständig abgeschlossen werden: \(error.localizedDescription)")
+        }
         processQueue.sync {}
         do {
-            try processQueue.sync {
-                try flushAudioConverterTail()
-                try flushAudioJournalBuffer()
-            }
+            try processQueue.sync { try flushAudioJournalBuffer() }
         } catch {
             publishDiagnostic("Gesichertes Audio konnte nicht vollständig geschrieben werden: \(error.localizedDescription)")
         }
@@ -1712,7 +1703,11 @@ final class DictationRuntime: @unchecked Sendable {
                 publishDiagnostic(
                     "Recording (\(modeText), \(options.language.displayName)\(translationText))")
             } catch is CancellationError {
-                stopAudioCapture()
+                do {
+                    try stopAudioCapture()
+                } catch {
+                    publishDiagnostic("Audioaufnahme konnte beim Abbruch nicht vollständig abgeschlossen werden: \(error.localizedDescription)")
+                }
                 do {
                     try updateDurableState(
                         jobState: .interrupted,
@@ -1740,7 +1735,7 @@ final class DictationRuntime: @unchecked Sendable {
         do {
             publishDebug("dictation.stop.begin")
             guard handleSessionEvent(.stopRequested(sessionID: sessionID)) == .applied else { return }
-            stopAudioCapture()
+            try stopAudioCapture()
             try await finishAudioJournal()
             try ensureSessionActive(sessionID)
             try updateDurableState(
@@ -2140,117 +2135,54 @@ final class DictationRuntime: @unchecked Sendable {
         guard let sessionID = sessionState.snapshot().sessionID else {
             throw DictationRuntimeError.invalidAudioPipeline
         }
-        let input = audioEngine.inputNode
-        let inputFormat = input.inputFormat(forBus: 0)
-
-        guard
-            let targetFormat = AVAudioFormat(
-                commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false
-            )
-        else {
-            throw DictationRuntimeError.invalidAudioPipeline
-        }
-
-        converter = AVAudioConverter(from: inputFormat, to: targetFormat)
-        guard converter != nil else {
-            throw DictationRuntimeError.invalidAudioPipeline
-        }
-
-        let bufferGate = AudioCaptureBufferGate(maximumFrames: max(1024, Int(inputFormat.sampleRate * 2)))
-        withSessionLock { captureBufferGate = bufferGate }
-        input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+        audioCaptureService.onChunk = { [weak self] chunk in
             guard let self else { return }
-            let frames = Int(buffer.frameLength)
-            guard frames > 0 else { return }
-            switch bufferGate.reserve(frames: frames) {
-            case .closed:
-                return
-            case .overflow:
-                Task { [weak self] in
-                    self?.abortSession(reason: "Audioverarbeitung überlastet; das gesicherte Diktat bleibt zur Wiederherstellung erhalten.",
-                                       requiredActiveSession: sessionID)
-                }
-                return
-            case .accepted:
-                break
-            }
-            defer { bufferGate.submissionFinished() }
-            let ownedBuffer: AVAudioPCMBuffer
-            do {
-                ownedBuffer = try copyCapturedAudio(buffer)
-            } catch {
-                bufferGate.release(frames: frames)
-                if bufferGate.close() {
-                    Task { [weak self] in
-                        self?.abortSession(reason: error.localizedDescription, requiredActiveSession: sessionID)
-                    }
-                }
-                return
-            }
-            self.processQueue.async { [weak self] in
-                defer { bufferGate.release(frames: frames) }
-                guard let self, self.sessionState.snapshot().sessionID == sessionID else { return }
-                self.handleAudioBuffer(
-                    ownedBuffer, inputFormat: inputFormat, targetFormat: targetFormat)
+            self.processQueue.sync {
+                guard self.sessionState.snapshot().sessionID == sessionID else { return }
+                self.handleAudioSamples(chunk.pcm16kMonoFloat)
             }
         }
-
-        audioEngine.prepare()
-        try audioEngine.start()
-        publishDebug(
-            "audio.capture.started inputRate=\(Int(inputFormat.sampleRate)) targetRate=\(Int(targetFormat.sampleRate))"
-        )
+        audioCaptureService.onInterruption = { [weak self] event in
+            let reason: String
+            switch event {
+            case .began(let message): reason = message
+            case .ended: reason = "Audioaufnahme wurde unterbrochen."
+            case .routeChanged(let message): reason = message
+            }
+            Task { [weak self] in
+                self?.abortSession(
+                    reason: "Audioaufnahme fehlgeschlagen: \(reason)",
+                    requiredActiveSession: sessionID)
+            }
+        }
+        try audioCaptureService.start()
+        publishDebug("audio.capture.started sampleRate=16000 channels=1")
     }
 
-    private func stopAudioCapture() {
-        let bufferGate = withSessionLock { captureBufferGate }
-        bufferGate?.closeAndWaitForSubmissions()
-        audioEngine.inputNode.removeTap(onBus: 0)
-        audioEngine.stop()
+    private func stopAudioCapture() throws {
+        try audioCaptureService.stop()
         publishDebug("audio.capture.stopped")
     }
 
-    private func handleAudioBuffer(
-        _ buffer: AVAudioPCMBuffer, inputFormat: AVAudioFormat, targetFormat: AVAudioFormat
-    ) {
+    private func handleAudioSamples(_ audioSamples: [Float]) {
         let sessionSnapshot = sessionState.snapshot()
         let isCurrentlyRunning = isRunning(state: sessionSnapshot.state)
-        guard let converter else { return }
-
-        let converted: AVAudioPCMBuffer
-        do {
-            converted = try convertCapturedAudio(
-                buffer, inputFormat: inputFormat, targetFormat: targetFormat, converter: converter)
-        } catch {
-            if let sessionID = sessionSnapshot.sessionID {
-                abortSession(reason: error.localizedDescription, requiredActiveSession: sessionID)
-            }
-            return
-        }
-
-        guard converted.frameLength > 0 else { return }
-        guard let channelData = converted.floatChannelData?.pointee else {
-            if let sessionID = sessionSnapshot.sessionID {
-                abortSession(reason: DictationRuntimeError.audioBufferUnavailable.localizedDescription,
-                             requiredActiveSession: sessionID)
-            }
-            return
-        }
-
-        let frameCount = Int(converted.frameLength)
-        let audioSamples = Array(UnsafeBufferPointer(start: channelData, count: frameCount))
+        guard !audioSamples.isEmpty else { return }
         if withSessionLock({ audioJournalWriter != nil }) {
             do {
                 try appendToAudioJournal(audioSamples)
             } catch {
-                abortSession(reason: "Audio journal could not accept captured audio: \(error.localizedDescription)")
+                Task { [weak self] in
+                    self?.abortSession(
+                        reason: "Audio journal could not accept captured audio: \(error.localizedDescription)",
+                        requiredActiveSession: sessionSnapshot.sessionID)
+                }
                 return
             }
         }
         guard isCurrentlyRunning else { return }
 
-        updateSpeechActivityState(channelData: channelData, frameCount: frameCount)
+        updateSpeechActivityState(samples: audioSamples)
         let audioConfiguration = withSessionLock {
             currentOptions?.audioProcessing ?? AudioProcessingConfiguration()
         }
@@ -2274,17 +2206,22 @@ final class DictationRuntime: @unchecked Sendable {
                 _ = handleSessionEvent(
                     .audioInterrupted(sessionID: sessionID, reason: error.localizedDescription))
             }
-            abortSession(reason: "Audio push failed: \(error.localizedDescription)")
+            Task { [weak self] in
+                self?.abortSession(
+                    reason: "Audio push failed: \(error.localizedDescription)",
+                    requiredActiveSession: sessionSnapshot.sessionID)
+            }
         }
     }
 
-    private func updateSpeechActivityState(channelData: UnsafePointer<Float>, frameCount: Int) {
+    private func updateSpeechActivityState(samples: [Float]) {
+        let frameCount = samples.count
         guard frameCount > 0 else { return }
 
         var sumSquares: Float = 0
         var peak: Float = 0
         for index in 0..<frameCount {
-            let sample = channelData[index]
+            let sample = samples[index]
             sumSquares += sample * sample
             peak = max(peak, abs(sample))
         }
@@ -3076,6 +3013,11 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func cleanupSession() {
         publishDebug("dictation.cleanup.begin")
+        do {
+            try stopAudioCapture()
+        } catch {
+            publishDiagnostic("Audioaufnahme konnte beim Aufräumen nicht vollständig abgeschlossen werden: \(error.localizedDescription)")
+        }
         let tasksToCancel = withSessionLock { () -> (Task<Void, Never>?, Task<Void, Never>?, UInt64) in
             let startTask = self.startTask
             let pendingTask = self.pendingStreamingInsertionTask
@@ -3103,9 +3045,6 @@ final class DictationRuntime: @unchecked Sendable {
         tasksToCancel.0?.cancel()
         tasksToCancel.1?.cancel()
         notifyLiveCoordinatorOfInvalidation(before: tasksToCancel.2)
-        stopAudioCapture()
-        audioEngine.reset()
-        converter = nil
         audioPreprocessor.reset()
         speechRecognitionEngine.resetStreaming()
         resumeMediaPlaybackBestEffort()

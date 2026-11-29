@@ -26,10 +26,10 @@ Cortexa is an offline-first dictation/transcription product for Apple platforms.
 
 2. `AudioCore`
 
-- AVAudioEngine capture
-- 16k mono normalized chunk output
-- interruption and route change signals
-- optional app-level preprocessing for input level compensation, silence removal, dynamic normalization, and adjustable noise suppression
+- `AVAudioCaptureService` owns AVAudioEngine capture, safe tap-buffer copies, serial 16-kHz mono conversion and converter-tail delivery
+- Pending capture audio is bounded to two seconds of source frames; overload reports an interruption and stops accepting new buffers
+- The runtime consumes chunks synchronously on its processing queue so journal writes, preprocessing, and ASR push remain ordered under that bound
+- Optional app-level preprocessing handles input level compensation, silence removal, dynamic normalization, and adjustable noise suppression
 
 3. `SessionCore`
 
