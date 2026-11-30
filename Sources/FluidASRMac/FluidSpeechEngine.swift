@@ -99,7 +99,6 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
         try locked {
             guard manager != nil else { throw ASREngineError.modelNotLoaded }
             guard !running else { throw ASREngineError.engineAlreadyRunning }
-            guard !decoding else { throw ASREngineError.engineBusy }
             generation &+= 1
             running = true
             audio = FluidStreamingAudioBuffer(retention: retention)
@@ -162,9 +161,12 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
                 if locked({ running && generation == snapshot.2 }) { onFailure?(error) }
             }
             let shouldScheduleNext = locked {
-                guard generation == snapshot.2 else { return false }
                 decoding = false
-                return !failed && running && audio.shouldDecode
+                guard running && audio.shouldDecode else { return false }
+                // A reset invalidates callbacks but cannot preempt native inference. Drain that
+                // decode before starting work from the newer stream generation.
+                guard generation == snapshot.2 else { return true }
+                return !failed
             }
             if shouldScheduleNext { schedulePartial() }
         }
