@@ -15,7 +15,7 @@ Cortexa is an offline-first dictation/transcription product for Apple platforms.
 1. `ASRCore`
 
 - runtime-neutral engine lifecycle and model capability contracts
-- runtime adapter factory for Whisper.cpp, FluidAudio and NeMo-Speech.cpp
+- model catalogue with runtime identity and capability declarations; macOS adapters implement the shared protocol
 - model registry/checksum verification
 - bundled runtime installer (app resources -> local app-support runtime)
 - local speech-model catalog with explicit provider/model descriptors, install state, and per-language selection
@@ -64,6 +64,7 @@ Cortexa is an offline-first dictation/transcription product for Apple platforms.
 8. `AppShell`
 
 - macOS menu bar app + settings
+- `SpeechRecognitionRuntimeController` owns the current ASR engine, prepare generation, loaded-model state, callback binding and release; `DictationRuntime` retains session policy and synchronously ordered audio delivery
 - iOS host app + keyboard extension shell
 - current macOS shell includes runtime install bootstrap, permission deep-links,
   snippet persistence/import/export UI, personal dictionary persistence/import/export UI,

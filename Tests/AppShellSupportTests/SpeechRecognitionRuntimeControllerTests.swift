@@ -1,0 +1,207 @@
+import ASRCore
+import XCTest
+@testable import AppShellSupport
+
+final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
+    func testConcurrentIdenticalPrepareSharesTheInFlightEngineLoad() async throws {
+        let engine = RuntimeControllerTestEngine {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let controller = SpeechRecognitionRuntimeController(
+            initialEngine: engine,
+            initialRuntime: .whisperCpp,
+            engineFactory: { _ in RuntimeControllerTestEngine() }
+        )
+        let config = makeConfig(modelID: "whisper.standard")
+        let sessionID = UUID()
+        let first = Task {
+            try await controller.prepare(
+                modelAt: URL(fileURLWithPath: "/models/standard.bin"),
+                config: config,
+                runtime: .whisperCpp,
+                sessionID: sessionID,
+                isSessionCurrent: { true },
+                onEvent: { _ in })
+        }
+        try await Task.sleep(nanoseconds: 10_000_000)
+        let second = Task {
+            try await controller.prepare(
+                modelAt: URL(fileURLWithPath: "/models/standard.bin"),
+                config: config,
+                runtime: .whisperCpp,
+                sessionID: sessionID,
+                isSessionCurrent: { true },
+                onEvent: { _ in })
+        }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(engine.prepareCount, 1)
+        try await first.value
+        try await second.value
+        XCTAssertEqual(engine.prepareCount, 1)
+    }
+
+    func testRuntimeSwitchReleasesOldEngineAndRejectsLateCallback() async throws {
+        let whisper = RuntimeControllerTestEngine()
+        let fluid = RuntimeControllerTestEngine()
+        let controller = SpeechRecognitionRuntimeController(
+            initialEngine: whisper,
+            initialRuntime: .whisperCpp,
+            engineFactory: { runtime in
+                guard runtime == .fluidAudio else { return RuntimeControllerTestEngine() }
+                return fluid
+            }
+        )
+        let originalSession = UUID()
+        let receivedEvents = LockedRuntimeEvents()
+        try await controller.prepare(
+            modelAt: URL(fileURLWithPath: "/models/standard.bin"),
+            config: makeConfig(modelID: "whisper.standard"),
+            runtime: .whisperCpp,
+            sessionID: originalSession,
+            isSessionCurrent: { true },
+            onEvent: { receivedEvents.append($0) })
+        let latePartial = try XCTUnwrap(whisper.onPartial)
+
+        try await controller.prepare(
+            modelAt: URL(fileURLWithPath: "/models/phonon.mlmodelc"),
+            config: makeConfig(modelID: "fermion.phonon2"),
+            runtime: .fluidAudio,
+            sessionID: UUID(),
+            isSessionCurrent: { true },
+            onEvent: { receivedEvents.append($0) })
+
+        XCTAssertTrue(whisper.wasReleased)
+        let currentEngine = controller.currentEngine()
+        XCTAssertTrue(currentEngine === fluid)
+        latePartial(PartialTranscript(text: "stale", sequenceNumber: 1))
+        XCTAssertTrue(receivedEvents.values.isEmpty)
+    }
+
+    func testCancelledSupersededPrepareDoesNotReplaceNewerEngine() async throws {
+        let slowWhisper = RuntimeControllerTestEngine {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let fluid = RuntimeControllerTestEngine()
+        let controller = SpeechRecognitionRuntimeController(
+            initialEngine: slowWhisper,
+            initialRuntime: .whisperCpp,
+            engineFactory: { runtime in
+                runtime == .fluidAudio ? fluid : RuntimeControllerTestEngine()
+            }
+        )
+        let first = Task {
+            try await controller.prepare(
+                modelAt: URL(fileURLWithPath: "/models/standard.bin"),
+                config: makeConfig(modelID: "whisper.standard"),
+                runtime: .whisperCpp,
+                sessionID: UUID(),
+                isSessionCurrent: { true },
+                onEvent: { _ in })
+        }
+        try await Task.sleep(nanoseconds: 10_000_000)
+        let second = Task {
+            try await controller.prepare(
+                modelAt: URL(fileURLWithPath: "/models/phonon.mlmodelc"),
+                config: makeConfig(modelID: "fermion.phonon2"),
+                runtime: .fluidAudio,
+                sessionID: UUID(),
+                isSessionCurrent: { true },
+                onEvent: { _ in })
+        }
+        do {
+            try await first.value
+            XCTFail("The superseded preparation should be cancelled.")
+        } catch is CancellationError {
+        }
+        try await second.value
+        XCTAssertTrue(slowWhisper.wasReleased)
+        let currentEngine = controller.currentEngine()
+        XCTAssertTrue(currentEngine === fluid)
+    }
+
+    private func makeConfig(modelID: String) -> ASRConfig {
+        ASRConfig(
+            languageHint: "en",
+            modelID: modelID,
+            latencyProfile: .streaming)
+    }
+}
+
+private final class RuntimeControllerTestEngine: SpeechRecognitionEngine, @unchecked Sendable {
+    var onFailure: ((Error) -> Void)?
+    var onDiagnostic: ((String) -> Void)?
+    var onPartial: ((PartialTranscript) -> Void)?
+    var onFinalSegment: ((FinalSegment) -> Void)?
+
+    private let lock = NSLock()
+    private let prepareOperation: @Sendable () async throws -> Void
+    private var storedPrepareCount = 0
+    private var storedWasReleased = false
+
+    var prepareCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedPrepareCount
+    }
+
+    var wasReleased: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedWasReleased
+    }
+
+    init(prepareOperation: @escaping @Sendable () async throws -> Void = {}) {
+        self.prepareOperation = prepareOperation
+    }
+
+    func prepare(modelAt path: URL, config: ASRConfig) async throws {
+        incrementPrepareCount()
+        try await prepareOperation()
+    }
+
+    private func incrementPrepareCount() {
+        lock.lock()
+        storedPrepareCount += 1
+        lock.unlock()
+    }
+
+    func startStreaming() throws {}
+    func pushAudioPCM16kMono(_ buffer: UnsafePointer<Float>, frameCount: Int) throws {}
+    func finishStreamingForFileTranscription() async throws {}
+    func stopStreaming() async throws -> FinalTranscript {
+        FinalTranscript(text: "", segments: [], language: nil)
+    }
+    func resetStreaming() {}
+    func cancelStreaming() {}
+
+    func releaseResources() {
+        lock.lock()
+        storedWasReleased = true
+        lock.unlock()
+    }
+
+    func transcribeFile(url: URL) async throws -> FinalTranscript {
+        FinalTranscript(text: "", segments: [], language: nil)
+    }
+
+    func transcribeFile(url: URL, configuration: ASRConfig) async throws -> FinalTranscript {
+        try await transcribeFile(url: url)
+    }
+}
+
+private final class LockedRuntimeEvents: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedValues: [SpeechRecognitionRuntimeEvent] = []
+
+    var values: [SpeechRecognitionRuntimeEvent] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedValues
+    }
+
+    func append(_ event: SpeechRecognitionRuntimeEvent) {
+        lock.lock()
+        storedValues.append(event)
+        lock.unlock()
+    }
+}
