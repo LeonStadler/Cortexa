@@ -31,6 +31,26 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertEqual(state.accessibilityPermissionStatus, .denied)
     }
 
+    func testStartupMaintenanceFailureDoesNotSkipLaterStepsAndProjectsDiagnostics() {
+        let runtime = StubDictationRuntime()
+        runtime.pendingDeletionCleanupError = NSError(
+            domain: "startup-test",
+            code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "pending deletion cleanup failed"])
+        runtime.orphanedAudioCount = 2
+        runtime.interruptedJobIDs = [UUID()]
+
+        let state = makeState(runtime: runtime)
+
+        XCTAssertEqual(
+            runtime.startupMaintenanceOrder,
+            ["pending-deletions", "orphaned-audio", "retention", "interrupted-jobs"])
+        XCTAssertEqual(runtime.appliedAudioRetentionPolicy, .immediately)
+        XCTAssertTrue(state.diagnosticsText.contains("pending deletion cleanup failed"))
+        XCTAssertTrue(state.diagnosticsText.contains("2 verwaiste Audioartefakte wurden beim Start entfernt."))
+        XCTAssertTrue(state.diagnosticsText.contains("1 unterbrochene Diktate sind für eine manuelle Wiederaufnahme gesichert."))
+    }
+
     func testRequestAccessibilityAccessPromptsWithoutOpeningSettingsWhenDenied() async throws {
         let permissions = StubPermissionController(
             microphone: .granted,
@@ -483,19 +503,38 @@ private final class StubDictationRuntime: DictationRuntimeControlling {
     private(set) var promptAccessibilityTrustCallCount = 0
     private(set) var importedHistoryEntries: [TranscriptHistoryEntry] = []
     private(set) var deletedHistoryJobIDs: [UUID] = []
+    var pendingDeletionCleanupError: Error?
+    var pendingDeletionIDs: [UUID] = []
+    var orphanedAudioCount = 0
+    var interruptedJobIDs: [UUID] = []
+    private(set) var startupMaintenanceOrder: [String] = []
+    private(set) var appliedAudioRetentionPolicy: AudioRetentionPolicy?
 
     func releaseModelBeforeRemoval(modelID: String) throws {}
     func deleteHistoryJob(id: UUID) throws { deletedHistoryJobIDs.append(id) }
-    func markOrphanedJobsInterrupted() throws -> [UUID] { [] }
+    func markOrphanedJobsInterrupted() throws -> [UUID] {
+        startupMaintenanceOrder.append("interrupted-jobs")
+        return interruptedJobIDs
+    }
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary] { [] }
     func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] { importedHistoryEntries }
     func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int {
         importedHistoryEntries = entries
         return entries.count
     }
-    func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {}
-    func cleanupPendingJobDeletions() throws -> [UUID] { [] }
-    func cleanupOrphanedAudioArtifacts() throws -> Int { 0 }
+    func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {
+        startupMaintenanceOrder.append("retention")
+        appliedAudioRetentionPolicy = policy
+    }
+    func cleanupPendingJobDeletions() throws -> [UUID] {
+        startupMaintenanceOrder.append("pending-deletions")
+        if let pendingDeletionCleanupError { throw pendingDeletionCleanupError }
+        return pendingDeletionIDs
+    }
+    func cleanupOrphanedAudioArtifacts() throws -> Int {
+        startupMaintenanceOrder.append("orphaned-audio")
+        return orphanedAudioCount
+    }
     func reprocessDictation(jobID: UUID) async throws {}
     func finishDictationAndPrepareForTermination() async {}
     func saveDictationAndPrepareForTermination() async { cancel() }
