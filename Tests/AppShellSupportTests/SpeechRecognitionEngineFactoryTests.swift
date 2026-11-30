@@ -1,9 +1,10 @@
 import ASRCore
+import FluidASRMac
 import XCTest
 @testable import AppShellSupport
 
 final class SpeechRecognitionEngineFactoryTests: XCTestCase {
-    func testBackendResolutionUsesCatalogRuntimeMetadata() throws {
+    func testFactoryUsesCatalogRuntimeMetadata() throws {
         let whisper = try XCTUnwrap(LocalVoiceModelCatalog.model(id: "whisper.standard"))
         let nemo = try XCTUnwrap(
             LocalVoiceModelCatalog.model(id: "parakeet.multilingual", includeParakeet: true)
@@ -15,18 +16,13 @@ final class SpeechRecognitionEngineFactoryTests: XCTestCase {
             LocalVoiceModelCatalog.model(id: "moondream.parakeet-redux", includeParakeet: true)
         )
 
-        XCTAssertEqual(try SpeechRecognitionEngineFactory.backend(for: whisper), .whisperCpp)
-        XCTAssertEqual(try SpeechRecognitionEngineFactory.backend(for: nemo), .nemoSpeech)
-        XCTAssertEqual(try SpeechRecognitionEngineFactory.backend(for: phonon), .fluidAudio)
-        XCTAssertEqual(try SpeechRecognitionEngineFactory.backend(for: redux), .fluidAudio)
+        XCTAssertTrue(try SpeechRecognitionEngineFactory.make(for: whisper) is WhisperCppEngine)
+        XCTAssertTrue(try SpeechRecognitionEngineFactory.make(for: nemo) is NemoSpeechEngine)
+        XCTAssertTrue(try SpeechRecognitionEngineFactory.make(for: phonon) is FluidSpeechEngine)
+        XCTAssertTrue(try SpeechRecognitionEngineFactory.make(for: redux) is FluidSpeechEngine)
     }
 
-    func testFactoryUsesDedicatedNeMoAdapter() {
-        XCTAssertTrue(SpeechRecognitionEngineFactory.make(for: .nemoSpeech) is NemoSpeechEngine)
-        XCTAssertTrue(SpeechRecognitionEngineFactory.make(for: .whisperCpp) is WhisperCppEngine)
-    }
-
-    func testBackendResolutionRejectsUnknownRuntime() {
+    func testFactoryRejectsUnknownRuntime() {
         let model = VoiceModelDescriptor(
             id: "future-model",
             providerID: "future-provider",
@@ -41,7 +37,7 @@ final class SpeechRecognitionEngineFactoryTests: XCTestCase {
             runtimeID: "future-runtime"
         )
 
-        XCTAssertThrowsError(try SpeechRecognitionEngineFactory.backend(for: model)) { error in
+        XCTAssertThrowsError(try SpeechRecognitionEngineFactory.make(for: model)) { error in
             guard case ASREngineError.backendUnavailable(let reason) = error else {
                 return XCTFail("Expected a typed backendUnavailable error, got \(error)")
             }
@@ -49,7 +45,7 @@ final class SpeechRecognitionEngineFactoryTests: XCTestCase {
         }
     }
 
-    func testBackendResolutionRejectsMissingRuntimeForNonWhisperProvider() {
+    func testFactoryRejectsMissingRuntimeForNonWhisperProvider() {
         let model = VoiceModelDescriptor(
             id: "unregistered-model",
             providerID: "future-provider",
@@ -63,7 +59,7 @@ final class SpeechRecognitionEngineFactoryTests: XCTestCase {
             installState: .unavailable
         )
 
-        XCTAssertThrowsError(try SpeechRecognitionEngineFactory.backend(for: model)) { error in
+        XCTAssertThrowsError(try SpeechRecognitionEngineFactory.make(for: model)) { error in
             guard case ASREngineError.backendUnavailable(let reason) = error else {
                 return XCTFail("Expected a typed backendUnavailable error, got \(error)")
             }

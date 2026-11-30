@@ -31,7 +31,6 @@ final class ParakeetIntegrationSmokeTests: XCTestCase {
         let config = ASRConfig(
             languageHint: "auto",
             modelID: "parakeet.multilingual",
-            backend: .nemoSpeech,
             maximumRecordingDurationSeconds: 24 * 60,
             latencyProfile: .quality
         )

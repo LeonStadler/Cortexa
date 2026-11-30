@@ -1,12 +1,5 @@
 import Foundation
 
-public enum ASRBackend: String, Sendable, Codable {
-    case whisperCpp
-    case fluidAudio
-    case coreMLHybrid
-    case nemoSpeech
-}
-
 public enum LatencyProfile: String, Sendable, Codable {
     case streaming
     case quality
@@ -22,7 +15,6 @@ public struct ASRConfig: Sendable, Codable, Equatable {
     public let initialPrompt: String?
     public let translationMode: ASRTranslationMode
     public let modelID: String
-    public let backend: ASRBackend
     public let maximumRecordingDurationSeconds: Int?
     public let latencyProfile: LatencyProfile
     public let threadCount: Int
@@ -34,7 +26,6 @@ public struct ASRConfig: Sendable, Codable, Equatable {
         initialPrompt: String? = nil,
         translationMode: ASRTranslationMode = .original,
         modelID: String,
-        backend: ASRBackend,
         maximumRecordingDurationSeconds: Int? = nil,
         latencyProfile: LatencyProfile,
         threadCount: Int? = nil,
@@ -45,7 +36,6 @@ public struct ASRConfig: Sendable, Codable, Equatable {
         self.initialPrompt = initialPrompt
         self.translationMode = translationMode
         self.modelID = modelID
-        self.backend = backend
         self.maximumRecordingDurationSeconds = maximumRecordingDurationSeconds
         self.latencyProfile = latencyProfile
         self.threadCount = threadCount ?? 0
@@ -63,7 +53,6 @@ public struct ASRConfig: Sendable, Codable, Equatable {
             initialPrompt: initialPrompt,
             translationMode: translationMode,
             modelID: modelID,
-            backend: backend,
             maximumRecordingDurationSeconds: maximumRecordingDurationSeconds,
             latencyProfile: .quality,
             threadCount: threadCount,

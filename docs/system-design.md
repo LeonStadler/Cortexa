@@ -8,14 +8,14 @@ Cortexa is an offline-first dictation/transcription product for Apple platforms.
 
 - Primary platform: macOS (Apple Silicon optimized)
 - Secondary platforms: iOS + iPadOS (keyboard-extension based insertion)
-- ASR backend: `whisper.cpp` (primary), Core ML/ANE optional strategy
+- Speech processing uses a neutral inference configuration; the selected model descriptor chooses the local runtime adapter.
 
 ## High-level Components
 
 1. `ASRCore`
 
-- Whisper engine protocol
-- runtime backend strategy
+- runtime-neutral engine lifecycle and model capability contracts
+- runtime adapter factory for Whisper.cpp, FluidAudio and NeMo-Speech.cpp
 - model registry/checksum verification
 - bundled runtime installer (app resources -> local app-support runtime)
 - local speech-model catalog with explicit provider/model descriptors, install state, and per-language selection

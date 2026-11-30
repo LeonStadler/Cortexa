@@ -27,7 +27,7 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
         XCTAssertEqual(result.asrConfiguration.languageHint, "de")
         XCTAssertEqual(result.asrConfiguration.translationMode, .original)
         XCTAssertEqual(result.asrConfiguration.latencyProfile, .streaming)
-        XCTAssertEqual(result.asrConfiguration.backend, .whisperCpp)
+        XCTAssertEqual(result.modelDescriptor.runtime, .whisperCpp)
     }
 
     func testMissingRequestedAndDefaultModelsFallBackToInstalledCatalogModel() throws {
@@ -46,7 +46,7 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
         XCTAssertEqual(result.modelDescriptor.id, "parakeet.multilingual")
         XCTAssertEqual(result.modelFileName, parakeetFile)
         XCTAssertEqual(result.asrConfiguration.modelID, "parakeet.multilingual")
-        XCTAssertEqual(result.asrConfiguration.backend, .nemoSpeech)
+        XCTAssertEqual(result.modelDescriptor.runtime, .nemoSpeech)
         XCTAssertEqual(result.asrConfiguration.translationMode, .original)
         XCTAssertEqual(result.asrConfiguration.latencyProfile, .quality)
     }
@@ -74,7 +74,6 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
             threadCount: 4)
 
         XCTAssertEqual(configuration.modelID, LocalVoiceModelCatalog.defaultModelID)
-        XCTAssertEqual(configuration.backend, .whisperCpp)
         XCTAssertEqual(configuration.latencyProfile, .streaming)
         XCTAssertEqual(configuration.threadCount, 4)
     }

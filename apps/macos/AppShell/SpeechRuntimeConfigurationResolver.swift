@@ -21,7 +21,6 @@ struct SpeechRuntimeConfigurationResolver {
             initialPrompt: nil,
             translationMode: .original,
             modelID: modelID,
-            backend: .whisperCpp,
             latencyProfile: .streaming,
             threadCount: threadCount,
             beamSize: 1,
@@ -39,7 +38,6 @@ struct SpeechRuntimeConfigurationResolver {
             runtime: runtime,
             availableModelFiles: availableModelFiles)
         let modelFileName = modelDescriptor.localFileName ?? runtime.defaultModelFileName
-        let backend = try SpeechRecognitionEngineFactory.backend(for: modelDescriptor)
         let enginePreset = selectEnginePreset(
             options: options,
             runtimeMode: runtimeMode)
@@ -55,7 +53,6 @@ struct SpeechRuntimeConfigurationResolver {
             initialPrompt: options.asrInitialPrompt,
             translationMode: translationMode,
             modelID: modelDescriptor.id,
-            backend: backend,
             maximumRecordingDurationSeconds: modelDescriptor.maximumRecordingDurationSeconds,
             latencyProfile: latencyProfile,
             threadCount: enginePreset.threadCount,

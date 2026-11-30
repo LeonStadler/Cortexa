@@ -99,7 +99,6 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
         let config = ASRConfig(
             languageHint: "en",
             modelID: "unrecognized.phonon-compatible",
-            backend: .fluidAudio,
             latencyProfile: .quality
         )
 
@@ -152,7 +151,7 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
             try manifest.validate(at: url)
             let engine = FluidSpeechEngine()
             let config = ASRConfig(languageHint: "en", initialPrompt: nil, translationMode: .original,
-                modelID: modelID, backend: .fluidAudio, latencyProfile: .quality)
+                modelID: modelID, latencyProfile: .quality)
             try await engine.prepare(modelAt: url, config: config)
             let transcript = try await engine.transcribeFile(url: URL(fileURLWithPath: audio))
             XCTAssertFalse(transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -178,7 +177,7 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
         try manifest.validate(at: url)
         let engine = FluidSpeechEngine()
         let config = ASRConfig(languageHint: "de", initialPrompt: nil, translationMode: .original,
-            modelID: modelID, backend: .fluidAudio, latencyProfile: .quality)
+            modelID: modelID, latencyProfile: .quality)
         try await engine.prepare(modelAt: url, config: config)
 
         let transcript = try await engine.transcribeFile(url: URL(fileURLWithPath: audio))
@@ -204,7 +203,7 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
             try manifest.validate(at: url)
             let engine = FluidSpeechEngine()
             let config = ASRConfig(languageHint: "en", initialPrompt: nil, translationMode: .original,
-                modelID: modelID, backend: .fluidAudio, latencyProfile: .streaming)
+                modelID: modelID, latencyProfile: .streaming)
             try await engine.prepare(modelAt: url, config: config)
             let file = try AVAudioFile(forReading: URL(fileURLWithPath: audio))
             XCTAssertEqual(file.processingFormat.sampleRate, 16_000)

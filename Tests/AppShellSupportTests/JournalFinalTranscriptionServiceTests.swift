@@ -30,7 +30,6 @@ final class JournalFinalTranscriptionServiceTests: XCTestCase {
             asrConfiguration: ASRConfig(
                 languageHint: "de",
                 modelID: "test-model",
-                backend: .whisperCpp,
                 latencyProfile: .streaming))
 
         XCTAssertTrue(engine.didFinishStreaming)

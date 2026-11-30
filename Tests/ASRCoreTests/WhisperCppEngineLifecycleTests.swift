@@ -26,7 +26,7 @@ final class WhisperCppEngineLifecycleTests: XCTestCase {
         try Data([0]).write(to: model)
         let engine = WhisperCppEngine(cliPath: cli)
         try await engine.prepare(modelAt: model, config: ASRConfig(
-            languageHint: "de", modelID: "model.bin", backend: .whisperCpp,
+            languageHint: "de", modelID: "model.bin",
             maximumRecordingDurationSeconds: 80, latencyProfile: .streaming,
             chunkMilliseconds: 3_600_000))
         let adapter: any SpeechRecognitionEngine = engine
@@ -80,7 +80,6 @@ final class WhisperCppEngineLifecycleTests: XCTestCase {
             config: ASRConfig(
                 languageHint: "de",
                 modelID: "ggml-base.bin",
-                backend: .whisperCpp,
                 latencyProfile: .streaming
             )
         )
@@ -118,7 +117,6 @@ final class WhisperCppEngineLifecycleTests: XCTestCase {
             config: ASRConfig(
                 languageHint: "de",
                 modelID: "ggml-base.bin",
-                backend: .whisperCpp,
                 latencyProfile: .streaming))
 
         try engine.startStreaming()

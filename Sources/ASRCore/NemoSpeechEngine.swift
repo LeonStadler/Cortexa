@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 
 /// CLI-backed NeMo adapter. It does not emit live partials, but supports live capture,
@@ -25,9 +26,6 @@ public final class NemoSpeechEngine: SpeechRecognitionEngine {
 
     public func prepare(modelAt path: URL, config: ASRConfig) async throws {
         try Task.checkCancellation()
-        guard config.backend == .nemoSpeech else {
-            throw ASREngineError.unsupportedModel(config.modelID)
-        }
         let preparationGeneration = withLock { () -> UInt64 in
             generation &+= 1
             isStreaming = false
@@ -177,8 +175,6 @@ public final class NemoSpeechEngine: SpeechRecognitionEngine {
     public func transcribeFile(url: URL, configuration: ASRConfig) async throws -> FinalTranscript {
         let snapshot = try withLock { () -> (URL, URL, UInt64) in
             guard let config, config.modelID == configuration.modelID,
-                  config.backend == configuration.backend,
-                  configuration.backend == .nemoSpeech,
                   let modelPath, let cliPath else {
                 throw ASREngineError.modelNotLoaded
             }
@@ -280,3 +276,4 @@ private final class DispatchSemaphoreResultData: @unchecked Sendable {
         semaphore.signal()
     }
 }
+#endif

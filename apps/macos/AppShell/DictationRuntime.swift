@@ -347,8 +347,9 @@ final class DictationRuntime: @unchecked Sendable {
     /// Mikrofon-/AX-Dialoge oder TCC-Updates: UI soll `authorizationStatus` / AX erneut lesen.
     var onPermissionInteractionFinished: (() -> Void)?
 
-    private var speechRecognitionEngine: SpeechRecognitionEngine =
-        SpeechRecognitionEngineFactory.make(for: .whisperCpp)
+    private var speechRecognitionEngine: any SpeechRecognitionEngine =
+        SpeechRecognitionEngineFactory.makeDefault()
+    private var speechRecognitionEngineRuntime: VoiceModelRuntime = .whisperCpp
     private let processQueue = DispatchQueue(label: "wispr.dictation.process", qos: .userInitiated)
     private let insertionQueue = DispatchQueue(label: "wispr.dictation.insert", qos: .userInitiated)
     private let insertionQueueKey = DispatchSpecificKey<Bool>()
@@ -796,9 +797,15 @@ final class DictationRuntime: @unchecked Sendable {
         do {
             let runtime = try prepareInstalledRuntime()
             let preparationState = withSessionLock {
-                (isPrepared: runtimePrepared, isPreparing: runtimePreparationGeneration != nil)
+                let session = sessionState.snapshot()
+                return (
+                    isPrepared: runtimePrepared,
+                    isPreparing: runtimePreparationGeneration != nil,
+                    hasActiveSession: isRunning(state: session.state) || isStarting(state: session.state))
             }
-            guard !preparationState.isPrepared, !preparationState.isPreparing else { return }
+            guard !preparationState.isPrepared,
+                  !preparationState.isPreparing,
+                  !preparationState.hasActiveSession else { return }
             let bootstrapModel = runtime.modelsDirectoryURL.appendingPathComponent(
                 runtime.defaultModelFileName)
             guard FileManager.default.fileExists(atPath: bootstrapModel.path) else {
@@ -809,9 +816,33 @@ final class DictationRuntime: @unchecked Sendable {
             let bootstrapConfig = speechRuntimeConfigurationResolver.bootstrapConfiguration(
                 modelID: LocalVoiceModelCatalog.defaultModelID,
                 threadCount: max(2, ProcessInfo.processInfo.activeProcessorCount / 2))
-            let engine = speechRecognitionEngine
             let generation = UUID()
-            withSessionLock { runtimePreparationGeneration = generation }
+            let engineState = withSessionLock {
+                () -> (engine: any SpeechRecognitionEngine, previous: (any SpeechRecognitionEngine)?)? in
+                let session = sessionState.snapshot()
+                guard runtimePreparationGeneration == nil,
+                      !isRunning(state: session.state),
+                      !isStarting(state: session.state) else { return nil }
+                runtimePreparationGeneration = generation
+                runtimePreparationTask = nil
+                guard speechRecognitionEngineRuntime != .whisperCpp else {
+                    return (speechRecognitionEngine, nil)
+                }
+                let previous = speechRecognitionEngine
+                let replacement = SpeechRecognitionEngineFactory.makeDefault()
+                speechRecognitionEngine = replacement
+                speechRecognitionEngineRuntime = .whisperCpp
+                loadedModelPath = nil
+                loadedConfig = nil
+                runtimePrepared = false
+                return (replacement, previous)
+            }
+            guard let engineState else { return }
+            if let previous = engineState.previous {
+                invalidateASRCallbacks()
+                previous.releaseResources()
+            }
+            let engine = engineState.engine
             let task = Task { [weak self] in
                 guard let self else { return }
                 do {
@@ -1987,14 +2018,13 @@ final class DictationRuntime: @unchecked Sendable {
     )
         async throws
     {
-        let pendingPreparation = withSessionLock { runtimePreparationTask }
-        await pendingPreparation?.value
+        try await waitForRuntimePreparation()
         try Task.checkCancellation()
 
         if let selectedDescriptor = LocalVoiceModelCatalog.model(
             id: options.selectedVoiceModelID,
             includeParakeet: true
-        ), try SpeechRecognitionEngineFactory.backend(for: selectedDescriptor) == .fluidAudio {
+        ), selectedDescriptor.runtime == .fluidAudio {
             try await configureFluidEngine(options: options, runtimeMode: runtimeMode, sessionID: sessionID)
             return
         }
@@ -2019,27 +2049,57 @@ final class DictationRuntime: @unchecked Sendable {
             whisperModelsDirectoryURL: runtime.modelsDirectoryURL)
 
         let config = resolution.asrConfiguration
+        let targetRuntime = modelDescriptor.runtime
 
-        if loadedModelPath == modelURL, loadedConfig == config {
+        if withSessionLock({
+            loadedModelPath == modelURL && loadedConfig == config
+                && speechRecognitionEngineRuntime == targetRuntime
+        }) {
             bindEngineCallbacks(forSessionID: sessionID)
             publishDebug("engine.configure.reuse model=\(modelURL.lastPathComponent)")
             return
         }
 
-        if loadedConfig?.backend != nil, loadedConfig?.backend != config.backend {
-            invalidateASRCallbacks()
-            speechRecognitionEngine.releaseResources()
-            speechRecognitionEngine = SpeechRecognitionEngineFactory.make(for: config.backend)
+        let currentEngineState = withSessionLock {
+            (engine: speechRecognitionEngine, runtime: speechRecognitionEngineRuntime)
         }
-        try await speechRecognitionEngine.prepare(modelAt: modelURL, config: config)
+        if currentEngineState.runtime != targetRuntime {
+            invalidateASRCallbacks()
+            currentEngineState.engine.releaseResources()
+            let newEngine = try SpeechRecognitionEngineFactory.make(for: modelDescriptor)
+            withSessionLock {
+                speechRecognitionEngine = newEngine
+                speechRecognitionEngineRuntime = targetRuntime
+            }
+        }
+        let engine = withSessionLock { speechRecognitionEngine }
+        try await engine.prepare(modelAt: modelURL, config: config)
         try ensureStartTaskActive(sessionID: sessionID)
-        loadedModelPath = modelURL
-        loadedConfig = config
-        withSessionLock { runtimePrepared = true }
+        withSessionLock {
+            loadedModelPath = modelURL
+            loadedConfig = config
+            runtimePrepared = true
+        }
         bindEngineCallbacks(forSessionID: sessionID)
         publishDebug(
             "engine.configure.loaded model=\(modelURL.lastPathComponent) latency=\(config.latencyProfile.rawValue) threads=\(config.threadCount) beam=\(config.beamSize) chunkMs=\(config.chunkMilliseconds)"
         )
+    }
+
+    private func waitForRuntimePreparation() async throws {
+        while true {
+            let preparation = withSessionLock {
+                (task: runtimePreparationTask, isPreparing: runtimePreparationGeneration != nil)
+            }
+            if let task = preparation.task {
+                await task.value
+                try Task.checkCancellation()
+                continue
+            }
+            guard preparation.isPreparing else { return }
+            try Task.checkCancellation()
+            await Task.yield()
+        }
     }
 
     private func bindEngineCallbacks(forSessionID sessionID: UUID?) {
@@ -2090,20 +2150,28 @@ final class DictationRuntime: @unchecked Sendable {
             throw ASREngineError.backendUnavailable(
                 "Wait for speech model preparation to finish before removing it.")
         }
-        guard loadedConfig?.modelID == modelID else { return }
+        guard withSessionLock({ loadedConfig?.modelID == modelID }) else { return }
         let session = sessionState.snapshot()
         guard !isRunning(state: session.state), !isStarting(state: session.state) else {
             throw ASREngineError.backendUnavailable("Stop dictation before removing the active model.")
         }
         cancelRuntimeUnloadTask()
         invalidateASRCallbacks()
-        speechRecognitionEngine.releaseResources()
-        speechRecognitionEngine = SpeechRecognitionEngineFactory.make(
-            for: loadedConfig?.backend ?? .whisperCpp)
+        let replacementState = try withSessionLock { () throws -> (any SpeechRecognitionEngine, VoiceModelRuntime) in
+            (try SpeechRecognitionEngineFactory.make(for: speechRecognitionEngineRuntime), speechRecognitionEngineRuntime)
+        }
+        let currentEngine = withSessionLock { speechRecognitionEngine }
+        currentEngine.releaseResources()
+        withSessionLock {
+            speechRecognitionEngine = replacementState.0
+            speechRecognitionEngineRuntime = replacementState.1
+        }
         bindEngineCallbacks(forSessionID: nil)
-        loadedModelPath = nil
-        loadedConfig = nil
-        runtimePrepared = false
+        withSessionLock {
+            loadedModelPath = nil
+            loadedConfig = nil
+            runtimePrepared = false
+        }
     }
 
     private func configureFluidEngine(
@@ -2113,16 +2181,19 @@ final class DictationRuntime: @unchecked Sendable {
     ) async throws {
         guard let descriptor = LocalVoiceModelCatalog.model(id: options.selectedVoiceModelID, includeParakeet: true),
               descriptor.localFileName != nil,
-              try SpeechRecognitionEngineFactory.backend(for: descriptor) == .fluidAudio
+              descriptor.runtime == .fluidAudio
         else { throw ASREngineError.modelNotLoaded }
         guard speechRuntimeConfigurationResolver.model(descriptor, supports: options.language) else {
             throw ASREngineError.backendUnavailable("Choose a supported language or explicitly select another installed model.")
         }
         let url = try speechModelArtifactLocator.resolve(for: descriptor)
         let config = ASRConfig(languageHint: options.language.asrHint, initialPrompt: nil,
-            translationMode: .original, modelID: descriptor.id, backend: .fluidAudio,
+            translationMode: .original, modelID: descriptor.id,
             latencyProfile: runtimeMode == .streaming ? .streaming : .quality)
-        if loadedModelPath == url, loadedConfig == config {
+        if withSessionLock({
+            loadedModelPath == url && loadedConfig == config
+                && speechRecognitionEngineRuntime == .fluidAudio
+        }) {
             bindEngineCallbacks(forSessionID: sessionID)
             return
         }
@@ -2139,12 +2210,18 @@ final class DictationRuntime: @unchecked Sendable {
             throw error
         }
         invalidateASRCallbacks()
-        speechRecognitionEngine.releaseResources()
-        speechRecognitionEngine = engine
+        let currentEngine = withSessionLock { speechRecognitionEngine }
+        currentEngine.releaseResources()
+        withSessionLock {
+            speechRecognitionEngine = engine
+            speechRecognitionEngineRuntime = descriptor.runtime
+        }
         bindEngineCallbacks(forSessionID: sessionID)
-        loadedModelPath = url
-        loadedConfig = config
-        withSessionLock { runtimePrepared = true }
+        withSessionLock {
+            loadedModelPath = url
+            loadedConfig = config
+            runtimePrepared = true
+        }
     }
 
     private func applySnippetsToFinalText(_ text: String, locale: Locale) -> String {
@@ -2659,7 +2736,11 @@ final class DictationRuntime: @unchecked Sendable {
 
         invalidateASRCallbacks()
         speechRecognitionEngine.releaseResources()
-        speechRecognitionEngine = SpeechRecognitionEngineFactory.make(for: .whisperCpp)
+        let replacement = SpeechRecognitionEngineFactory.makeDefault()
+        withSessionLock {
+            speechRecognitionEngine = replacement
+            speechRecognitionEngineRuntime = .whisperCpp
+        }
         bindEngineCallbacks(forSessionID: nil)
         publishDiagnostic(
             "ASR runtime war im Leerlauf zu lange inaktiv und wird beim nächsten Start neu geladen."

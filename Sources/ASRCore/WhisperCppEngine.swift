@@ -45,9 +45,6 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
     }
 
     public func prepare(modelAt path: URL, config: ASRConfig) async throws {
-        guard config.backend == .whisperCpp || config.backend == .coreMLHybrid else {
-            throw ASREngineError.unsupportedModel(config.modelID)
-        }
         let generation = stateQueue.sync { () -> Int in
             sessionGeneration += 1
             isStreaming = false
@@ -92,7 +89,7 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
         }
         guard installed else { throw CancellationError() }
 
-        emitDebug("engine.prepare cli=\(cliPath.lastPathComponent) model=\(path.lastPathComponent) backend=\(config.backend.rawValue) latency=\(config.latencyProfile.rawValue)")
+        emitDebug("engine.prepare cli=\(cliPath.lastPathComponent) model=\(path.lastPathComponent) latency=\(config.latencyProfile.rawValue)")
         // CLI-backed adapters create and release their native model context per process.
         // There is no persistent inference context to warm during preparation.
         guard stateQueue.sync(execute: { sessionGeneration == generation }) else {
@@ -286,7 +283,6 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
     ) async throws -> FinalTranscript {
         let snapshot = stateQueue.sync { () -> (ASRConfig, URL, URL, Int)? in
             guard let config, config.modelID == configuration.modelID,
-                  config.backend == configuration.backend,
                   let modelPath, let cliPath = resolvedCLIPath
             else { return nil }
             return (configuration, modelPath, cliPath, sessionGeneration)

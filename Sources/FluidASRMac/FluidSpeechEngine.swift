@@ -272,8 +272,7 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
         let snapshot = try locked { () throws -> (AsrManager, Language?, UInt64) in
             guard let manager,
                   let storedConfig = config,
-                  storedConfig.modelID == configuration.modelID,
-                  storedConfig.backend == configuration.backend
+                  storedConfig.modelID == configuration.modelID
             else { throw ASREngineError.modelNotLoaded }
             return (manager, language, generation)
         }

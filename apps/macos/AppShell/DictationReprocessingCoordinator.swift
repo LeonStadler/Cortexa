@@ -294,7 +294,6 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             throw JobPersistenceError.invalidData(
                 "Das gespeicherte Sprachmodell \(snapshot.modelID) ist nicht mehr im Modellkatalog verfügbar.")
         }
-        let backend = try SpeechRecognitionEngineFactory.backend(for: descriptor)
         let modelURL = try speechModelArtifactLocator.resolve(
             for: descriptor,
             modelFileName: modelFileName)
@@ -309,13 +308,12 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             initialPrompt: snapshot.asrPrompt,
             translationMode: snapshot.translationEnabled ? .toEnglish : .original,
             modelID: descriptor.id,
-            backend: backend,
             maximumRecordingDurationSeconds: snapshot.asrOptions.maximumRecordingDurationSeconds,
             latencyProfile: latency,
             threadCount: snapshot.asrOptions.effectiveThreadCount,
             beamSize: snapshot.asrOptions.effectiveBeamSize,
             chunkMilliseconds: snapshot.asrOptions.effectiveChunkMilliseconds)
-        return (SpeechRecognitionEngineFactory.make(for: backend), modelURL, config)
+        return (try SpeechRecognitionEngineFactory.make(for: descriptor), modelURL, config)
     }
 
     private func reprocessingAIConfiguration(

@@ -16,7 +16,6 @@ final class NemoSpeechEngineTests: XCTestCase {
         let config = ASRConfig(
             languageHint: "auto",
             modelID: "parakeet.gguf",
-            backend: .nemoSpeech,
             latencyProfile: .quality)
 
         do {
@@ -57,7 +56,6 @@ final class NemoSpeechEngineTests: XCTestCase {
             config: ASRConfig(
                 languageHint: "auto",
                 modelID: "parakeet.gguf",
-                backend: .nemoSpeech,
                 maximumRecordingDurationSeconds: 1,
                 latencyProfile: .quality))
         try engine.startStreaming()
@@ -68,24 +66,6 @@ final class NemoSpeechEngineTests: XCTestCase {
         }) { error in
             guard case ASREngineError.recordingDurationExceeded(seconds: 1) = error else {
                 return XCTFail("Expected explicit recording-duration error, got \(error)")
-            }
-        }
-    }
-
-    func testPrepareRejectsConfigurationForAnotherAdapter() async throws {
-        let engine = NemoSpeechEngine(cliPath: URL(fileURLWithPath: "/does/not/matter"))
-        let config = ASRConfig(
-            languageHint: "de",
-            modelID: "whisper.standard",
-            backend: .whisperCpp,
-            latencyProfile: .quality)
-
-        do {
-            try await engine.prepare(modelAt: URL(fileURLWithPath: "/missing/model"), config: config)
-            XCTFail("NeMo adapter must reject a Whisper configuration.")
-        } catch {
-            guard case ASREngineError.unsupportedModel("whisper.standard") = error else {
-                return XCTFail("Expected a typed unsupportedModel error, got \(error)")
             }
         }
     }
@@ -108,7 +88,6 @@ final class NemoSpeechEngineTests: XCTestCase {
         let config = ASRConfig(
             languageHint: "auto",
             modelID: "parakeet.multilingual",
-            backend: .nemoSpeech,
             latencyProfile: .quality)
         try await engine.prepare(modelAt: modelURL, config: config)
 

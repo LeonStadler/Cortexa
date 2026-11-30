@@ -135,7 +135,6 @@ final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
                 languageHint: "de-AT",
                 translationMode: voiceModel == nil ? .original : .toEnglish,
                 modelID: "effective-file.bin",
-                backend: .fluidAudio,
                 maximumRecordingDurationSeconds: 1800,
                 latencyProfile: .quality,
                 threadCount: 6,
