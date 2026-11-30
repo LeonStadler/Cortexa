@@ -15,6 +15,19 @@ struct SpeechRuntimeConfigurationResolver {
         self.capabilityProfiler = capabilityProfiler
     }
 
+    func bootstrapConfiguration(modelID: String, threadCount: Int) -> ASRConfig {
+        ASRConfig(
+            languageHint: "de",
+            initialPrompt: nil,
+            translationMode: .original,
+            modelID: modelID,
+            backend: .whisperCpp,
+            latencyProfile: .streaming,
+            threadCount: threadCount,
+            beamSize: 1,
+            chunkMilliseconds: 280)
+    }
+
     func resolve(
         options: DictationStartOptions,
         runtimeMode: DictationMode,
@@ -41,7 +54,7 @@ struct SpeechRuntimeConfigurationResolver {
             languageHint: options.language.asrHint,
             initialPrompt: options.asrInitialPrompt,
             translationMode: translationMode,
-            modelID: modelFileName,
+            modelID: modelDescriptor.id,
             backend: backend,
             maximumRecordingDurationSeconds: modelDescriptor.maximumRecordingDurationSeconds,
             latencyProfile: latencyProfile,

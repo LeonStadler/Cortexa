@@ -805,17 +805,9 @@ final class DictationRuntime: @unchecked Sendable {
                 publishDebug("runtime.prepare.skip model_missing=\(runtime.defaultModelFileName)")
                 return
             }
-            let bootstrapConfig = ASRConfig(
-                languageHint: "de",
-                initialPrompt: nil,
-                translationMode: .original,
-                modelID: runtime.defaultModelFileName,
-                backend: .whisperCpp,
-                latencyProfile: .streaming,
-                threadCount: max(2, ProcessInfo.processInfo.activeProcessorCount / 2),
-                beamSize: 1,
-                chunkMilliseconds: 280
-            )
+            let bootstrapConfig = speechRuntimeConfigurationResolver.bootstrapConfiguration(
+                modelID: LocalVoiceModelCatalog.defaultModelID,
+                threadCount: max(2, ProcessInfo.processInfo.activeProcessorCount / 2))
             let engine = speechRecognitionEngine
             let generation = UUID()
             withSessionLock { runtimePreparationGeneration = generation }

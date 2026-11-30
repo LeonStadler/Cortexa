@@ -281,7 +281,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             languageHint: snapshot.languageCode == "auto" ? nil : snapshot.languageCode,
             initialPrompt: snapshot.asrPrompt,
             translationMode: snapshot.translationEnabled ? .toEnglish : .original,
-            modelID: modelFileName,
+            modelID: descriptor.id,
             backend: backend,
             maximumRecordingDurationSeconds: snapshot.asrOptions.maximumRecordingDurationSeconds,
             latencyProfile: latency,
