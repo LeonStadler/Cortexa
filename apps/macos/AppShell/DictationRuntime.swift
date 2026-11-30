@@ -1951,7 +1951,22 @@ final class DictationRuntime: @unchecked Sendable {
             id: options.selectedVoiceModelID,
             includeParakeet: true
         ), selectedDescriptor.runtime == .fluidAudio {
-            try await configureFluidEngine(options: options, runtimeMode: runtimeMode, sessionID: sessionID)
+            let resolution = try speechRuntimeConfigurationResolver.resolveFluidAudio(
+                options: options,
+                runtimeMode: runtimeMode)
+            let modelURL = try speechModelArtifactLocator.resolve(
+                for: resolution.modelDescriptor,
+                modelFileName: resolution.modelFileName)
+            _ = try await prepareSpeechEngine(
+                descriptor: resolution.modelDescriptor,
+                modelURL: modelURL,
+                configuration: resolution.asrConfiguration,
+                sessionID: sessionID,
+                onPreparation: {
+                    self.publishStatus("Preparing speech model", forSessionID: sessionID)
+                    self.publishDiagnostic(
+                        "Preparing speech model for the Neural Engine. The first preparation can take several minutes.")
+                })
             return
         }
         let runtime = try await prepareInstalledRuntime()
@@ -1974,28 +1989,17 @@ final class DictationRuntime: @unchecked Sendable {
             whisperModelsDirectoryURL: runtime.modelsDirectoryURL)
 
         let config = resolution.asrConfiguration
-        let targetRuntime = modelDescriptor.runtime
 
-        let currentEngineState = speechRuntimeController.snapshot()
-        if currentEngineState.loadedModelPath == modelURL,
-           currentEngineState.loadedConfig == config,
-           currentEngineState.runtime == targetRuntime {
-            speechRuntimeController.bindCallbacks(
-                sessionID: sessionID,
-                onEvent: speechRuntimeEventHandler())
+        let didPrepare = try await prepareSpeechEngine(
+            descriptor: modelDescriptor,
+            modelURL: modelURL,
+            configuration: config,
+            sessionID: sessionID,
+            onPreparation: {})
+        if !didPrepare {
             publishDebug("engine.configure.reuse model=\(modelURL.lastPathComponent)")
             return
         }
-        try await speechRuntimeController.prepare(
-            modelAt: modelURL,
-            config: config,
-            runtime: targetRuntime,
-            sessionID: sessionID,
-            isSessionCurrent: { [weak self] in
-                self?.sessionState.snapshot().sessionID == sessionID
-            },
-            onEvent: speechRuntimeEventHandler())
-        try ensureStartTaskActive(sessionID: sessionID)
         publishDebug(
             "engine.configure.loaded model=\(modelURL.lastPathComponent) latency=\(config.latencyProfile.rawValue) threads=\(config.threadCount) beam=\(config.beamSize) chunkMs=\(config.chunkMilliseconds)"
         )
@@ -2042,36 +2046,28 @@ final class DictationRuntime: @unchecked Sendable {
         bindEngineCallbacks(forSessionID: nil)
     }
 
-    private func configureFluidEngine(
-        options: DictationStartOptions,
-        runtimeMode: DictationMode,
-        sessionID: UUID
-    ) async throws {
-        guard let descriptor = LocalVoiceModelCatalog.model(id: options.selectedVoiceModelID, includeParakeet: true),
-              descriptor.localFileName != nil,
-              descriptor.runtime == .fluidAudio
-        else { throw ASREngineError.modelNotLoaded }
-        guard speechRuntimeConfigurationResolver.model(descriptor, supports: options.language) else {
-            throw ASREngineError.backendUnavailable("Choose a supported language or explicitly select another installed model.")
-        }
-        let url = try speechModelArtifactLocator.resolve(for: descriptor)
-        let config = ASRConfig(languageHint: options.language.asrHint, initialPrompt: nil,
-            translationMode: .original, modelID: descriptor.id,
-            latencyProfile: runtimeMode == .streaming ? .streaming : .quality)
-        let currentEngineState = speechRuntimeController.snapshot()
-        if currentEngineState.loadedModelPath == url,
-           currentEngineState.loadedConfig == config,
-           currentEngineState.runtime == .fluidAudio {
+    private func prepareSpeechEngine(
+        descriptor: VoiceModelDescriptor,
+        modelURL: URL,
+        configuration: ASRConfig,
+        sessionID: UUID,
+        onPreparation: () -> Void
+    ) async throws -> Bool {
+        let current = speechRuntimeController.snapshot()
+        guard current.loadedModelPath != modelURL
+                || current.loadedConfig != configuration
+                || current.runtime != descriptor.runtime
+        else {
             speechRuntimeController.bindCallbacks(
                 sessionID: sessionID,
                 onEvent: speechRuntimeEventHandler())
-            return
+            return false
         }
-        publishStatus("Preparing speech model", forSessionID: sessionID)
-        publishDiagnostic("Preparing speech model for the Neural Engine. The first preparation can take several minutes.")
+
+        onPreparation()
         try await speechRuntimeController.prepare(
-            modelAt: url,
-            config: config,
+            modelAt: modelURL,
+            config: configuration,
             runtime: descriptor.runtime,
             sessionID: sessionID,
             isSessionCurrent: { [weak self] in
@@ -2079,6 +2075,7 @@ final class DictationRuntime: @unchecked Sendable {
             },
             onEvent: speechRuntimeEventHandler())
         try ensureStartTaskActive(sessionID: sessionID)
+        return true
     }
 
     private func applySnippetsToFinalText(_ text: String, locale: Locale) -> String {

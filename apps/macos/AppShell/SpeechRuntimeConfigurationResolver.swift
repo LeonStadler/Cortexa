@@ -64,6 +64,35 @@ struct SpeechRuntimeConfigurationResolver {
             asrConfiguration: asrConfiguration)
     }
 
+    func resolveFluidAudio(
+        options: DictationStartOptions,
+        runtimeMode: DictationMode
+    ) throws -> SpeechRuntimeConfigurationResolution {
+        guard let descriptor = LocalVoiceModelCatalog.model(
+            id: options.selectedVoiceModelID,
+            includeParakeet: true),
+            descriptor.runtime == .fluidAudio,
+            let modelFileName = descriptor.localFileName
+        else {
+            throw ASREngineError.modelNotLoaded
+        }
+        guard model(descriptor, supports: options.language) else {
+            throw ASREngineError.backendUnavailable(
+                "Choose a supported language or explicitly select another installed model.")
+        }
+
+        let configuration = ASRConfig(
+            languageHint: options.language.asrHint,
+            initialPrompt: nil,
+            translationMode: .original,
+            modelID: descriptor.id,
+            latencyProfile: runtimeMode == .streaming ? .streaming : .quality)
+        return SpeechRuntimeConfigurationResolution(
+            modelDescriptor: descriptor,
+            modelFileName: modelFileName,
+            asrConfiguration: configuration)
+    }
+
     func makeStreamingCommitStabilizer(
         for options: DictationStartOptions,
         runtimeMode: DictationMode

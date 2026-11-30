@@ -68,6 +68,52 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
         XCTAssertEqual(result.asrConfiguration.languageHint, "en")
     }
 
+    func testFluidAudioConfigurationUsesCatalogIdentityAndModeSpecificLatency() throws {
+        let streamingOptions = makeOptions(
+            selectedModelID: "moondream.parakeet-redux",
+            language: .german,
+            translationOutput: .english,
+            performance: .accurate)
+        let streaming = try resolver.resolveFluidAudio(
+            options: streamingOptions,
+            runtimeMode: .streaming)
+
+        XCTAssertEqual(streaming.modelDescriptor.runtime, .fluidAudio)
+        XCTAssertEqual(streaming.modelFileName, streaming.modelDescriptor.localFileName)
+        XCTAssertEqual(streaming.asrConfiguration.modelID, "moondream.parakeet-redux")
+        XCTAssertEqual(streaming.asrConfiguration.languageHint, "de")
+        XCTAssertNil(streaming.asrConfiguration.initialPrompt)
+        XCTAssertEqual(streaming.asrConfiguration.translationMode, .original)
+        XCTAssertEqual(streaming.asrConfiguration.latencyProfile, .streaming)
+
+        let finalization = try resolver.resolveFluidAudio(
+            options: streamingOptions,
+            runtimeMode: .finalize)
+
+        XCTAssertEqual(finalization.asrConfiguration.latencyProfile, .quality)
+        XCTAssertEqual(finalization.asrConfiguration.modelID, streaming.asrConfiguration.modelID)
+    }
+
+    func testFluidAudioConfigurationRejectsUnsupportedLanguage() {
+        let options = makeOptions(
+            selectedModelID: "fermion.phonon2",
+            language: .german,
+            translationOutput: .original,
+            performance: .auto)
+
+        XCTAssertThrowsError(
+            try resolver.resolveFluidAudio(options: options, runtimeMode: .streaming)) { error in
+                guard let asrError = error as? ASREngineError,
+                      case .backendUnavailable(let reason) = asrError else {
+                    XCTFail("Expected an unsupported-language ASR error.")
+                    return
+                }
+                XCTAssertEqual(
+                    reason,
+                    "Choose a supported language or explicitly select another installed model.")
+            }
+    }
+
     func testBootstrapConfigurationUsesStableCatalogModelIdentity() {
         let configuration = resolver.bootstrapConfiguration(
             modelID: LocalVoiceModelCatalog.defaultModelID,
