@@ -1379,24 +1379,35 @@ final class MacAppState: ObservableObject {
     }
 
     private func sanitizeAIProcessingSelections() {
-        if !aiTaskCleanupEnabled && !aiTaskToneEnabled && !aiTaskSalutationEnabled
-            && !aiTaskFormatEnabled
-        {
-            aiTaskCleanupEnabled = true
-            if aiCleanupIntensity < 0.05 {
-                aiCleanupIntensity = 0.5
-            }
-        }
+        let normalized = AIProcessingSelectionPolicy.normalize(
+            AIProcessingSelection(
+                cleanupEnabled: aiTaskCleanupEnabled,
+                toneEnabled: aiTaskToneEnabled,
+                salutationEnabled: aiTaskSalutationEnabled,
+                formatEnabled: aiTaskFormatEnabled,
+                cleanupIntensity: aiCleanupIntensity,
+                formattingMode: aiFormattingMode,
+                writingStyle: aiWritingStyle,
+                salutation: aiSalutation,
+                revisionGoal: aiRevisionGoal
+            )
+        )
 
-        if !aiFormattingMode.allowedWritingStyles.contains(aiWritingStyle) {
-            aiWritingStyle = .none
+        if aiTaskCleanupEnabled != normalized.cleanupEnabled {
+            aiTaskCleanupEnabled = normalized.cleanupEnabled
         }
-
-        if !aiFormattingMode.supportsSalutation && aiSalutation != .none {
-            aiSalutation = .none
+        if aiCleanupIntensity != normalized.cleanupIntensity {
+            aiCleanupIntensity = normalized.cleanupIntensity
         }
-
-        aiRevisionGoal = aiDerivedRevisionGoal
+        if aiWritingStyle != normalized.writingStyle {
+            aiWritingStyle = normalized.writingStyle
+        }
+        if aiSalutation != normalized.salutation {
+            aiSalutation = normalized.salutation
+        }
+        if aiRevisionGoal != normalized.revisionGoal {
+            aiRevisionGoal = normalized.revisionGoal
+        }
     }
 
     private func sanitizeSpeechModelSelections() {
