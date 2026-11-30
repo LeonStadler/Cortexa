@@ -2,11 +2,13 @@ import ASRCore
 import FluidASRMac
 
 enum SpeechRecognitionEngineFactory {
-    static func make(for backend: ASRBackend) -> SpeechRecognitionEngine {
+    static func make(for backend: ASRBackend) -> any SpeechRecognitionEngine {
         switch backend {
         case .fluidAudio:
             return FluidSpeechEngine()
-        case .whisperCpp, .coreMLHybrid, .nemoSpeech:
+        case .nemoSpeech:
+            return NemoSpeechEngine()
+        case .whisperCpp, .coreMLHybrid:
             return WhisperCppEngine()
         }
     }
@@ -28,7 +30,7 @@ enum SpeechRecognitionEngineFactory {
         }
     }
 
-    static func make(for descriptor: VoiceModelDescriptor) throws -> SpeechRecognitionEngine {
+    static func make(for descriptor: VoiceModelDescriptor) throws -> any SpeechRecognitionEngine {
         make(for: try backend(for: descriptor))
     }
 }

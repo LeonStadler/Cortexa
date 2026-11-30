@@ -8,7 +8,6 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
     public var onFinalSegment: ((FinalSegment) -> Void)?
 
     private let explicitCLIPath: URL?
-    private let nemoSpeechCLIPath: URL?
     private let stateQueue = DispatchQueue(label: "wispr.asr.whispercpp.state", qos: .userInitiated)
     private let decodeQueue = DispatchQueue(label: "wispr.asr.whispercpp.decode", qos: .userInitiated)
 
@@ -30,9 +29,8 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
     var bufferedAudioSampleCount: Int {
         stateQueue.sync { rollingSamples?.count ?? streamingSamples.count }
     }
-    public init(cliPath: URL? = nil, nemoSpeechCLIPath: URL? = nil) {
+    public init(cliPath: URL? = nil) {
         self.explicitCLIPath = cliPath
-        self.nemoSpeechCLIPath = nemoSpeechCLIPath
     }
 
     public func loadBundledModel(
@@ -47,6 +45,9 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
     }
 
     public func prepare(modelAt path: URL, config: ASRConfig) async throws {
+        guard config.backend == .whisperCpp || config.backend == .coreMLHybrid else {
+            throw ASREngineError.unsupportedModel(config.modelID)
+        }
         let generation = stateQueue.sync { () -> Int in
             sessionGeneration += 1
             isStreaming = false
@@ -65,35 +66,20 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             throw ASREngineError.backendUnavailable("Model file missing at \(path.path)")
         }
 
-        let cliPath: URL
-        if config.backend == .nemoSpeech {
-            guard let resolved = nemoSpeechCLIPath ?? VoiceModelInstaller.resolveNemoSpeechCLI(),
-                FileManager.default.isExecutableFile(atPath: resolved.path)
-            else {
-                guard stateQueue.sync(execute: { sessionGeneration == generation }) else {
-                    throw CancellationError()
-                }
-                throw ASREngineError.backendUnavailable("NVIDIA NeMo-Speech CLI is missing.")
-            }
-            cliPath = resolved
-        } else {
-            var resolved = WhisperCLIExecutor.resolveCLIPath(explicitPath: explicitCLIPath, modelPath: path)
+        var resolved = WhisperCLIExecutor.resolveCLIPath(explicitPath: explicitCLIPath, modelPath: path)
 
-            if resolved == nil {
-                if let installed = try? BundledWhisperRuntimeInstaller.installBundledRuntime() {
-                    resolved = WhisperCLIExecutor.resolveCLIPath(explicitPath: installed.cliURL, modelPath: path)
-                }
+        if resolved == nil {
+            if let installed = try? BundledWhisperRuntimeInstaller.installBundledRuntime() {
+                resolved = WhisperCLIExecutor.resolveCLIPath(explicitPath: installed.cliURL, modelPath: path)
             }
-
-            guard let resolved else {
-                guard stateQueue.sync(execute: { sessionGeneration == generation }) else {
-                    throw CancellationError()
-                }
-                throw ASREngineError.backendUnavailable(
-                    "whisper-cli not found. Bundle Runtime/whisper-cli + Runtime/models or set WHISPER_CLI_PATH."
-                )
+        }
+        guard let cliPath = resolved else {
+            guard stateQueue.sync(execute: { sessionGeneration == generation }) else {
+                throw CancellationError()
             }
-            cliPath = resolved
+            throw ASREngineError.backendUnavailable(
+                "whisper-cli not found. Bundle Runtime/whisper-cli + Runtime/models or set WHISPER_CLI_PATH."
+            )
         }
 
         try Task.checkCancellation()
@@ -106,11 +92,7 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
         }
         guard installed else { throw CancellationError() }
 
-        if config.backend == .nemoSpeech {
-            emitDebug("engine.prepare nemo-speech model=\(path.lastPathComponent)")
-        } else {
-            emitDebug("engine.prepare cli=\(cliPath.lastPathComponent) model=\(path.lastPathComponent) backend=\(config.backend.rawValue) latency=\(config.latencyProfile.rawValue)")
-        }
+        emitDebug("engine.prepare cli=\(cliPath.lastPathComponent) model=\(path.lastPathComponent) backend=\(config.backend.rawValue) latency=\(config.latencyProfile.rawValue)")
         // CLI-backed adapters create and release their native model context per process.
         // There is no persistent inference context to warm during preparation.
         guard stateQueue.sync(execute: { sessionGeneration == generation }) else {
@@ -136,7 +118,7 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             streamingSamples.removeAll(keepingCapacity: false)
             audioRetention = retention
             totalStreamingSamples = 0
-            rollingSamples = retention == .externalFile && config?.backend != .nemoSpeech
+            rollingSamples = retention == .externalFile
                 ? BoundedAudioWindow(capacity: maxPartialDecodeWindowSamples) : nil
             isDecodingPartial = false
             sequence = 0
@@ -179,8 +161,7 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             }
 
             let partialThreshold = minimumSamplesForPartial(for: config)
-            guard config?.backend != .nemoSpeech,
-                  totalStreamingSamples >= partialThreshold,
+            guard totalStreamingSamples >= partialThreshold,
                   !isDecodingPartial else {
                 return ([], -1, sessionGeneration, maximumDurationSeconds)
             }
@@ -317,18 +298,12 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             throw NSError(domain: "WhisperCppEngine", code: 2001, userInfo: [NSLocalizedDescriptionKey: "Audio file does not exist"]) 
         }
 
-        let transcript: FinalTranscript
-        if snapshot.0.backend == .nemoSpeech {
-            transcript = try transcribeNemoSpeech(
-                wavURL: url, cliPath: snapshot.2, modelPath: snapshot.1, config: snapshot.0)
-        } else {
-            transcript = try transcribeWavFile(
-                wavURL: url,
-                config: snapshot.0,
-                modelPath: snapshot.1,
-                cliPath: snapshot.2
-            )
-        }
+        let transcript = try transcribeWavFile(
+            wavURL: url,
+            config: snapshot.0,
+            modelPath: snapshot.1,
+            cliPath: snapshot.2
+        )
 
         guard stateQueue.sync(execute: { sessionGeneration == snapshot.3 }) else {
             throw CancellationError()
@@ -340,63 +315,6 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             onFinalSegment?(segment)
         }
 
-        return transcript
-    }
-
-    private func transcribeNemoSpeech(wavURL: URL, cliPath: URL, modelPath: URL, config: ASRConfig) throws -> FinalTranscript {
-        NemoRuntimeAccess.lock.lock()
-        defer { NemoRuntimeAccess.lock.unlock() }
-        let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent("nemo-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: outputURL) }
-        let process = Process()
-        process.executableURL = cliPath
-        process.arguments = ["transcribe", wavURL.path, "--model", modelPath.path, "--language", config.languageHint ?? "auto", "--json"]
-        let errorPipe = Pipe()
-        let outputPipe = Pipe()
-        process.standardError = errorPipe
-        process.standardOutput = outputPipe
-        try process.run()
-        let outputSemaphore = DispatchSemaphore(value: 0)
-        let errorSemaphore = DispatchSemaphore(value: 0)
-        let readQueue = DispatchQueue.global(qos: .userInitiated)
-        let outputDataLock = NSLock()
-        let errorDataLock = NSLock()
-        var outputData = Data()
-        var errorData = Data()
-        readQueue.async {
-            let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
-            outputDataLock.lock()
-            outputData = data
-            outputDataLock.unlock()
-            outputSemaphore.signal()
-        }
-        readQueue.async {
-            let data = errorPipe.fileHandleForReading.readDataToEndOfFile()
-            errorDataLock.lock()
-            errorData = data
-            errorDataLock.unlock()
-            errorSemaphore.signal()
-        }
-        process.waitUntilExit()
-        outputSemaphore.wait()
-        errorSemaphore.wait()
-        errorDataLock.lock()
-        let errorText = String(data: errorData, encoding: .utf8) ?? ""
-        errorDataLock.unlock()
-        guard process.terminationStatus == 0 else {
-            throw NSError(domain: "NemoSpeech", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "nemo-speech transcribe failed: \(errorText)"])
-        }
-        outputDataLock.lock()
-        let data = outputData
-        outputDataLock.unlock()
-        let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-        let text = root["text"] as? String ?? ""
-        let language = root["language"] as? String
-        let segments = (root["segments"] as? [[String: Any]] ?? []).compactMap { item -> FinalSegment? in
-            guard let segmentText = item["text"] as? String else { return nil }
-            return FinalSegment(text: segmentText, startTime: item["start"] as? Double ?? 0, endTime: item["end"] as? Double ?? 0)
-        }
-        let transcript = FinalTranscript(text: text, segments: segments, language: language)
         return transcript
     }
 
@@ -445,9 +363,6 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             try? FileManager.default.removeItem(at: tempDir)
         }
 
-        if config.backend == .nemoSpeech {
-            return try transcribeNemoSpeech(wavURL: wavURL, cliPath: cliPath, modelPath: modelPath, config: config)
-        }
         return try transcribeWavFile(wavURL: wavURL, config: config, modelPath: modelPath, cliPath: cliPath)
     }
 

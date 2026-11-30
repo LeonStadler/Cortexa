@@ -26,7 +26,7 @@ final class ParakeetIntegrationSmokeTests: XCTestCase {
             modelURL = try VoiceModelInstaller.parakeetModelURL(fileName: XCTUnwrap(descriptor.localFileName))
         }
 
-        let engine = WhisperCppEngine(nemoSpeechCLIPath: cliURL)
+        let engine = NemoSpeechEngine(cliPath: cliURL)
         let audioURL = URL(fileURLWithPath: audioPath)
         let config = ASRConfig(
             languageHint: "auto",

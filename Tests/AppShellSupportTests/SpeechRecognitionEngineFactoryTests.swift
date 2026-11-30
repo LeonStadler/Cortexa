@@ -21,6 +21,11 @@ final class SpeechRecognitionEngineFactoryTests: XCTestCase {
         XCTAssertEqual(try SpeechRecognitionEngineFactory.backend(for: redux), .fluidAudio)
     }
 
+    func testFactoryUsesDedicatedNeMoAdapter() {
+        XCTAssertTrue(SpeechRecognitionEngineFactory.make(for: .nemoSpeech) is NemoSpeechEngine)
+        XCTAssertTrue(SpeechRecognitionEngineFactory.make(for: .whisperCpp) is WhisperCppEngine)
+    }
+
     func testBackendResolutionRejectsUnknownRuntime() {
         let model = VoiceModelDescriptor(
             id: "future-model",
