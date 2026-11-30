@@ -365,6 +365,7 @@ final class DictationRuntime: @unchecked Sendable {
     private let streamingTextInsertionService = StreamingTextInsertionService()
     private let finalTranscriptDeliveryService = FinalTranscriptDeliveryService()
     private let durableJobCoordinator: DurableDictationJobCoordinator
+    private let audioChunkDispatcher: BoundedAudioChunkDispatcher
     private let speechModelArtifactLocator = SpeechModelArtifactLocator()
     private let mediaPlaybackService: MediaPlaybackService
     private let finalTranscriptAcceptancePolicy = FinalTranscriptAcceptancePolicy()
@@ -507,6 +508,9 @@ final class DictationRuntime: @unchecked Sendable {
                 rootDirectory: storageRootDirectory),
             historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: storageRootDirectory),
             processQueue: self.processQueue)
+        self.audioChunkDispatcher = BoundedAudioChunkDispatcher(
+            processingQueue: self.processQueue,
+            maximumBufferedFrames: 32_000)
         self.mediaPlaybackService = MediaPlaybackService.forCurrentMac()
     }
 
@@ -1672,11 +1676,29 @@ final class DictationRuntime: @unchecked Sendable {
         guard let sessionID = sessionState.snapshot().sessionID else {
             throw DictationRuntimeError.invalidAudioPipeline
         }
+        audioChunkDispatcher.resetAfterDrain()
         audioCaptureService.onChunk = { [weak self] chunk in
             guard let self else { return }
-            self.processQueue.sync {
-                guard self.sessionState.snapshot().sessionID == sessionID else { return }
-                self.handleAudioSamples(chunk.pcm16kMonoFloat, sessionID: sessionID)
+            let result = self.audioChunkDispatcher.submit(
+                chunk,
+                handle: { [weak self] queuedChunk in
+                    guard let self,
+                          self.sessionState.snapshot().sessionID == sessionID else { return }
+                    self.handleAudioSamples(queuedChunk.pcm16kMonoFloat, sessionID: sessionID)
+                },
+                onOverflow: { [weak self] in
+                    Task { [weak self] in
+                        self?.abortSession(
+                            reason: "Audioverarbeitung ist überlastet.",
+                            requiredActiveSession: sessionID)
+                    }
+                })
+            if result == .invalidChunk {
+                Task { [weak self] in
+                    self?.abortSession(
+                        reason: "Die Audioaufnahme lieferte einen ungültigen normalisierten Audioblock.",
+                        requiredActiveSession: sessionID)
+                }
             }
         }
         audioCaptureService.onInterruption = { [weak self] event in
@@ -1701,6 +1723,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func stopAudioCapture() throws {
+        defer { audioChunkDispatcher.drain() }
         try audioCaptureService.stop()
         publishDebug("audio.capture.stopped")
     }
