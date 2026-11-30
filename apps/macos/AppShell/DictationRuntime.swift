@@ -352,6 +352,8 @@ final class DictationRuntime: @unchecked Sendable {
     private let insertionQueue = DispatchQueue(label: "wispr.dictation.insert", qos: .userInitiated)
     private let insertionQueueKey = DispatchSpecificKey<Bool>()
     private let capabilityProfiler = CapabilityProfiler()
+    private lazy var speechRuntimeConfigurationResolver = SpeechRuntimeConfigurationResolver(
+        capabilityProfiler: capabilityProfiler)
     private var aiProcessingService = AIProcessingService()
     private let soundFeedbackPlayer = SoundFeedbackPlayer()
     private let sessionLock = NSLock()
@@ -1092,8 +1094,8 @@ final class DictationRuntime: @unchecked Sendable {
                     self.maxObservedRMS = 0
                     self.maxObservedPeak = 0
                     self.audioPreprocessor.reset()
-                    self.stableCommitter = self.makeStreamingCommitStabilizer(
-                        for: options, runtimeMode: effectiveMode)
+                    self.stableCommitter = self.speechRuntimeConfigurationResolver
+                        .makeStreamingCommitStabilizer(for: options, runtimeMode: effectiveMode)
                     self.snippetMatcher = DefaultSnippetMatcher(rules: options.snippetRules)
                 }
 
@@ -1878,11 +1880,21 @@ final class DictationRuntime: @unchecked Sendable {
         }
         let runtime = try BundledWhisperRuntimeInstaller.syncRuntimeCLIOnly(
             bundle: .main, appName: "WisprLocal")
-        let preset = selectEnginePreset(options: options, runtimeMode: runtimeMode)
-        let modelDescriptor = selectedVoiceModelDescriptor(for: options, runtime: runtime)
-        let modelFile = modelDescriptor.localFileName ?? runtime.defaultModelFileName
+        var availableModelFiles = Set(runtime.availableModelFileNames)
+        if let parakeetModel = try? VoiceModelInstaller.parakeetModelURL(
+            fileName: "parakeet-tdt-0.6b-v3.q8_0.gguf"),
+            FileManager.default.fileExists(atPath: parakeetModel.path) {
+            availableModelFiles.insert(parakeetModel.lastPathComponent)
+        }
+        let resolution = try speechRuntimeConfigurationResolver.resolve(
+            options: options,
+            runtimeMode: runtimeMode,
+            runtime: runtime,
+            availableModelFiles: availableModelFiles)
+        let modelDescriptor = resolution.modelDescriptor
+        let modelFile = resolution.modelFileName
         let modelURL: URL
-        let backend = try SpeechRecognitionEngineFactory.backend(for: modelDescriptor)
+        let backend = resolution.asrConfiguration.backend
         if backend == .nemoSpeech {
             modelURL = try VoiceModelInstaller.parakeetModelURL(fileName: modelFile)
         } else if backend == .fluidAudio {
@@ -1891,24 +1903,7 @@ final class DictationRuntime: @unchecked Sendable {
             modelURL = runtime.modelsDirectoryURL.appendingPathComponent(modelFile)
         }
 
-        let latencyProfile = selectLatencyProfile(
-            options: options, preset: preset, runtimeMode: runtimeMode)
-        let translationMode: ASRTranslationMode =
-            modelDescriptor.supportsTranslationToEnglish
-            ? options.translationOutput.asrTranslationMode
-            : .original
-        let config = ASRConfig(
-            languageHint: options.language.asrHint,
-            initialPrompt: options.asrInitialPrompt,
-            translationMode: translationMode,
-            modelID: modelFile,
-            backend: backend,
-            maximumRecordingDurationSeconds: modelDescriptor.maximumRecordingDurationSeconds,
-            latencyProfile: latencyProfile,
-            threadCount: preset.threadCount,
-            beamSize: preset.beamSize,
-            chunkMilliseconds: preset.chunkMilliseconds
-        )
+        let config = resolution.asrConfiguration
 
         if loadedModelPath == modelURL, loadedConfig == config {
             publishDebug("engine.configure.reuse model=\(modelURL.lastPathComponent)")
@@ -1969,7 +1964,7 @@ final class DictationRuntime: @unchecked Sendable {
               descriptor.localFileName != nil,
               try SpeechRecognitionEngineFactory.backend(for: descriptor) == .fluidAudio
         else { throw ASREngineError.modelNotLoaded }
-        guard model(descriptor, supports: options.language) else {
+        guard speechRuntimeConfigurationResolver.model(descriptor, supports: options.language) else {
             throw ASREngineError.backendUnavailable("Choose a supported language or explicitly select another installed model.")
         }
         let url = try VoiceModelInstaller.nativeModelURL(modelID: descriptor.id)
@@ -1995,178 +1990,6 @@ final class DictationRuntime: @unchecked Sendable {
         loadedModelPath = url
         loadedConfig = config
         withSessionLock { runtimePrepared = true }
-    }
-
-    private func selectEnginePreset(
-        options: DictationStartOptions, runtimeMode: DictationMode
-    ) -> EnginePreset {
-        let profile = capabilityProfiler.profile()
-        let override: QualityOverride
-        switch options.performance {
-        case .auto:
-            override = .auto
-        case .fast:
-            override = .fast
-        case .balanced:
-            override = .balanced
-        case .accurate:
-            override = .accurate
-        }
-
-        if runtimeMode == .streaming {
-            return capabilityProfiler.streamingPreset(for: profile, override: override)
-        }
-        return capabilityProfiler.qualityPreset(for: profile, override: override)
-    }
-
-    private func selectLatencyProfile(
-        options: DictationStartOptions, preset: EnginePreset, runtimeMode: DictationMode
-    ) -> LatencyProfile {
-        guard runtimeMode == .streaming else {
-            return .quality
-        }
-
-        switch options.performance {
-        case .fast:
-            return .streaming
-        case .balanced, .accurate:
-            return .quality
-        case .auto:
-            return preset.beamSize > 1 ? .quality : .streaming
-        }
-    }
-
-    private func makeStreamingCommitStabilizer(
-        for options: DictationStartOptions, runtimeMode: DictationMode
-    ) -> StreamingCommitStabilizer {
-        let rewriteScope: StreamingRewriteScope
-        switch options.liveRewriteScope {
-        case .currentSentence:
-            rewriteScope = .currentSentence
-        case .currentSentenceAndPreviousSentence:
-            rewriteScope = .recentContext
-        case .currentSentenceAndTwoPreviousSentences:
-            rewriteScope = .wideContext
-        case .currentParagraph:
-            rewriteScope = .currentParagraph
-        }
-
-        switch options.performance {
-        case .fast:
-            return StreamingCommitStabilizer(
-                stabilityThreshold: 2,
-                minimumCommitExtensionLength: 1,
-                rewriteScope: rewriteScope
-            )
-        case .balanced:
-            return StreamingCommitStabilizer(
-                stabilityThreshold: 3,
-                minimumCommitExtensionLength: 4,
-                rewriteScope: rewriteScope
-            )
-        case .accurate:
-            return StreamingCommitStabilizer(
-                stabilityThreshold: 3,
-                minimumCommitExtensionLength: 6,
-                rewriteScope: rewriteScope
-            )
-        case .auto:
-            let preset = selectEnginePreset(options: options, runtimeMode: runtimeMode)
-            if preset.beamSize > 1 {
-                return StreamingCommitStabilizer(
-                    stabilityThreshold: 3,
-                    minimumCommitExtensionLength: 4,
-                    rewriteScope: rewriteScope
-                )
-            }
-            return StreamingCommitStabilizer(
-                stabilityThreshold: 2,
-                minimumCommitExtensionLength: 2,
-                rewriteScope: rewriteScope
-            )
-        }
-    }
-
-    private func selectedVoiceModelDescriptor(
-        for options: DictationStartOptions,
-        runtime: InstalledWhisperRuntime
-    ) -> VoiceModelDescriptor {
-        let includeParakeet = true
-        var availableModelFiles = Set(runtime.availableModelFileNames)
-        if let parakeetModel = try? VoiceModelInstaller.parakeetModelURL(
-            fileName: "parakeet-tdt-0.6b-v3.q8_0.gguf"),
-            FileManager.default.fileExists(atPath: parakeetModel.path) {
-            availableModelFiles.insert(parakeetModel.lastPathComponent)
-        }
-        let catalogModels = LocalVoiceModelCatalog.availableModels(includeParakeet: includeParakeet)
-        let fallbackDescriptor =
-            LocalVoiceModelCatalog.model(
-                id: LocalVoiceModelCatalog.defaultModelID, includeParakeet: includeParakeet)
-            ?? catalogModels.first
-            ?? VoiceModelDescriptor(
-                id: LocalVoiceModelCatalog.defaultModelID,
-                providerID: VoiceProviderID.whisperCpp.rawValue,
-                displayName: "Standard",
-                languageCode: nil,
-                languageScope: .all,
-                supportsTranslationToEnglish: true,
-                speedScore: 8,
-                accuracyScore: 5,
-                sizeLabel: LocalVoiceModelCatalog.formattedDownloadSize(
-                    LocalVoiceModelCatalog.defaultModelExpectedBytes),
-                installState: .requiredFirstRun,
-                localFileName: runtime.defaultModelFileName,
-                downloadIdentifier: "base"
-            )
-
-        let requestedDescriptor = LocalVoiceModelCatalog.model(
-            id: options.selectedVoiceModelID, includeParakeet: includeParakeet)
-        guard var resolvedDescriptor = requestedDescriptor else {
-            return fallbackDescriptor
-        }
-
-        if !model(resolvedDescriptor, supports: options.language) {
-            let compatibleOverride = catalogModels.first {
-                $0.providerID == resolvedDescriptor.providerID
-                    && $0.id != resolvedDescriptor.id
-                    && model($0, supports: options.language)
-                    && modelFileExists($0, availableModelFiles: availableModelFiles)
-            }
-            resolvedDescriptor = compatibleOverride ?? fallbackDescriptor
-        }
-
-        if modelFileExists(resolvedDescriptor, availableModelFiles: availableModelFiles) {
-            return resolvedDescriptor
-        }
-
-        if modelFileExists(fallbackDescriptor, availableModelFiles: availableModelFiles) {
-            return fallbackDescriptor
-        }
-
-        if let installedCatalogDescriptor = catalogModels.first(where: {
-            modelFileExists($0, availableModelFiles: availableModelFiles)
-        }) {
-            return installedCatalogDescriptor
-        }
-
-        return fallbackDescriptor
-    }
-
-    private func model(_ descriptor: VoiceModelDescriptor, supports language: DictationLanguage) -> Bool {
-        if language == .auto { return descriptor.supportsAutomaticLanguageDetection }
-        if descriptor.languageCode == language.rawValue { return true }
-        guard descriptor.supportsLanguageSelection else { return false }
-        if let fixedCode = descriptor.languageCode, fixedCode != language.rawValue { return false }
-        return descriptor.supportedLanguageCodes?.contains(language.rawValue) ?? true
-    }
-
-    private func modelFileExists(
-        _ descriptor: VoiceModelDescriptor, availableModelFiles: Set<String>
-    ) -> Bool {
-        guard let localFileName = descriptor.localFileName else {
-            return false
-        }
-        return availableModelFiles.contains(localFileName)
     }
 
     private func applySnippetsToFinalText(_ text: String, locale: Locale) -> String {
