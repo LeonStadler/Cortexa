@@ -764,6 +764,7 @@ final class MacAppState: ObservableObject {
 
     private var permissionCoordinator: PermissionCoordinator!
     private var appLifecycleCoordinator: AppLifecycleCoordinator!
+    private var operationalRefreshCoordinator: AppOperationalRefreshCoordinator!
     var sessionEntryController: SessionEntryController!
     private var transcriptHistoryController: TranscriptHistoryController!
     private var diagnosticsController: DiagnosticsController!
@@ -996,6 +997,33 @@ final class MacAppState: ObservableObject {
             },
             isDebugModeEnabled: { [weak self] in
                 self?.debugModeEnabled ?? false
+            }
+        )
+
+        self.operationalRefreshCoordinator = AppOperationalRefreshCoordinator(
+            registerSelectedHotkey: { [weak self] force in
+                self?.registerSelectedHotkey(force: force)
+            },
+            updateCapabilitySummary: { [weak self] in
+                self?.updateCapabilitySummary()
+            },
+            rebuildAIProcessingStack: { [weak self] reason in
+                self?.rebuildAIProcessingStack(reason: reason)
+            },
+            refreshPermissionsAfterExternalEvent: { [weak self] reason in
+                self?.permissionCoordinator.refreshPermissionsAfterExternalEvent(reason: reason)
+            },
+            prepareRuntime: { [weak self] in
+                self?.dictationRuntime.prepareRuntime()
+            },
+            prepareRuntimeIfModelAvailable: { [weak self] in
+                self?.dictationRuntime.prepareRuntimeIfModelAvailable()
+            },
+            updateUpdaterState: { [weak self] in
+                self?.updateUpdaterState()
+            },
+            appendAudit: { [weak self] entry in
+                self?.appendAudit(entry)
             }
         )
 
@@ -1605,19 +1633,11 @@ final class MacAppState: ObservableObject {
     }
 
     private func refreshOperationalState(reason: String) {
-        registerSelectedHotkey(force: true)
-        updateCapabilitySummary()
-        rebuildAIProcessingStack(reason: reason)
-        permissionCoordinator.refreshPermissionsAfterExternalEvent(reason: reason)
-        if selectedVoiceModel?.runtime != .fluidAudio {
-            if onboardingStore.isComplete {
-                dictationRuntime.prepareRuntimeIfModelAvailable()
-            } else {
-                dictationRuntime.prepareRuntime()
-            }
-        }
-        updateUpdaterState()
-        appendAudit("lifecycle.refresh reason=\(reason)")
+        operationalRefreshCoordinator.refresh(
+            reason: reason,
+            selectedModelRuntime: selectedVoiceModel?.runtime,
+            onboardingIsComplete: onboardingStore.isComplete
+        )
     }
 
     private func persistRemoteProviders() {
