@@ -464,10 +464,7 @@ final class DictationRuntime: @unchecked Sendable {
     private var pendingStreamingInsertionTask: Task<Void, Never>?
     /// A single worker consumes the newest pending update; it never blocks audio callbacks.
     private var runtimeUnloadTask: Task<Void, Never>?
-    private var speechActivityDetected = false
-    private var speechChunkStreak = 0
-    private var maxObservedRMS: Float = 0
-    private var maxObservedPeak: Float = 0
+    private var speechActivityDetector = SpeechActivityDetector()
     private var lastRecoverableInsertDiagnosticAt: Date?
     private var liveAIProcessingCooldownUntil: Date?
     private var liveInsertionGeneration: UInt64 = 0
@@ -495,11 +492,6 @@ final class DictationRuntime: @unchecked Sendable {
     private var pausedMediaAppIdentifiers: Set<String> = []
     private let pendingInsertionTimeoutNanoseconds: UInt64 = 5_000_000_000
     private let pendingInsertionPollNanoseconds: UInt64 = 150_000_000
-    private let speechRMSActivationThreshold: Float = 0.008
-    private let speechRMSReleaseThreshold: Float = 0.004
-    private let speechPeakActivationThreshold: Float = 0.028
-    private let speechPeakReleaseThreshold: Float = 0.014
-    private let speechActivationChunkCount = 2
 
     private let reprocessingOperation: (@Sendable (UUID) async throws -> Void)?
     private let microphonePermissionOperation: (@Sendable () async -> Bool)?
@@ -1166,10 +1158,7 @@ final class DictationRuntime: @unchecked Sendable {
                     self.currentOptions = options
                     self.pausedMediaAppIdentifiers.removeAll()
                     self.latestInsertedPreview = ""
-                    self.speechActivityDetected = false
-                    self.speechChunkStreak = 0
-                    self.maxObservedRMS = 0
-                    self.maxObservedPeak = 0
+                    self.speechActivityDetector.reset()
                     self.audioPreprocessor.reset()
                     self.stableCommitter = self.speechRuntimeConfigurationResolver
                         .makeStreamingCommitStabilizer(for: options, runtimeMode: effectiveMode)
@@ -1454,7 +1443,7 @@ final class DictationRuntime: @unchecked Sendable {
             else { return nil }
             return (
                 generation: liveInsertionGeneration,
-                speechActivityDetected: speechActivityDetected,
+                speechActivityDetected: speechActivityDetector.snapshot().isSpeechDetected,
                 hasLockedTarget: target != nil)
         }
         guard let runtimeSnapshot else { return }
@@ -1767,30 +1756,8 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func updateSpeechActivityState(samples: [Float]) {
-        let frameCount = samples.count
-        guard frameCount > 0 else { return }
-
-        var sumSquares: Float = 0
-        var peak: Float = 0
-        for index in 0..<frameCount {
-            let sample = samples[index]
-            sumSquares += sample * sample
-            peak = max(peak, abs(sample))
-        }
-
-        let rms = sqrt(sumSquares / Float(frameCount))
         withSessionLock {
-            maxObservedRMS = max(maxObservedRMS, rms)
-            maxObservedPeak = max(maxObservedPeak, peak)
-
-            if rms >= speechRMSActivationThreshold || peak >= speechPeakActivationThreshold {
-                speechChunkStreak += 1
-                if speechChunkStreak >= speechActivationChunkCount {
-                    speechActivityDetected = true
-                }
-            } else if rms < speechRMSReleaseThreshold && peak < speechPeakReleaseThreshold {
-                speechChunkStreak = max(0, speechChunkStreak - 1)
-            }
+            speechActivityDetector.observe(samples: samples)
         }
     }
 
@@ -1863,16 +1830,12 @@ final class DictationRuntime: @unchecked Sendable {
         }
 
         let speechSnapshot = withSessionLock {
-            (
-                speechActivityDetected: speechActivityDetected,
-                maxObservedRMS: maxObservedRMS,
-                maxObservedPeak: maxObservedPeak
-            )
+            speechActivityDetector.snapshot()
         }
-        if !speechSnapshot.speechActivityDetected
+        if !speechSnapshot.isSpeechDetected
             || (
-                speechSnapshot.maxObservedRMS < speechRMSActivationThreshold
-                    && speechSnapshot.maxObservedPeak < speechPeakActivationThreshold
+                speechSnapshot.maximumRMS < SpeechActivityDetector.rmsActivationThreshold
+                    && speechSnapshot.maximumPeak < SpeechActivityDetector.peakActivationThreshold
             )
         {
             if normalized.count <= 24 {
@@ -2429,10 +2392,7 @@ final class DictationRuntime: @unchecked Sendable {
             self.pendingStreamingInsertionTask = nil
             self.liveInsertionGeneration += 1
             self.latestLiveInsertionVersion = nil
-            self.speechActivityDetected = false
-            self.speechChunkStreak = 0
-            self.maxObservedRMS = 0
-            self.maxObservedPeak = 0
+            self.speechActivityDetector.reset()
             self.lastRecoverableInsertDiagnosticAt = nil
             self.accessibilityPermissionGranted = false
             return (startTask, pendingTask, liveInsertionGeneration)
