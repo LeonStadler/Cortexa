@@ -408,6 +408,9 @@ final class DictationRuntime: @unchecked Sendable {
     private var startTask: Task<Void, Never>?
     private var startTaskSessionID: UUID?
     private var runtimePrepared = false
+    private var installedRuntime: InstalledWhisperRuntime?
+    private var installedRuntimePreparationTask: Task<InstalledWhisperRuntime, Error>?
+    private var installedRuntimePreparationGeneration: UUID?
     private var latestInsertedPreview = ""
     private var stableCommitter = StreamingCommitStabilizer(stabilityThreshold: 2)
     private let textProcessor = DictationTextProcessor()
@@ -779,13 +782,15 @@ final class DictationRuntime: @unchecked Sendable {
         cancelRuntimeUnloadTask()
         publishDebug("runtime.prepare.begin")
         let statusGeneration = withSessionLock { sessionStatusGeneration }
-
-        do {
-            _ = try prepareInstalledRuntime()
-        } catch {
-            publishStatus("Error", ifSessionStatusGenerationIs: statusGeneration)
-            publishDiagnostic("ASR init failed: \(error.localizedDescription)")
-            publishDebug("runtime.prepare.failed error=\(error.localizedDescription)")
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.prepareInstalledRuntime()
+            } catch {
+                self.publishStatus("Error", ifSessionStatusGenerationIs: statusGeneration)
+                self.publishDiagnostic("ASR init failed: \(error.localizedDescription)")
+                self.publishDebug("runtime.prepare.failed error=\(error.localizedDescription)")
+            }
         }
     }
 
@@ -793,9 +798,15 @@ final class DictationRuntime: @unchecked Sendable {
         cancelRuntimeUnloadTask()
         publishDebug("runtime.prepare.begin")
         let statusGeneration = withSessionLock { sessionStatusGeneration }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.prepareRuntimeIfModelAvailable(statusGeneration: statusGeneration)
+        }
+    }
 
+    private func prepareRuntimeIfModelAvailable(statusGeneration: UInt64) async {
         do {
-            let runtime = try prepareInstalledRuntime()
+            let runtime = try await prepareInstalledRuntime()
             let preparationState = withSessionLock {
                 let session = sessionState.snapshot()
                 return (
@@ -891,7 +902,55 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    private func prepareInstalledRuntime() throws -> InstalledWhisperRuntime {
+    private func prepareInstalledRuntime() async throws -> InstalledWhisperRuntime {
+        let preparation = withSessionLock {
+            () -> (
+                runtime: InstalledWhisperRuntime?,
+                task: Task<InstalledWhisperRuntime, Error>?,
+                generation: UUID?
+            ) in
+            if let installedRuntime {
+                return (installedRuntime, nil, nil)
+            }
+            if let task = installedRuntimePreparationTask,
+               let generation = installedRuntimePreparationGeneration {
+                return (nil, task, generation)
+            }
+            let generation = UUID()
+            let task = Task.detached(priority: .utility) {
+                try Self.prepareInstalledRuntimeOnBackgroundExecutor()
+            }
+            installedRuntimePreparationTask = task
+            installedRuntimePreparationGeneration = generation
+            return (nil, task, generation)
+        }
+        if let runtime = preparation.runtime { return runtime }
+        guard let task = preparation.task, let generation = preparation.generation else {
+            throw DictationRuntimeError.invalidAudioPipeline
+        }
+
+        do {
+            let runtime = try await task.value
+            withSessionLock {
+                guard installedRuntimePreparationGeneration == generation else { return }
+                installedRuntime = runtime
+                installedRuntimePreparationTask = nil
+                installedRuntimePreparationGeneration = nil
+            }
+            publishDiagnostic("ASR CLI runtime ready.")
+            publishDebug("runtime.prepare.cli_synced")
+            return runtime
+        } catch {
+            withSessionLock {
+                guard installedRuntimePreparationGeneration == generation else { return }
+                installedRuntimePreparationTask = nil
+                installedRuntimePreparationGeneration = nil
+            }
+            throw error
+        }
+    }
+
+    private static func prepareInstalledRuntimeOnBackgroundExecutor() throws -> InstalledWhisperRuntime {
         let runtime = try BundledWhisperRuntimeInstaller.syncRuntimeCLIOnly(
             bundle: .main,
             appName: "WisprLocal"
@@ -900,9 +959,15 @@ final class DictationRuntime: @unchecked Sendable {
             at: runtime.cliURL,
             timeout: 5
         )
-        publishDiagnostic("ASR CLI runtime ready.")
-        publishDebug("runtime.prepare.cli_synced")
         return runtime
+    }
+
+    private func installedWhisperModelFileNames(in directoryURL: URL) throws -> Set<String> {
+        let files = try FileManager.default.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles])
+        return Set(files.filter { $0.pathExtension.lowercased() == "bin" }.map(\.lastPathComponent))
     }
 
     func setVoiceModelActiveDuration(_ duration: VoiceModelActiveDuration) {
@@ -2028,9 +2093,8 @@ final class DictationRuntime: @unchecked Sendable {
             try await configureFluidEngine(options: options, runtimeMode: runtimeMode, sessionID: sessionID)
             return
         }
-        let runtime = try BundledWhisperRuntimeInstaller.syncRuntimeCLIOnly(
-            bundle: .main, appName: "WisprLocal")
-        var availableModelFiles = Set(runtime.availableModelFileNames)
+        let runtime = try await prepareInstalledRuntime()
+        var availableModelFiles = try installedWhisperModelFileNames(in: runtime.modelsDirectoryURL)
         if let parakeetModel = try? VoiceModelInstaller.parakeetModelURL(
             fileName: "parakeet-tdt-0.6b-v3.q8_0.gguf"),
             FileManager.default.fileExists(atPath: parakeetModel.path) {

@@ -156,6 +156,7 @@ Core invariants:
 - optional fallback path isolated behind config
 - bundled `Standard` keeps first-run dictation available without extra downloads, while larger local Whisper variants are installed on demand
 - the runtime installer preserves already downloaded local speech models when it syncs bundled runtime assets into app support
+- bundled runtime synchronization and CLI validation run in a shared background task so startup does not wait synchronously for file operations or the process probe; installed model files are refreshed from disk when configuring each session
 - provider-agnostic AI processing layer supports Apple on-device and dynamic remote API catalogs without baking remote model IDs into the app
 - remote provider presets share one OpenAI-compatible transport layer, so brokers like OpenRouter and direct providers such as OpenAI, Groq, Mistral, DeepSeek or local runtimes like Ollama/LM Studio can be added without a separate model registry per vendor
 - the menu bar shell persists semantically named settings groups for app lifecycle, audio preprocessing, sound feedback, text delivery, transcript retention, and explicit local speech-model selection, and some of them are applied immediately through the app state
