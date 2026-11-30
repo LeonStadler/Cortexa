@@ -50,7 +50,16 @@ echo "audio_sha256=$(shasum -a 256 "${CORTEXA_NATIVE_SMOKE_AUDIO}" | awk '{print
 
 for model_id in fermion.phonon2 moondream.parakeet-redux; do
   echo "Running isolated ASR performance smoke for ${model_id}"
+  case "${model_id}" in
+    fermion.phonon2)
+      expected_phrase="${CORTEXA_NATIVE_SMOKE_EXPECTED_FERMION_PHONON2:-${CORTEXA_NATIVE_SMOKE_EXPECTED}}"
+      ;;
+    moondream.parakeet-redux)
+      expected_phrase="${CORTEXA_NATIVE_SMOKE_EXPECTED_MOONDREAM_PARAKEET_REDUX:-${CORTEXA_NATIVE_SMOKE_EXPECTED}}"
+      ;;
+  esac
   CORTEXA_NATIVE_SMOKE_MODEL_ID="${model_id}" \
+    CORTEXA_NATIVE_SMOKE_EXPECTED="${expected_phrase}" \
     swift test --package-path "${ROOT_DIR}" \
       --filter 'FluidSpeechEngineSmokeTests/testBothManagedModelsTranscribeAndResetOffline'
 done
