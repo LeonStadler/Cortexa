@@ -51,6 +51,12 @@ final class JournalCrashRecoveryTests: XCTestCase {
             jobID: jobID, attemptID: attemptID, transcript: "saved text", createdAt: createdAt)
 
         let runtime = DictationRuntime(storageRootDirectory: root)
+        let recoveredTranscript = expectation(description: "Reprocessing publishes a history-only result")
+        runtime.onFinalTranscript = { event in
+            XCTAssertEqual(event.text, "processed text")
+            XCTAssertEqual(event.deliveryOutcome, .historyOnlyNoTarget)
+            recoveredTranscript.fulfill()
+        }
         let recoverable = try runtime.loadRecoverableDictations()
 
         XCTAssertEqual(recoverable.map(\.id), [jobID])
@@ -58,6 +64,7 @@ final class JournalCrashRecoveryTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(recoverable.first).canReprocessText)
 
         try await runtime.reprocessDictation(jobID: jobID)
+        await fulfillment(of: [recoveredTranscript], timeout: 2)
         let revisions = try repository.resultRevisions(jobID: jobID)
         XCTAssertEqual(revisions.count, 2)
         XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "processed text")
