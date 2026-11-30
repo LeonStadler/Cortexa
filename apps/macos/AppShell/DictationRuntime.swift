@@ -366,6 +366,7 @@ final class DictationRuntime: @unchecked Sendable {
     private let finalTranscriptDeliveryService = FinalTranscriptDeliveryService()
     private let durableJobCoordinator: DurableDictationJobCoordinator
     private let speechModelArtifactLocator = SpeechModelArtifactLocator()
+    private let mediaPlaybackService: MediaPlaybackService
     private var audioArtifactCleanupInProgress = false
     private let sessionCleanupGate = SessionCleanupGate()
     private var latestSessionStatusID: UUID?
@@ -489,7 +490,6 @@ final class DictationRuntime: @unchecked Sendable {
     private var lastLiveAIFailureDiagnosticAt: Date?
     private var lastLiveAIFailureMessage: String?
     private var accessibilityPermissionGranted = false
-    private var pausedMediaAppIdentifiers: Set<String> = []
     private let pendingInsertionTimeoutNanoseconds: UInt64 = 5_000_000_000
     private let pendingInsertionPollNanoseconds: UInt64 = 150_000_000
 
@@ -511,6 +511,7 @@ final class DictationRuntime: @unchecked Sendable {
                 rootDirectory: storageRootDirectory),
             historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: storageRootDirectory),
             processQueue: self.processQueue)
+        self.mediaPlaybackService = MediaPlaybackService.forCurrentMac()
     }
 
     private func withSessionLock<T>(_ work: () throws -> T) rethrows -> T {
@@ -1156,7 +1157,7 @@ final class DictationRuntime: @unchecked Sendable {
                     guard self.sessionState.snapshot().sessionID == sessionID else { return }
                     self.runningLocale = options.language.locale
                     self.currentOptions = options
-                    self.pausedMediaAppIdentifiers.removeAll()
+                    self.mediaPlaybackService.resetPausedPlayers()
                     self.latestInsertedPreview = ""
                     self.speechActivityDetector.reset()
                     self.audioPreprocessor.reset()
@@ -1172,7 +1173,8 @@ final class DictationRuntime: @unchecked Sendable {
                 try ensureStartTaskActive(sessionID: sessionID)
                 processQueue.sync { self.durableJobCoordinator.clearAudioJournalBuffer() }
                 if options.muteMusicWhileDictating {
-                    pauseMediaPlaybackBestEffort()
+                    mediaPlaybackService.pausePlaybackForActivePlayers(
+                        publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
                 }
                 try startAudioCapture()
                 try ensureStartTaskActive(sessionID: sessionID)
@@ -2406,7 +2408,8 @@ final class DictationRuntime: @unchecked Sendable {
         notifyLiveCoordinatorOfInvalidation(before: tasksToCancel.2)
         audioPreprocessor.reset()
         speechRuntimeController.currentEngine().resetStreaming()
-        resumeMediaPlaybackBestEffort()
+        mediaPlaybackService.resumePlaybackPausedByCortexa(
+            publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
         stableCommitter.reset()
         publishSessionActivity(false)
         scheduleRuntimeUnloadIfNeeded()
@@ -2469,74 +2472,6 @@ final class DictationRuntime: @unchecked Sendable {
             "dictation.stop.recovered_from_error reason=\(error.localizedDescription) chars=\(recoverySnapshot.text.count)"
         )
         return true
-    }
-
-    private func pauseMediaPlaybackBestEffort() {
-        pauseMediaIfPlaying(appName: "Music", bundleIdentifier: "com.apple.Music")
-        pauseMediaIfPlaying(appName: "Spotify", bundleIdentifier: "com.spotify.client")
-    }
-
-    private func resumeMediaPlaybackBestEffort() {
-        let identifiers = pausedMediaAppIdentifiers
-        guard !identifiers.isEmpty else { return }
-
-        if identifiers.contains("com.apple.Music") {
-            runAppleScriptBestEffort(
-                """
-                tell application "Music"
-                    play
-                end tell
-                """
-            )
-        }
-
-        if identifiers.contains("com.spotify.client") {
-            runAppleScriptBestEffort(
-                """
-                tell application "Spotify"
-                    play
-                end tell
-                """
-            )
-        }
-
-        pausedMediaAppIdentifiers.removeAll()
-    }
-
-    private func pauseMediaIfPlaying(appName: String, bundleIdentifier: String) {
-        guard !NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
-            .isEmpty
-        else { return }
-
-        let descriptor = runAppleScriptBestEffort(
-            """
-            tell application "\(appName)"
-                if player state is playing then
-                    pause
-                    return "paused"
-                end if
-                return "noop"
-            end tell
-            """
-        )
-
-        if descriptor?.stringValue == "paused" {
-            pausedMediaAppIdentifiers.insert(bundleIdentifier)
-        }
-    }
-
-    @discardableResult
-    private func runAppleScriptBestEffort(_ source: String) -> NSAppleEventDescriptor? {
-        guard let script = NSAppleScript(source: source) else {
-            return nil
-        }
-
-        var error: NSDictionary?
-        let descriptor = script.executeAndReturnError(&error)
-        if let error, let message = error[NSAppleScript.errorMessage] as? String {
-            publishDiagnostic("Media control skipped: \(message)")
-        }
-        return descriptor
     }
 
     private func scheduleRuntimeUnloadIfNeeded() {
