@@ -69,9 +69,9 @@ final class SpeechModelArtifactLocatorTests: XCTestCase {
     func testWhisperArtifactRequiresAnInstalledFileName() {
         let directory = URL(fileURLWithPath: "/tmp/cortexa-test/models", isDirectory: true)
         let locator = SpeechModelArtifactLocator(
-            whisperModelsDirectoryProvider: { directory },
-            parakeetModelURLProvider: { _ in directory },
-            nativeModelURLProvider: { _ in directory })
+            whisperModelsDirectoryProvider: { XCTFail("Unknown runtime must not resolve Whisper paths."); return directory },
+            parakeetModelURLProvider: { _ in XCTFail("Unknown runtime must not resolve NeMo paths."); return directory },
+            nativeModelURLProvider: { _ in XCTFail("Unknown runtime must not resolve Fluid paths."); return directory })
 
         XCTAssertThrowsError(try locator.resolve(
             for: makeDescriptor(
@@ -120,7 +120,31 @@ final class SpeechModelArtifactLocatorTests: XCTestCase {
                     guard case ASREngineError.backendUnavailable(let reason) = error else {
                         return XCTFail("Expected a typed unsupported runtime error, got \(error).")
                     }
-                    XCTAssertTrue(reason.contains("new-engine"))
+                    XCTAssertEqual(
+                        reason,
+                        "Das Speech-Runtime new-engine für Modell model wird nicht unterstützt.")
+                }
+    }
+
+    func testMissingRuntimeIsRejectedWithoutResolvingAnyArtifactProvider() {
+        let directory = URL(fileURLWithPath: "/tmp/cortexa-test/models", isDirectory: true)
+        let locator = SpeechModelArtifactLocator(
+            whisperModelsDirectoryProvider: { XCTFail("Whisper runtime should not be resolved."); return directory },
+            parakeetModelURLProvider: { _ in XCTFail("Parakeet locator should not run."); return directory },
+            nativeModelURLProvider: { _ in XCTFail("Native locator should not run."); return directory })
+
+        XCTAssertThrowsError(try locator.resolve(
+            for: makeDescriptor(
+                id: "unregistered-model",
+                providerID: "unknown-provider",
+                runtimeID: nil,
+                fileName: "model.bin"))) { error in
+                    guard case ASREngineError.backendUnavailable(let reason) = error else {
+                        return XCTFail("Expected a typed missing runtime error, got \(error).")
+                    }
+                    XCTAssertEqual(
+                        reason,
+                        "Für Speech-Modell unregistered-model ist keine lokale Runtime registriert.")
                 }
     }
 

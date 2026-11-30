@@ -68,8 +68,7 @@ struct SpeechModelArtifactLocator {
         modelFileName: String?,
         whisperModelsDirectoryURLProvider: WhisperModelsDirectoryProvider
     ) throws -> URL {
-        let backend = try SpeechRecognitionEngineFactory.backend(for: descriptor)
-        switch backend {
+        switch descriptor.runtime {
         case .nemoSpeech:
             guard let modelFileName, !modelFileName.isEmpty else {
                 throw SpeechModelArtifactLocatorError.missingModelFileName(modelID: descriptor.id)
@@ -77,11 +76,17 @@ struct SpeechModelArtifactLocator {
             return try parakeetModelURLProvider(modelFileName)
         case .fluidAudio:
             return try nativeModelURLProvider(descriptor.id)
-        case .whisperCpp, .coreMLHybrid:
+        case .whisperCpp:
             guard let modelFileName, !modelFileName.isEmpty else {
                 throw SpeechModelArtifactLocatorError.missingModelFileName(modelID: descriptor.id)
             }
             return try whisperModelsDirectoryURLProvider().appendingPathComponent(modelFileName)
+        case .unsupported(let runtimeID):
+            throw ASREngineError.backendUnavailable(
+                "Das Speech-Runtime \(runtimeID) für Modell \(descriptor.id) wird nicht unterstützt.")
+        case .unregistered:
+            throw ASREngineError.backendUnavailable(
+                "Für Speech-Modell \(descriptor.id) ist keine lokale Runtime registriert.")
         }
     }
 }
