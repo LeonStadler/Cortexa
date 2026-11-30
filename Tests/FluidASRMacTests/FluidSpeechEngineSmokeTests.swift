@@ -1,6 +1,7 @@
 #if os(macOS)
 import AVFoundation
 import ASRCore
+import Darwin
 import Foundation
 import FluidAudio
 import XCTest
@@ -192,7 +193,19 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
               let expected = environment["CORTEXA_NATIVE_SMOKE_EXPECTED"] else {
             throw XCTSkip("Provide CORTEXA_NATIVE_SMOKE_AUDIO (English 16-kHz mono WAV) and CORTEXA_NATIVE_SMOKE_EXPECTED.")
         }
-        for modelID in ["fermion.phonon2", "moondream.parakeet-redux"] {
+        let availableModelIDs = ["fermion.phonon2", "moondream.parakeet-redux"]
+        let modelIDs: [String]
+        if let requestedModelID = environment["CORTEXA_NATIVE_SMOKE_MODEL_ID"] {
+            guard availableModelIDs.contains(requestedModelID) else {
+                XCTFail("Unsupported CORTEXA_NATIVE_SMOKE_MODEL_ID: \(requestedModelID)")
+                return
+            }
+            modelIDs = [requestedModelID]
+        } else {
+            modelIDs = availableModelIDs
+        }
+
+        for modelID in modelIDs {
             let manifest = try NativeVoiceModelBundle.manifest(modelID: modelID)
             let url: URL
             if let root = environment["CORTEXA_NATIVE_SMOKE_MODEL_ROOT"] {
@@ -322,6 +335,16 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
             engine.resetStreaming()
             XCTAssertTrue(transitionErrors.snapshot().isEmpty, transitionErrors.snapshot().joined(separator: "; "))
             XCTAssertEqual(transitionRecorder.snapshot().count, 2)
+
+            var usage = rusage()
+            let result = getrusage(RUSAGE_SELF, &usage)
+            XCTAssertEqual(result, 0, "Could not read the ASR smoke process peak resident memory.")
+            guard result == 0 else { return }
+            print(
+                "\(modelID) process peak RSS: \(usage.ru_maxrss) bytes; "
+                    + "os=\(ProcessInfo.processInfo.operatingSystemVersionString); "
+                    + "physicalMemory=\(ProcessInfo.processInfo.physicalMemory) bytes"
+            )
         }
     }
 }
