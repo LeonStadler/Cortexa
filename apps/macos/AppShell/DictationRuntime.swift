@@ -363,6 +363,7 @@ final class DictationRuntime: @unchecked Sendable {
     private let streamingTextInsertionService = StreamingTextInsertionService()
     private let finalTranscriptDeliveryService = FinalTranscriptDeliveryService()
     private let durableJobCoordinator: DurableDictationJobCoordinator
+    private let speechModelArtifactLocator = SpeechModelArtifactLocator()
     private var audioArtifactCleanupInProgress = false
     private let sessionCleanupGate = SessionCleanupGate()
     private var latestSessionStatusID: UUID?
@@ -411,6 +412,7 @@ final class DictationRuntime: @unchecked Sendable {
     private let textProcessor = DictationTextProcessor()
     private lazy var reprocessingCoordinator = DictationReprocessingCoordinator(
         durableJobCoordinator: durableJobCoordinator,
+        speechModelArtifactLocator: speechModelArtifactLocator,
         textProcessor: textProcessor,
         aiServiceProvider: { [weak self] in
             guard let self else { throw DictationRuntimeError.invalidAudioPipeline }
@@ -2011,15 +2013,10 @@ final class DictationRuntime: @unchecked Sendable {
             availableModelFiles: availableModelFiles)
         let modelDescriptor = resolution.modelDescriptor
         let modelFile = resolution.modelFileName
-        let modelURL: URL
-        let backend = resolution.asrConfiguration.backend
-        if backend == .nemoSpeech {
-            modelURL = try VoiceModelInstaller.parakeetModelURL(fileName: modelFile)
-        } else if backend == .fluidAudio {
-            modelURL = try VoiceModelInstaller.nativeModelURL(modelID: modelDescriptor.id)
-        } else {
-            modelURL = runtime.modelsDirectoryURL.appendingPathComponent(modelFile)
-        }
+        let modelURL = try speechModelArtifactLocator.resolve(
+            for: modelDescriptor,
+            modelFileName: modelFile,
+            whisperModelsDirectoryURL: runtime.modelsDirectoryURL)
 
         let config = resolution.asrConfiguration
 
@@ -2121,7 +2118,7 @@ final class DictationRuntime: @unchecked Sendable {
         guard speechRuntimeConfigurationResolver.model(descriptor, supports: options.language) else {
             throw ASREngineError.backendUnavailable("Choose a supported language or explicitly select another installed model.")
         }
-        let url = try VoiceModelInstaller.nativeModelURL(modelID: descriptor.id)
+        let url = try speechModelArtifactLocator.resolve(for: descriptor)
         let config = ASRConfig(languageHint: options.language.asrHint, initialPrompt: nil,
             translationMode: .original, modelID: descriptor.id, backend: .fluidAudio,
             latencyProfile: runtimeMode == .streaming ? .streaming : .quality)

@@ -1,0 +1,147 @@
+import ASRCore
+import XCTest
+@testable import AppShellSupport
+
+final class SpeechModelArtifactLocatorTests: XCTestCase {
+    func testWhisperArtifactUsesResolvedRuntimeModelDirectory() throws {
+        let whisperDirectory = URL(fileURLWithPath: "/tmp/cortexa-test/models", isDirectory: true)
+        let locator = SpeechModelArtifactLocator(
+            whisperModelsDirectoryProvider: { XCTFail("The supplied runtime directory should be used."); return whisperDirectory },
+            parakeetModelURLProvider: { _ in XCTFail("Parakeet locator should not run."); return whisperDirectory },
+            nativeModelURLProvider: { _ in XCTFail("Native locator should not run."); return whisperDirectory })
+
+        let artifact = try locator.resolve(
+            for: makeDescriptor(
+                id: "model",
+                providerID: VoiceProviderID.whisperCpp.rawValue,
+                runtimeID: "whisper.cpp",
+                fileName: "base.bin"),
+            modelFileName: "base-q5.bin",
+            whisperModelsDirectoryURL: whisperDirectory)
+
+        XCTAssertEqual(artifact, whisperDirectory.appendingPathComponent("base-q5.bin"))
+    }
+
+    func testManagedNeMoArtifactUsesItsInstalledModelProvider() throws {
+        let expectedURL = URL(fileURLWithPath: "/tmp/cortexa-test/nemo/model.gguf")
+        var requestedFileName: String?
+        let locator = SpeechModelArtifactLocator(
+            whisperModelsDirectoryProvider: { XCTFail("Whisper runtime should not be resolved."); return expectedURL },
+            parakeetModelURLProvider: { fileName in
+                requestedFileName = fileName
+                return expectedURL
+            },
+            nativeModelURLProvider: { _ in XCTFail("Native locator should not run."); return expectedURL })
+
+        let artifact = try locator.resolve(
+            for: makeDescriptor(
+                id: "model",
+                providerID: "nemo-provider",
+                runtimeID: "nemo-speech",
+                fileName: "model.gguf"))
+
+        XCTAssertEqual(artifact, expectedURL)
+        XCTAssertEqual(requestedFileName, "model.gguf")
+    }
+
+    func testFluidArtifactUsesModelIDWithoutResolvingWhisperRuntime() throws {
+        let expectedURL = URL(fileURLWithPath: "/tmp/cortexa-test/native/model.bundle", isDirectory: true)
+        var requestedModelID: String?
+        let locator = SpeechModelArtifactLocator(
+            whisperModelsDirectoryProvider: { XCTFail("Whisper runtime should not be resolved."); return expectedURL },
+            parakeetModelURLProvider: { _ in XCTFail("Parakeet locator should not run."); return expectedURL },
+            nativeModelURLProvider: { modelID in
+                requestedModelID = modelID
+                return expectedURL
+            })
+
+        let artifact = try locator.resolve(
+            for: makeDescriptor(
+                id: "fermion.phonon2",
+                providerID: "fluid-provider",
+                runtimeID: "fluidAudio",
+                fileName: nil))
+
+        XCTAssertEqual(artifact, expectedURL)
+        XCTAssertEqual(requestedModelID, "fermion.phonon2")
+    }
+
+    func testWhisperArtifactRequiresAnInstalledFileName() {
+        let directory = URL(fileURLWithPath: "/tmp/cortexa-test/models", isDirectory: true)
+        let locator = SpeechModelArtifactLocator(
+            whisperModelsDirectoryProvider: { directory },
+            parakeetModelURLProvider: { _ in directory },
+            nativeModelURLProvider: { _ in directory })
+
+        XCTAssertThrowsError(try locator.resolve(
+            for: makeDescriptor(
+                id: "model",
+                providerID: VoiceProviderID.whisperCpp.rawValue,
+                runtimeID: "whisper.cpp",
+                fileName: nil))) { error in
+                guard case SpeechModelArtifactLocatorError.missingModelFileName(modelID: "model") = error else {
+                    return XCTFail("Expected a typed missing model filename error, got \(error).")
+                }
+            }
+    }
+
+    func testNeMoArtifactRequiresAnInstalledFileName() {
+        let directory = URL(fileURLWithPath: "/tmp/cortexa-test/models", isDirectory: true)
+        let locator = SpeechModelArtifactLocator(
+            whisperModelsDirectoryProvider: { XCTFail("Whisper runtime should not be resolved."); return directory },
+            parakeetModelURLProvider: { _ in directory },
+            nativeModelURLProvider: { _ in directory })
+
+        XCTAssertThrowsError(try locator.resolve(
+            for: makeDescriptor(
+                id: "model",
+                providerID: "nemo-provider",
+                runtimeID: "nemo-speech",
+                fileName: nil))) { error in
+                    guard case SpeechModelArtifactLocatorError.missingModelFileName(modelID: "model") = error else {
+                        return XCTFail("Expected a typed missing model filename error, got \(error).")
+                    }
+                }
+    }
+
+    func testUnknownRuntimeIsRejectedByTheSharedLocator() {
+        let directory = URL(fileURLWithPath: "/tmp/cortexa-test/models", isDirectory: true)
+        let locator = SpeechModelArtifactLocator(
+            whisperModelsDirectoryProvider: { directory },
+            parakeetModelURLProvider: { _ in directory },
+            nativeModelURLProvider: { _ in directory })
+
+        XCTAssertThrowsError(try locator.resolve(
+            for: makeDescriptor(
+                id: "model",
+                providerID: "unknown-provider",
+                runtimeID: "new-engine",
+                fileName: "model.bin"))) { error in
+                    guard case ASREngineError.backendUnavailable(let reason) = error else {
+                        return XCTFail("Expected a typed unsupported runtime error, got \(error).")
+                    }
+                    XCTAssertTrue(reason.contains("new-engine"))
+                }
+    }
+
+    private func makeDescriptor(
+        id: String,
+        providerID: String,
+        runtimeID: String?,
+        fileName: String?
+    ) -> VoiceModelDescriptor {
+        VoiceModelDescriptor(
+            id: id,
+            providerID: providerID,
+            displayName: id,
+            languageCode: nil,
+            languageScope: .all,
+            supportsTranslationToEnglish: false,
+            speedScore: 1,
+            accuracyScore: 1,
+            sizeLabel: "test",
+            installState: .unavailable,
+            localFileName: fileName,
+            runtimeID: runtimeID)
+    }
+}

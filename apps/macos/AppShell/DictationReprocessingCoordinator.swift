@@ -14,6 +14,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
 
     private let lock = NSLock()
     private let durableJobCoordinator: DurableDictationJobCoordinator
+    private let speechModelArtifactLocator: SpeechModelArtifactLocator
     private let textProcessor: DictationTextProcessor
     private let aiServiceProvider: AIServiceProvider
     private let publishFinalTranscript: FinalTranscriptPublisher
@@ -25,6 +26,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
 
     init(
         durableJobCoordinator: DurableDictationJobCoordinator,
+        speechModelArtifactLocator: SpeechModelArtifactLocator,
         textProcessor: DictationTextProcessor,
         aiServiceProvider: @escaping AIServiceProvider,
         publishFinalTranscript: @escaping FinalTranscriptPublisher,
@@ -33,6 +35,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         injectedOperation: Operation?
     ) {
         self.durableJobCoordinator = durableJobCoordinator
+        self.speechModelArtifactLocator = speechModelArtifactLocator
         self.textProcessor = textProcessor
         self.aiServiceProvider = aiServiceProvider
         self.publishFinalTranscript = publishFinalTranscript
@@ -265,18 +268,9 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                 "Das gespeicherte Sprachmodell \(snapshot.modelID) ist nicht mehr im Modellkatalog verfügbar.")
         }
         let backend = try SpeechRecognitionEngineFactory.backend(for: descriptor)
-        let modelURL: URL
-        switch backend {
-        case .nemoSpeech:
-            modelURL = try VoiceModelInstaller.parakeetModelURL(fileName: modelFileName)
-        case .fluidAudio:
-            modelURL = try VoiceModelInstaller.nativeModelURL(modelID: descriptor.id)
-        default:
-            let runtime = try BundledWhisperRuntimeInstaller.syncRuntimeCLIOnly(
-                bundle: .main,
-                appName: "WisprLocal")
-            modelURL = runtime.modelsDirectoryURL.appendingPathComponent(modelFileName)
-        }
+        let modelURL = try speechModelArtifactLocator.resolve(
+            for: descriptor,
+            modelFileName: modelFileName)
         guard FileManager.default.fileExists(atPath: modelURL.path) else {
             throw ASREngineError.modelNotLoaded
         }
