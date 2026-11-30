@@ -486,11 +486,19 @@ private final class StubDictationRuntime: DictationRuntimeControlling {
 
     func releaseModelBeforeRemoval(modelID: String) throws {}
     func deleteHistoryJob(id: UUID) throws { deletedHistoryJobIDs.append(id) }
+    func markOrphanedJobsInterrupted() throws -> [UUID] { [] }
+    func loadRecoverableDictations() throws -> [RecoverableDictationSummary] { [] }
     func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] { importedHistoryEntries }
     func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int {
         importedHistoryEntries = entries
         return entries.count
     }
+    func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {}
+    func cleanupPendingJobDeletions() throws -> [UUID] { [] }
+    func cleanupOrphanedAudioArtifacts() throws -> Int { 0 }
+    func reprocessDictation(jobID: UUID) async throws {}
+    func finishDictationAndPrepareForTermination() async {}
+    func saveDictationAndPrepareForTermination() async { cancel() }
     func prepareRuntime() {
         prepareRuntimeCallCount += 1
     }

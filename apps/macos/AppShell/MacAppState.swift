@@ -119,19 +119,6 @@ protocol DictationRuntimeControlling: AnyObject {
     func setAIProcessingService(_ service: AIProcessingService)
 }
 
-extension DictationRuntimeControlling {
-    func finishDictationAndPrepareForTermination() async {}
-    func saveDictationAndPrepareForTermination() async { cancel() }
-    func markOrphanedJobsInterrupted() throws -> [UUID] { [] }
-    func loadRecoverableDictations() throws -> [RecoverableDictationSummary] { [] }
-    func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] { [] }
-    func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int { 0 }
-    func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {}
-    func cleanupPendingJobDeletions() throws -> [UUID] { [] }
-    func cleanupOrphanedAudioArtifacts() throws -> Int { 0 }
-    func reprocessDictation(jobID: UUID) async throws {}
-}
-
 protocol GlobalHotkeyRegistering: AnyObject {
     var onToggle: (() -> Void)? { get set }
     var onHoldPress: (() -> Void)? { get set }

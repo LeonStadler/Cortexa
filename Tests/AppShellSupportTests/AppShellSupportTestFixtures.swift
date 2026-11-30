@@ -35,6 +35,7 @@ final class AppShellTestDictationRuntime: DictationRuntimeControlling {
     private(set) var startCalls: [DictationStartOptions] = []
     private(set) var toggleCalls: [DictationStartOptions] = []
     private(set) var cancelCallCount = 0
+    private(set) var reprocessDictationIDs: [UUID] = []
     private(set) var openMicrophoneSettingsCallCount = 0
     private(set) var openAccessibilitySettingsCallCount = 0
     private(set) var promptAccessibilityTrustCallCount = 0
@@ -42,6 +43,16 @@ final class AppShellTestDictationRuntime: DictationRuntimeControlling {
 
     func releaseModelBeforeRemoval(modelID: String) throws {}
     func deleteHistoryJob(id: UUID) throws {}
+    func markOrphanedJobsInterrupted() throws -> [UUID] { [] }
+    func loadRecoverableDictations() throws -> [RecoverableDictationSummary] { [] }
+    func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] { [] }
+    func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int { 0 }
+    func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {}
+    func cleanupPendingJobDeletions() throws -> [UUID] { [] }
+    func cleanupOrphanedAudioArtifacts() throws -> Int { 0 }
+    func reprocessDictation(jobID: UUID) async throws { reprocessDictationIDs.append(jobID) }
+    func finishDictationAndPrepareForTermination() async {}
+    func saveDictationAndPrepareForTermination() async { cancel() }
     func prepareRuntime() {
         prepareRuntimeCallCount += 1
     }

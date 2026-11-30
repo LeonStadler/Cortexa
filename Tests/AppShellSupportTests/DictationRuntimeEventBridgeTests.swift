@@ -146,6 +146,16 @@ private final class BridgeTestRuntime: DictationRuntimeControlling {
 
     func releaseModelBeforeRemoval(modelID: String) throws {}
     func deleteHistoryJob(id: UUID) throws {}
+    func markOrphanedJobsInterrupted() throws -> [UUID] { [] }
+    func loadRecoverableDictations() throws -> [RecoverableDictationSummary] { [] }
+    func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] { [] }
+    func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int { 0 }
+    func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {}
+    func cleanupPendingJobDeletions() throws -> [UUID] { [] }
+    func cleanupOrphanedAudioArtifacts() throws -> Int { 0 }
+    func reprocessDictation(jobID: UUID) async throws {}
+    func finishDictationAndPrepareForTermination() async {}
+    func saveDictationAndPrepareForTermination() async { cancel() }
     func prepareRuntime() {}
     func prepareRuntimeIfModelAvailable() {}
     func setVoiceModelActiveDuration(_ duration: VoiceModelActiveDuration) {}
