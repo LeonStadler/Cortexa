@@ -18,11 +18,21 @@ func makeStreamingWindowUpdate(
 }
 
 public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendable {
-    public var onPartial: ((PartialTranscript) -> Void)?
+    public var onPartial: ((PartialTranscript) -> Void)? {
+        get { locked { partialHandler } }
+        set { locked { partialHandler = newValue } }
+    }
     public var onFinalSegment: ((FinalSegment) -> Void)?
-    public var onFailure: ((Error) -> Void)?
+    public var onFailure: ((Error) -> Void)? {
+        get { locked { failureHandler } }
+        set { locked { failureHandler = newValue } }
+    }
     public var onDiagnostic: ((String) -> Void)?
     private let lock = NSLock()
+    private let callbackQueue = DispatchQueue(label: "cortexa.fluid-asr.callbacks")
+    private let callbackQueueKey = DispatchSpecificKey<Bool>()
+    private var partialHandler: ((PartialTranscript) -> Void)?
+    private var failureHandler: ((Error) -> Void)?
     private var manager: AsrManager?
     private var audio = FluidStreamingAudioBuffer(retention: .fullRecording)
     private var generation: UInt64 = 0
@@ -34,10 +44,12 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
     private var sequence = 0
     private var partialTask: Task<Void, Never>?
 
-    public init() {}
+    public init() {
+        callbackQueue.setSpecific(key: callbackQueueKey, value: true)
+    }
 
     public func prepare(modelAt path: URL, config: ASRCore.ASRConfig) async throws {
-        let preparationGeneration = locked { () -> UInt64 in
+        let preparation = locked { () -> (generation: UInt64, pending: Task<Void, Never>?) in
             generation &+= 1
             running = false
             audio = FluidStreamingAudioBuffer(retention: .fullRecording)
@@ -46,7 +58,12 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
             language = nil
             self.config = nil
             partialTask?.cancel()
-            return generation
+            return (generation, partialTask)
+        }
+        await drainCallbacks()
+        await preparation.pending?.value
+        guard locked({ generation == preparation.generation }) else {
+            throw CancellationError()
         }
 
         let version: AsrModelVersion
@@ -60,22 +77,22 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
             let models = try AsrModels.loadLocal(from: path, version: version)
             loaded = AsrManager(models: models)
         } catch {
-            guard locked({ generation == preparationGeneration }) else { throw CancellationError() }
+            guard locked({ generation == preparation.generation }) else { throw CancellationError() }
             throw error
         }
         let selectedLanguage = config.languageHint.flatMap(Language.init(rawValue:))
-        guard locked({ generation == preparationGeneration }) else { throw CancellationError() }
+        guard locked({ generation == preparation.generation }) else { throw CancellationError() }
         var state = try TdtDecoderState()
         do {
             _ = try await loaded.transcribe(
                 [Float](repeating: 0, count: 16_000), decoderState: &state, language: selectedLanguage)
         } catch {
-            guard locked({ generation == preparationGeneration }) else { throw CancellationError() }
+            guard locked({ generation == preparation.generation }) else { throw CancellationError() }
             throw error
         }
         try Task.checkCancellation()
         let installed = locked { () -> Bool in
-            guard generation == preparationGeneration else { return false }
+            guard generation == preparation.generation else { return false }
             manager = loaded
             language = selectedLanguage
             self.config = config
@@ -155,10 +172,12 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
                     sequence += 1
                     return PartialTranscript(text: text, sequenceNumber: sequence)
                 }
-                if let partial { onPartial?(partial) }
+                if let partial {
+                    enqueuePartial(partial, generation: snapshot.2)
+                }
             } catch {
                 failed = true
-                if locked({ running && generation == snapshot.2 }) { onFailure?(error) }
+                enqueueFailure(error, generation: snapshot.2)
             }
             let shouldScheduleNext = locked {
                 decoding = false
@@ -187,6 +206,7 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
         }
         let pending = locked { partialTask }
         await pending?.value
+        await drainCallbacks()
         guard locked({ generation == snapshot.2 }) else { throw CancellationError() }
         var state = try TdtDecoderState()
         let result = try await snapshot.0.transcribe(snapshot.1, decoderState: &state, language: snapshot.3)
@@ -206,6 +226,7 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
         }
         pending?.cancel()
         await pending?.value
+        await drainCallbacks()
     }
 
     public func resetStreaming() {
@@ -217,6 +238,7 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
             return partialTask
         }
         pending?.cancel()
+        drainCallbacks()
     }
 
     public func cancelStreaming() {
@@ -235,6 +257,7 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
             return partialTask
         }
         pending?.cancel()
+        drainCallbacks()
     }
 
     public func transcribeFile(url: URL) async throws -> FinalTranscript {
@@ -267,6 +290,42 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
             FinalSegment(text: $0.word, startTime: $0.startTime, endTime: $0.endTime)
         }
         return FinalTranscript(text: result.text, segments: segments, language: locked({ language?.rawValue }))
+    }
+
+    private func enqueuePartial(_ partial: PartialTranscript, generation expectedGeneration: UInt64) {
+        callbackQueue.async { [weak self] in
+            guard let self else { return }
+            let handler = self.locked { () -> ((PartialTranscript) -> Void)? in
+                guard self.generation == expectedGeneration else { return nil }
+                return self.partialHandler
+            }
+            handler?(partial)
+        }
+    }
+
+    private func enqueueFailure(_ error: Error, generation expectedGeneration: UInt64) {
+        callbackQueue.async { [weak self] in
+            guard let self else { return }
+            let handler = self.locked { () -> ((Error) -> Void)? in
+                guard self.running, self.generation == expectedGeneration else { return nil }
+                return self.failureHandler
+            }
+            handler?(error)
+        }
+    }
+
+    private func drainCallbacks() {
+        guard DispatchQueue.getSpecific(key: callbackQueueKey) == nil else { return }
+        callbackQueue.sync {}
+    }
+
+    private func drainCallbacks() async {
+        guard DispatchQueue.getSpecific(key: callbackQueueKey) == nil else { return }
+        await withCheckedContinuation { continuation in
+            callbackQueue.async {
+                continuation.resume()
+            }
+        }
     }
 
     private func locked<T>(_ body: () throws -> T) rethrows -> T {

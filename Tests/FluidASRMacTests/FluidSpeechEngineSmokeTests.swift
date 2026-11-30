@@ -23,6 +23,23 @@ private final class LivePartialRecorder: @unchecked Sendable {
     }
 }
 
+private final class CallbackErrorRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var messages: [String] = []
+
+    func record(_ error: Error) {
+        lock.lock()
+        messages.append(error.localizedDescription)
+        lock.unlock()
+    }
+
+    func snapshot() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return messages
+    }
+}
+
 final class FluidSpeechEngineSmokeTests: XCTestCase {
     func testFileBackedStreamingCompactsOnlyCommittedSamples() throws {
         var audio = FluidStreamingAudioBuffer(retention: .externalFile)
@@ -273,6 +290,39 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
             await fulfillment(of: [stale], timeout: 2)
             try engine.startStreaming()
             engine.resetStreaming()
+
+            let restartedGenerationPartial = expectation(
+                description: "New generation partial after callback reset for \(modelID)")
+            let transitionRecorder = LivePartialRecorder()
+            let transitionErrors = CallbackErrorRecorder()
+            var didResetFromCallback = false
+            engine.onPartial = { [weak engine] _ in
+                transitionRecorder.record()
+                guard let engine else { return }
+                guard !didResetFromCallback else {
+                    restartedGenerationPartial.fulfill()
+                    return
+                }
+
+                didResetFromCallback = true
+                engine.resetStreaming()
+                do {
+                    try engine.startStreaming()
+                    try engine.pushAudioPCM16kMono(
+                        samples,
+                        frameCount: min(16_000, Int(buffer.frameLength)))
+                } catch {
+                    transitionErrors.record(error)
+                }
+            }
+            try engine.startStreaming()
+            try engine.pushAudioPCM16kMono(
+                samples,
+                frameCount: min(16_000, Int(buffer.frameLength)))
+            await fulfillment(of: [restartedGenerationPartial], timeout: 30)
+            engine.resetStreaming()
+            XCTAssertTrue(transitionErrors.snapshot().isEmpty, transitionErrors.snapshot().joined(separator: "; "))
+            XCTAssertEqual(transitionRecorder.snapshot().count, 2)
         }
     }
 }

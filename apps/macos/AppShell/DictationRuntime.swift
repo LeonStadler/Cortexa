@@ -359,23 +359,14 @@ final class DictationRuntime: @unchecked Sendable {
     private let focusedTextTargetService = FocusedTextTargetService()
     private let streamingTextInsertionService = StreamingTextInsertionService()
     private let finalTranscriptDeliveryService = FinalTranscriptDeliveryService()
-    private let jobDatabaseURL: URL
-    private let audioJournalDirectoryURL: URL
-    private let historyFileURL: URL
-    private var jobRepository: (any DictationJobRepository)?
-    private var audioRetentionPolicy: AudioRetentionPolicy = .immediately
-    private var activeJobID: UUID?
-    private var activeAttemptID: UUID?
+    private let durableJobCoordinator: DurableDictationJobCoordinator
+    private var audioArtifactCleanupInProgress = false
     private var activeReprocessJobID: UUID?
     private var activeReprocessTask: Task<Void, Error>?
-    private var audioArtifactCleanupInProgress = false
     private var abortInProgress = false
-    private var audioJournalWriter: PCMJournalWriter?
-    private var audioJournalBuffer: [Float] = []
-    private var audioJournalFailure: PCMJournalWriterError?
-    private var journalFinishTask: Task<Void, Never>?
-    private var audioJournalFinishTask: Task<Void, Error>?
-    private let audioJournalBatchSampleCount = 16_000
+
+    private var activeJobID: UUID? { durableJobCoordinator.activeJob?.jobID }
+    private var activeAttemptID: UUID? { durableJobCoordinator.activeJob?.attemptID }
 
     private let audioCaptureService = AVAudioCaptureService()
     private var audioPreprocessor = AudioPreprocessor()
@@ -469,11 +460,13 @@ final class DictationRuntime: @unchecked Sendable {
         self.reprocessingOperation = reprocessingOperation
         self.microphonePermissionOperation = microphonePermissionOperation
         insertionQueue.setSpecific(key: insertionQueueKey, value: true)
-        jobDatabaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(
-            rootDirectory: storageRootDirectory)
-        audioJournalDirectoryURL = AppShellStoragePaths.audioJournalDirectoryURL(
-            rootDirectory: storageRootDirectory)
-        historyFileURL = AppShellStoragePaths.historyStorageURL(rootDirectory: storageRootDirectory)
+        self.durableJobCoordinator = DurableDictationJobCoordinator(
+            databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(
+                rootDirectory: storageRootDirectory),
+            audioJournalDirectoryURL: AppShellStoragePaths.audioJournalDirectoryURL(
+                rootDirectory: storageRootDirectory),
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: storageRootDirectory),
+            processQueue: self.processQueue)
     }
 
     private func withSessionLock<T>(_ work: () throws -> T) rethrows -> T {
@@ -482,70 +475,18 @@ final class DictationRuntime: @unchecked Sendable {
         return try work()
     }
 
-    private func openJobRepository() throws -> any DictationJobRepository {
-        if let repository = withSessionLock({ jobRepository }) { return repository }
-        let repository = try SQLiteDictationJobRepository(databaseURL: jobDatabaseURL)
-        return withSessionLock {
-            if let existing = jobRepository { return existing }
-            jobRepository = repository
-            return repository
-        }
-    }
-
     private func beginDurableJob(options: DictationStartOptions, runtimeMode: DictationMode) throws {
         guard let sessionID = sessionState.snapshot().sessionID else {
             throw DictationRuntimeError.invalidAudioPipeline
         }
-        let repository = try openJobRepository()
-        try SecurePersistence.ensureDirectory(audioJournalDirectoryURL)
-
-        let now = Date()
-        let jobID = UUID()
-        let attemptID = UUID()
         let configuration = try makeConfigurationSnapshot(options: options)
-        let job = DictationJob(
-            id: jobID,
-            createdAt: now,
-            updatedAt: now,
-            state: .capturing,
-            activeResultRevisionID: nil)
-        let attempt = DictationProcessingAttempt(
-            id: attemptID,
-            jobID: jobID,
-            pipeline: runtimeMode == .streaming ? .live : .finalize,
-            state: .running,
+        let jobID = try durableJobCoordinator.begin(
             configuration: configuration,
-            createdAt: now,
-            updatedAt: now,
-            checkpointStage: "capture",
-            checkpointOffset: 0,
-            failureMessage: nil)
-
-        try repository.createJobAndAttempt(job: job, attempt: attempt)
-
-        withSessionLock {
-            activeJobID = jobID
-            activeAttemptID = attemptID
-            audioJournalFailure = nil
-        }
-
-        let journalURL = audioJournalDirectoryURL
-            .appendingPathComponent("\(jobID.uuidString).f32", isDirectory: false)
-        let writer = try PCMJournalWriter(
-            fileURL: journalURL,
-            confirmedSampleOffset: 0,
-            maximumPendingSamples: audioJournalBatchSampleCount,
-            checkpointHandler: { checkpoint in
-                try repository.updateAudioCheckpoint(
-                    attemptID: attemptID, sampleOffset: checkpoint.sampleOffset, updatedAt: Date())
-            },
-            failureHandler: { [weak self] error in
+            runtimeMode: runtimeMode,
+            sessionID: sessionID,
+            onFailure: { [weak self] error, jobID, sessionID in
                 self?.handleAudioJournalFailure(error, jobID: jobID, sessionID: sessionID)
             })
-        withSessionLock {
-            audioJournalFinishTask = nil
-            audioJournalWriter = writer
-        }
         publishDebug("journal.started job=\(jobID.uuidString)")
     }
 
@@ -587,91 +528,27 @@ final class DictationRuntime: @unchecked Sendable {
         checkpointStage: String? = nil,
         failureMessage: String?
     ) throws {
-        guard let (repository, jobID, attemptID) = withSessionLock({ () -> (any DictationJobRepository, UUID, UUID)? in
-            guard let repository = jobRepository, let jobID = activeJobID, let attemptID = activeAttemptID else {
-                return nil
-            }
-            return (repository, jobID, attemptID)
-        }) else { return }
-
-        try repository.transitionJobAndAttempt(
-            jobID: jobID, attemptID: attemptID, jobState: jobState,
-            attemptState: attemptState, checkpointStage: checkpointStage,
-            failureMessage: failureMessage, updatedAt: Date())
+        try durableJobCoordinator.transition(
+            jobState: jobState,
+            attemptState: attemptState,
+            checkpointStage: checkpointStage,
+            failureMessage: failureMessage)
     }
 
     private func persistFinalResult(_ transcript: String) throws -> UUID? {
-        guard let (repository, jobID, attemptID) = withSessionLock({ () -> (any DictationJobRepository, UUID, UUID)? in
-            guard let repository = jobRepository, let jobID = activeJobID, let attemptID = activeAttemptID else {
-                return nil
-            }
-            return (repository, jobID, attemptID)
-        }) else { return nil }
-
-        _ = try repository.appendResultRevision(
-            jobID: jobID,
-            attemptID: attemptID,
-            transcript: transcript,
-            createdAt: Date())
-        applyAudioRetention(jobID: jobID)
-        withSessionLock {
-            activeJobID = nil
-            activeAttemptID = nil
+        try durableJobCoordinator.persistFinalResult(transcript) { [weak self] error in
+            self?.publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
         }
-        return jobID
     }
 
     func deleteHistoryJob(id: UUID) throws {
-        let repository = try openJobRepository()
-        guard !withSessionLock({ activeJobID == id || activeReprocessJobID == id }) else {
-            throw JobPersistenceError.invalidData("Ein aktives Diktat kann nicht aus der History gelöscht werden.")
-        }
-
-        guard !FileManager.default.fileExists(atPath: historyFileURL.path) else {
-            throw JobPersistenceError.invalidData(
-                "Der alte Verlauf ist noch nicht vollständig übernommen. Bitte die Migration zuerst abschließen.")
-        }
-
-        // A legacy backup contains the entire old history, including the entry being deleted.
-        try LegacyHistoryBackup.removeAll(sourceURL: historyFileURL, fileManager: .default)
-
-        let hasDurableJob: Bool
-        do {
-            try repository.beginJobDeletion(id: id, updatedAt: Date())
-            hasDurableJob = true
-        } catch JobPersistenceError.notFound {
-            hasDurableJob = false
-        }
-
-        try removeAudioJournalThrowing(jobID: id)
-        guard hasDurableJob else { return }
-        do {
-            try repository.deleteJob(id: id)
-        } catch JobPersistenceError.notFound {
-            // A concurrent recovery sweep may have completed this idempotent deletion.
-        }
+        try durableJobCoordinator.deleteHistoryJob(
+            id: id,
+            activeReprocessJobID: withSessionLock { activeReprocessJobID })
     }
 
     func cleanupPendingJobDeletions() throws -> [UUID] {
-        let repository = try openJobRepository()
-        let pendingJobs = try repository.listJobs(limit: Int.max).filter { $0.state == .deleting }
-        var completedIDs: [UUID] = []
-        var failures: [String] = []
-        for job in pendingJobs {
-            do {
-                try removeAudioJournalThrowing(jobID: job.id)
-                try repository.deleteJob(id: job.id)
-                completedIDs.append(job.id)
-            } catch JobPersistenceError.notFound {
-                completedIDs.append(job.id)
-            } catch {
-                failures.append("\(job.id.uuidString): \(error.localizedDescription)")
-            }
-        }
-        guard failures.isEmpty else {
-            throw DictationRuntimeError.pendingDeletionCleanupFailed(failures)
-        }
-        return completedIDs
+        try durableJobCoordinator.cleanupPendingJobDeletions()
     }
 
     func cleanupOrphanedAudioArtifacts() throws -> Int {
@@ -689,94 +566,15 @@ final class DictationRuntime: @unchecked Sendable {
                 "Audioartefakte können während eines aktiven Diktats nicht bereinigt werden.")
         }
         defer { withSessionLock { audioArtifactCleanupInProgress = false } }
-        guard FileManager.default.fileExists(atPath: audioJournalDirectoryURL.path) else {
-            return 0
-        }
-
-        let repository = try openJobRepository()
-        let jobIDs = Set(try repository.listJobs(limit: Int.max).map(\.id))
-        let files = try FileManager.default.contentsOfDirectory(
-            at: audioJournalDirectoryURL,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles])
-        var removedCount = 0
-
-        for fileURL in files {
-            switch fileURL.pathExtension.lowercased() {
-            case "f32":
-                let fileName = fileURL.deletingPathExtension().lastPathComponent
-                guard let jobID = UUID(uuidString: fileName), !jobIDs.contains(jobID) else {
-                    continue
-                }
-                try FileManager.default.removeItem(at: fileURL)
-                removedCount += 1
-            case "wav":
-                let fileName = fileURL.deletingPathExtension().lastPathComponent
-                guard isTemporaryFinalizationWAV(fileName) else { continue }
-                try FileManager.default.removeItem(at: fileURL)
-                removedCount += 1
-            default:
-                continue
-            }
-        }
-        return removedCount
-    }
-
-    private func isTemporaryFinalizationWAV(_ fileName: String) -> Bool {
-        let jobIDEnd = fileName.index(fileName.startIndex, offsetBy: min(36, fileName.count))
-        guard fileName.distance(from: fileName.startIndex, to: jobIDEnd) == 36,
-              UUID(uuidString: String(fileName[..<jobIDEnd])) != nil
-        else { return false }
-        let suffix = fileName[jobIDEnd...]
-        guard suffix.first == "-" else { return false }
-        return UUID(uuidString: String(suffix.dropFirst())) != nil
+        return try durableJobCoordinator.cleanupOrphanedAudioArtifacts()
     }
 
     func markOrphanedJobsInterrupted() throws -> [UUID] {
-        try openJobRepository().interruptOrphanedJobs(updatedAt: Date())
+        try durableJobCoordinator.markOrphanedJobsInterrupted()
     }
 
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary] {
-        let repository = try openJobRepository()
-        let fileManager = FileManager.default
-        let journalNames: Set<String>
-        if fileManager.fileExists(atPath: audioJournalDirectoryURL.path) {
-            journalNames = Set(try fileManager.contentsOfDirectory(atPath: audioJournalDirectoryURL.path))
-        } else {
-            journalNames = []
-        }
-        let activeHistoryJobIDs = try repository.activeHistoryJobIDs()
-        return try repository.listRecoveryJobs().compactMap { job in
-            let journalName = "\(job.id.uuidString).f32"
-            let audioURL = audioJournalDirectoryURL
-                .appendingPathComponent(journalName, isDirectory: false)
-            let hasAudioJournal = journalNames.contains(journalName)
-            let hasActiveResult = activeHistoryJobIDs.contains(job.id)
-            guard job.state != .completed || hasAudioJournal || hasActiveResult else { return nil }
-            let attempts = try repository.listAttempts(jobID: job.id)
-            guard let attempt = attempts.max(by: { $0.updatedAt < $1.updatedAt }) else { return nil }
-            let hasActiveTranscript = attempt.configuration.pipelineVersion > 0 && hasActiveResult
-            let byteOffset = attempt.checkpointOffset.multipliedReportingOverflow(by: 4)
-            let audioAvailable: Bool
-            if !byteOffset.overflow, hasAudioJournal,
-               let attributes = try? fileManager.attributesOfItem(atPath: audioURL.path),
-               let fileSize = attributes[.size] as? NSNumber {
-                audioAvailable = fileSize.int64Value >= byteOffset.partialValue && byteOffset.partialValue > 0
-            } else {
-                audioAvailable = false
-            }
-            guard job.state != .completed || audioAvailable || hasActiveTranscript else { return nil }
-            return RecoverableDictationSummary(
-                id: job.id,
-                createdAt: job.createdAt,
-                state: job.state,
-                modelID: attempt.configuration.modelID,
-                languageCode: attempt.configuration.languageCode,
-                confirmedSampleCount: attempt.checkpointOffset,
-                hasConfirmedAudio: audioAvailable,
-                canReprocessText: hasActiveTranscript,
-                failureMessage: attempt.failureMessage)
-        }
+        try durableJobCoordinator.loadRecoverableDictations()
     }
 
     func reprocessDictation(jobID: UUID) async throws {
@@ -819,15 +617,14 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func performReprocessing(jobID: UUID) async throws {
         try Task.checkCancellation()
-        let repository = try openJobRepository()
+        let repository = try durableJobCoordinator.openRepository()
         let job = try repository.job(id: jobID)
         let sourceAttempts = try repository.listAttempts(jobID: jobID)
         guard let sourceAttempt = sourceAttempts.max(by: { $0.updatedAt < $1.updatedAt }) else {
             throw JobPersistenceError.invalidData("Für dieses Diktat gibt es keinen Verarbeitungssnapshot.")
         }
-        let audioURL = audioJournalDirectoryURL
-            .appendingPathComponent("\(jobID.uuidString).f32", isDirectory: false)
-        let temporaryWAVURL = audioJournalDirectoryURL
+        let audioURL = durableJobCoordinator.audioJournalURL(jobID: jobID)
+        let temporaryWAVURL = durableJobCoordinator.audioJournalDirectoryURL
             .appendingPathComponent("\(jobID.uuidString)-\(UUID().uuidString).wav", isDirectory: false)
         defer { try? FileManager.default.removeItem(at: temporaryWAVURL) }
 
@@ -924,7 +721,9 @@ final class DictationRuntime: @unchecked Sendable {
                 attemptID: attempt.id,
                 transcript: transcript,
                 createdAt: Date())
-            applyAudioRetention(jobID: jobID)
+            durableJobCoordinator.applyAudioRetention(jobID: jobID) { [weak self] error in
+                self?.publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
+            }
             publishFinalTranscript(
                 FinalTranscriptEvent(
                     text: transcript,
@@ -1024,33 +823,15 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] {
-        let repository = try openJobRepository()
-        return try repository.listActiveHistoryResults().map { result in
-            TranscriptHistoryEntry(
-                id: result.jobID,
-                createdAt: result.createdAt,
-                text: result.transcript,
-                languageCode: result.languageCode,
-                mode: result.pipeline == .live ? "streaming" : "finalize")
-        }
+        try durableJobCoordinator.loadCompletedHistoryEntries()
     }
 
     func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int {
-        let repository = try openJobRepository()
-        let records = entries.map {
-            LegacyTranscriptRecord(
-                id: $0.id,
-                createdAt: $0.createdAt,
-                transcript: $0.text,
-                languageCode: $0.languageCode,
-                mode: $0.mode
-            )
-        }
-        return try repository.importLegacyHistory(records)
+        try durableJobCoordinator.importLegacyHistoryEntries(entries)
     }
 
     func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {
-        withSessionLock { audioRetentionPolicy = policy }
+        durableJobCoordinator.setAudioRetentionPolicy(policy)
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -1062,72 +843,18 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func cleanupCompletedAudioJournals(policy: AudioRetentionPolicy, now: Date) throws {
-        let repository = try openJobRepository()
-        let completedJobs = try repository.listJobs(limit: Int.max).filter { $0.state == .completed }
-        var failures: [String] = []
-        for job in completedJobs {
-            guard let activeRevision = try repository.resultRevisions(jobID: job.id)
-                .first(where: \.isActive)
-            else {
-                failures.append("\(job.id.uuidString): abgeschlossener Job ohne aktive Ergebnisversion")
-                continue
-            }
-            guard !policy.retainsAudio(completedAt: activeRevision.createdAt, now: now) else { continue }
-            do {
-                try removeAudioJournalThrowing(jobID: job.id)
-            } catch {
-                failures.append("\(job.id.uuidString): \(error.localizedDescription)")
-            }
-        }
-        guard failures.isEmpty else {
-            throw DictationRuntimeError.audioRetentionCleanupFailed(failures)
-        }
+        try durableJobCoordinator.cleanupCompletedAudioJournals(policy: policy, now: now)
     }
 
     private func discardDurableJob() throws {
-        guard let (repository, jobID) = withSessionLock({ () -> (any DictationJobRepository, UUID)? in
-            guard let repository = jobRepository, let jobID = activeJobID else { return nil }
-            return (repository, jobID)
-        }) else { return }
-        try repository.deleteJob(id: jobID)
-        removeAudioJournal(jobID: jobID)
-        withSessionLock {
-            activeJobID = nil
-            activeAttemptID = nil
+        try durableJobCoordinator.discardActiveJob { [weak self] error in
+            self?.publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
         }
-    }
-
-    private func removeAudioJournal(jobID: UUID) {
-        do {
-            try removeAudioJournalThrowing(jobID: jobID)
-        } catch {
-            publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
-        }
-    }
-
-    private func removeAudioJournalThrowing(jobID: UUID) throws {
-        let audioURL = audioJournalDirectoryURL
-            .appendingPathComponent("\(jobID.uuidString).f32", isDirectory: false)
-        if FileManager.default.fileExists(atPath: audioURL.path) {
-            try FileManager.default.removeItem(at: audioURL)
-        }
-    }
-
-    private func applyAudioRetention(jobID: UUID) {
-        let policy = withSessionLock { audioRetentionPolicy }
-        guard !policy.retainsAudio(completedAt: Date(), now: Date()) else { return }
-        removeAudioJournal(jobID: jobID)
     }
 
     private func handleAudioJournalFailure(
         _ error: PCMJournalWriterError, jobID: UUID, sessionID: UUID
     ) {
-        let belongsToCurrentJob = withSessionLock { () -> Bool in
-            guard activeJobID == jobID else { return false }
-            audioJournalFailure = error
-            return true
-        }
-        guard belongsToCurrentJob else { return }
         publishDiagnostic("Audiojournal fehlgeschlagen: \(error.localizedDescription)")
         Task { [weak self] in
             self?.abortSession(
@@ -1137,101 +864,26 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func flushAudioJournalBuffer() throws {
-        guard let writer = withSessionLock({ audioJournalWriter }) else { return }
-        guard !audioJournalBuffer.isEmpty else { return }
-        try writer.enqueue(samples: audioJournalBuffer)
-        audioJournalBuffer.removeAll(keepingCapacity: true)
+        try durableJobCoordinator.flushAudioJournalBuffer()
     }
 
     private func appendToAudioJournal(_ samples: [Float]) throws {
-        guard let writer = withSessionLock({ audioJournalWriter }) else {
-            throw PCMJournalWriterError.writerClosed
-        }
-        var sourceOffset = 0
-        while sourceOffset < samples.count {
-            let availableCapacity = audioJournalBatchSampleCount - audioJournalBuffer.count
-            let sampleCount = min(availableCapacity, samples.count - sourceOffset)
-            let sourceEnd = sourceOffset + sampleCount
-            audioJournalBuffer.append(contentsOf: samples[sourceOffset..<sourceEnd])
-            sourceOffset = sourceEnd
-
-            if audioJournalBuffer.count == audioJournalBatchSampleCount {
-                try writer.enqueue(samples: audioJournalBuffer)
-                audioJournalBuffer.removeAll(keepingCapacity: true)
-            }
-        }
+        try durableJobCoordinator.appendAudio(samples)
     }
 
     private func finishAudioJournal() async throws {
-        let task = withSessionLock { () -> Task<Void, Error>? in
-            if let audioJournalFinishTask { return audioJournalFinishTask }
-            guard let writer = audioJournalWriter else { return nil }
-            let task = Task { [weak self] in
-                guard let self else { throw DictationRuntimeError.invalidAudioPipeline }
-                var failures: [String] = []
-                do {
-                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                        self.processQueue.async { [weak self] in
-                            guard let self else {
-                                continuation.resume(throwing: DictationRuntimeError.invalidAudioPipeline)
-                                return
-                            }
-                            do {
-                                try self.flushAudioJournalBuffer()
-                                continuation.resume()
-                            } catch {
-                                continuation.resume(throwing: error)
-                            }
-                        }
-                    }
-                } catch {
-                    failures.append(error.localizedDescription)
-                }
-                do {
-                    try await writer.finish()
-                } catch {
-                    failures.append(error.localizedDescription)
-                }
-                self.withSessionLock {
-                    if self.audioJournalWriter === writer {
-                        self.audioJournalWriter = nil
-                    }
-                }
-                if let journalFailure = self.withSessionLock({ self.audioJournalFailure }),
-                   !failures.contains(journalFailure.localizedDescription) {
-                    failures.append(journalFailure.localizedDescription)
-                }
-                guard failures.isEmpty else {
-                    throw NSError(
-                        domain: "DictationRuntime.AudioJournal",
-                        code: 1,
-                        userInfo: [NSLocalizedDescriptionKey: failures.joined(separator: " | ")])
-                }
-            }
-            audioJournalFinishTask = task
-            return task
-        }
-        try await task?.value
+        try await durableJobCoordinator.finishAudioJournal()
     }
 
     private func transcribeFinalizedAudioJournal() async throws -> FinalTranscript {
-        guard let (repository, jobID, attemptID, engine, asrConfig) = withSessionLock({ () -> (
-            any DictationJobRepository, UUID, UUID, any SpeechRecognitionEngine, ASRConfig
-        )? in
-            guard let repository = jobRepository,
-                  let jobID = activeJobID,
-                  let attemptID = activeAttemptID,
-                  let asrConfig = loadedConfig
-            else { return nil }
-            return (repository, jobID, attemptID, speechRecognitionEngine, asrConfig)
-        }) else {
+        guard let job = durableJobCoordinator.activeJob,
+              let asrConfig = withSessionLock({ loadedConfig }) else {
             throw DictationRuntimeError.invalidAudioPipeline
         }
-        let attempt = try repository.attempt(id: attemptID)
-        let journalURL = audioJournalDirectoryURL
-            .appendingPathComponent("\(jobID.uuidString).f32", isDirectory: false)
-        let temporaryWAVURL = audioJournalDirectoryURL
-            .appendingPathComponent("\(jobID.uuidString)-\(UUID().uuidString).wav", isDirectory: false)
+        let attempt = try job.repository.attempt(id: job.attemptID)
+        let journalURL = durableJobCoordinator.audioJournalURL(jobID: job.jobID)
+        let temporaryWAVURL = durableJobCoordinator.audioJournalDirectoryURL
+            .appendingPathComponent("\(job.jobID.uuidString)-\(UUID().uuidString).wav", isDirectory: false)
         defer {
             if FileManager.default.fileExists(atPath: temporaryWAVURL.path) {
                 do {
@@ -1243,7 +895,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
         let savedAudio = attempt.configuration.audioProcessing
         return try await JournalFinalTranscriptionService().transcribe(
-            engine: engine,
+            engine: withSessionLock { speechRecognitionEngine },
             journalURL: journalURL,
             confirmedSampleCount: attempt.checkpointOffset,
             temporaryWAVURL: temporaryWAVURL,
@@ -1256,31 +908,14 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func finishJournalAndClearSession() {
-        withSessionLock {
-            guard journalFinishTask == nil else { return }
-            journalFinishTask = Task { [weak self] in
-                guard let self else { return }
-                defer {
-                    self.withSessionLock {
-                        self.activeJobID = nil
-                        self.activeAttemptID = nil
-                        self.audioJournalFailure = nil
-                        self.journalFinishTask = nil
-                    }
-                }
-                do {
-                    try await self.finishAudioJournal()
-                } catch {
-                    self.publishDiagnostic("Audiojournal konnte nicht geschlossen werden: \(error.localizedDescription)")
-                }
-            }
+        durableJobCoordinator.finishAndClearSession { [weak self] error in
+            self?.publishDiagnostic("Audiojournal konnte nicht geschlossen werden: \(error.localizedDescription)")
         }
     }
 
     /// The hotkey cancellation path stays synchronous; app termination must await an async drain entry point.
     private func waitForJournalFinish() async {
-        let task = withSessionLock { journalFinishTask }
-        await task?.value
+        await durableJobCoordinator.waitForJournalFinish()
     }
 
     @discardableResult
@@ -1678,7 +1313,7 @@ final class DictationRuntime: @unchecked Sendable {
                 try Task.checkCancellation()
                 try speechRecognitionEngine.startStreamingForFileTranscription()
                 try Task.checkCancellation()
-                processQueue.sync { self.audioJournalBuffer.removeAll(keepingCapacity: true) }
+                processQueue.sync { self.durableJobCoordinator.clearAudioJournalBuffer() }
                 if options.muteMusicWhileDictating {
                     pauseMediaPlaybackBestEffort()
                 }
@@ -2168,7 +1803,7 @@ final class DictationRuntime: @unchecked Sendable {
         let sessionSnapshot = sessionState.snapshot()
         let isCurrentlyRunning = isRunning(state: sessionSnapshot.state)
         guard !audioSamples.isEmpty else { return }
-        if withSessionLock({ audioJournalWriter != nil }) {
+        if durableJobCoordinator.isAudioJournalOpen {
             do {
                 try appendToAudioJournal(audioSamples)
             } catch {
@@ -3249,7 +2884,7 @@ final class DictationRuntime: @unchecked Sendable {
             }
             guard isStarting(state: session.state) || isRunning(state: session.state)
                 || activeJobID != nil || activeAttemptID != nil
-                || audioJournalWriter != nil
+                || durableJobCoordinator.hasActiveJobOrJournal
             else { return false }
             abortInProgress = true
             return true
