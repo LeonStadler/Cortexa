@@ -5,6 +5,39 @@ import XCTest
 
 @MainActor
 final class DictationReprocessingPriorityTests: XCTestCase {
+    func testBackgroundFailureIsReportedBeforeForegroundDictationContinues() async {
+        let started = expectation(description: "Background processing started")
+        let failureReported = expectation(description: "Background failure is diagnosed")
+        let permissionRequested = expectation(description: "Foreground continues to microphone permission")
+        let release = ReprocessingTestLatch()
+        let runtime = DictationRuntime(reprocessingOperation: { _ in
+            started.fulfill()
+            await release.wait()
+            throw ReprocessingTestFailure.transcriptionFailed
+        }, microphonePermissionOperation: {
+            permissionRequested.fulfill()
+            return false
+        })
+        runtime.onDiagnostic = { message in
+            if message.contains("Hintergrund-Wiederverarbeitung wurde vor dem Diktat nicht abgeschlossen") {
+                failureReported.fulfill()
+            }
+        }
+        let background = Task { try await runtime.reprocessDictation(jobID: UUID()) }
+        await fulfillment(of: [started], timeout: 2)
+
+        runtime.start(options: makeStartOptions())
+        await release.open()
+        do {
+            try await background.value
+            XCTFail("Injected background processing failure should propagate to its caller.")
+        } catch is ReprocessingTestFailure {
+        } catch {
+            XCTFail("Unexpected background error: \(error)")
+        }
+        await fulfillment(of: [failureReported, permissionRequested], timeout: 2)
+    }
+
     func testDictationCancelsAndWaitsForReprocessingBeforeStarting() async {
         let started = expectation(description: "Background processing started")
         let cancelled = expectation(description: "Background processing cancelled")
@@ -63,6 +96,14 @@ final class DictationReprocessingPriorityTests: XCTestCase {
             liveContextText: nil, finalContextText: nil,
             aiProcessing: AIProcessingConfiguration(enabled: false, selectedModelID: nil),
             audioProcessing: AudioProcessingConfiguration(), soundFeedback: SoundFeedbackConfiguration())
+    }
+}
+
+private enum ReprocessingTestFailure: LocalizedError {
+    case transcriptionFailed
+
+    var errorDescription: String? {
+        "Injected transcription failure."
     }
 }
 

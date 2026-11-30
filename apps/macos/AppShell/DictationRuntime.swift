@@ -1035,7 +1035,14 @@ final class DictationRuntime: @unchecked Sendable {
                 return
             }
             if let reprocessTask {
-                _ = try? await reprocessTask.value
+                do {
+                    try await reprocessTask.value
+                } catch is CancellationError {
+                    // Foreground dictation deliberately cancels background reprocessing.
+                } catch {
+                    publishDiagnostic(
+                        "Hintergrund-Wiederverarbeitung wurde vor dem Diktat nicht abgeschlossen: \(error.localizedDescription)")
+                }
             }
             await self.waitForJournalFinish()
             guard !Task.isCancelled,
