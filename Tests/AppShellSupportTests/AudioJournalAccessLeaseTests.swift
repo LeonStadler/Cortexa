@@ -1,0 +1,95 @@
+import Foundation
+import JobPersistence
+import XCTest
+@testable import AppShellSupport
+
+final class AudioJournalAccessLeaseTests: XCTestCase {
+    func testRetentionWaitsUntilAudioJournalReadLeaseIsReleased() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audio-journal-lease-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let jobID = UUID()
+        let unrelatedJobID = UUID()
+        _ = try repository.importLegacyHistory([
+            LegacyTranscriptRecord(
+                id: jobID,
+                createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+                transcript: "completed transcript",
+                languageCode: "de",
+                mode: "finalize"),
+            LegacyTranscriptRecord(
+                id: unrelatedJobID,
+                createdAt: Date(timeIntervalSince1970: 1_700_000_001),
+                transcript: "another transcript",
+                languageCode: "de",
+                mode: "finalize")
+        ])
+        let audioURL = audioDirectory.appendingPathComponent("\(jobID.uuidString).f32")
+        let unrelatedAudioURL = audioDirectory.appendingPathComponent("\(unrelatedJobID.uuidString).f32")
+        try Data(repeating: 1, count: 4_000).write(to: audioURL)
+        try Data(repeating: 1, count: 4_000).write(to: unrelatedAudioURL)
+
+        let coordinator = DurableDictationJobCoordinator(
+            databaseURL: databaseURL,
+            audioJournalDirectoryURL: audioDirectory,
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
+            processQueue: DispatchQueue(label: "cortexa.test.audio-journal-lease"))
+        let result = RetentionResult()
+        let lease = coordinator.acquireAudioJournalReadLease(jobID: jobID)
+        let unrelatedRemovalFinished = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try coordinator.removeAudioJournal(jobID: unrelatedJobID)
+            } catch {
+                result.setError(error)
+            }
+            unrelatedRemovalFinished.signal()
+        }
+        XCTAssertEqual(unrelatedRemovalFinished.wait(timeout: .now() + 2), .success)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: unrelatedAudioURL.path))
+
+        let retentionStarted = DispatchSemaphore(value: 0)
+        let retentionFinished = DispatchSemaphore(value: 0)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            retentionStarted.signal()
+            do {
+                try coordinator.cleanupCompletedAudioJournals(policy: .immediately, now: Date())
+            } catch {
+                result.setError(error)
+            }
+            retentionFinished.signal()
+        }
+
+        XCTAssertEqual(retentionStarted.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(retentionFinished.wait(timeout: .now() + 0.1), .timedOut)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audioURL.path))
+
+        lease.release()
+
+        XCTAssertEqual(retentionFinished.wait(timeout: .now() + 2), .success)
+        XCTAssertNil(result.error)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audioURL.path))
+    }
+
+    private final class RetentionResult: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storedError: Error?
+
+        var error: Error? {
+            lock.lock()
+            defer { lock.unlock() }
+            return storedError
+        }
+
+        func setError(_ error: Error) {
+            lock.lock()
+            defer { lock.unlock() }
+            storedError = error
+        }
+    }
+}

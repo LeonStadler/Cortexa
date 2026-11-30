@@ -130,15 +130,22 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             ? sourceAttempt.asrTranscript
             : nil
         let canResumeTextProcessing = savedASRTranscript?.isEmpty == false
+        let audioJournalReadLease = canResumeTextProcessing
+            ? nil
+            : durableJobCoordinator.acquireAudioJournalReadLease(jobID: jobID)
+        defer { audioJournalReadLease?.release() }
+        try Task.checkCancellation()
         let expectedByteCount = sourceAttempt.checkpointOffset.multipliedReportingOverflow(by: 4)
         let hasConfirmedAudio: Bool
-        if !expectedByteCount.overflow, sourceAttempt.checkpointOffset > 0,
+        if audioJournalReadLease != nil,
+           !expectedByteCount.overflow, sourceAttempt.checkpointOffset > 0,
            let audioAttributes = try? FileManager.default.attributesOfItem(atPath: audioURL.path),
            let audioFileSize = audioAttributes[.size] as? NSNumber {
             hasConfirmedAudio = audioFileSize.int64Value >= expectedByteCount.partialValue
         } else {
             hasConfirmedAudio = false
         }
+        if !hasConfirmedAudio { audioJournalReadLease?.release() }
         let canReprocessText = sourceAttempt.configuration.pipelineVersion > 0
             && activeTranscript != nil
         guard hasConfirmedAudio || canResumeTextProcessing || canReprocessText else {
@@ -189,6 +196,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                         dynamicNormalizationEnabled: sourceAttempt.configuration.audioProcessing.dynamicNormalizationEnabled,
                         noiseSuppressionLevel: sourceAttempt.configuration.audioProcessing.noiseSuppressionLevel),
                     encoding: .float32)
+                audioJournalReadLease?.release()
                 try Task.checkCancellation()
                 let final: FinalTranscript
                 if let audioTranscriptionOperation {
@@ -217,6 +225,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                 transcript = textProcessor.normalize(activeTranscript?.transcript ?? "")
                 resultLanguageCode = sourceAttempt.configuration.languageCode
             }
+            audioJournalReadLease?.release()
             try Task.checkCancellation()
             let snapshot = sourceAttempt.configuration
             let locale = reprocessingLocale(snapshot.languageCode)

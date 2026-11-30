@@ -10,6 +10,40 @@ struct ActiveDurableDictationJob {
     let sessionID: UUID
 }
 
+final class AudioJournalReadLease: @unchecked Sendable {
+    private let releaseOperation: () -> Void
+    private let lock = NSLock()
+    private var isReleased = false
+
+    init(releaseOperation: @escaping () -> Void) {
+        self.releaseOperation = releaseOperation
+    }
+
+    func release() {
+        let shouldRelease = withLock {
+            guard !isReleased else { return false }
+            isReleased = true
+            return true
+        }
+        if shouldRelease { releaseOperation() }
+    }
+
+    deinit {
+        release()
+    }
+
+    private func withLock<T>(_ operation: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return operation()
+    }
+}
+
+private final class AudioJournalAccessGate {
+    let semaphore = DispatchSemaphore(value: 1)
+    var users = 0
+}
+
 final class DurableDictationJobCoordinator: @unchecked Sendable {
     typealias AudioJournalFailureHandler = (PCMJournalWriterError, UUID, UUID) -> Void
 
@@ -23,6 +57,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     private let databaseURL: URL
     private let historyFileURL: URL
     private let processQueue: DispatchQueue
+    private var audioJournalAccessGates: [UUID: AudioJournalAccessGate] = [:]
     let audioJournalDirectoryURL: URL
     private let audioJournalBatchSampleCount = 16_000
 
@@ -387,6 +422,28 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         audioJournalDirectoryURL.appendingPathComponent("\(jobID.uuidString).f32", isDirectory: false)
     }
 
+    func acquireAudioJournalReadLease(jobID: UUID) -> AudioJournalReadLease {
+        let gate = withLock { () -> AudioJournalAccessGate in
+            let gate = audioJournalAccessGates[jobID] ?? AudioJournalAccessGate()
+            gate.users += 1
+            audioJournalAccessGates[jobID] = gate
+            return gate
+        }
+        gate.semaphore.wait()
+        return AudioJournalReadLease { [weak self] in
+            gate.semaphore.signal()
+            self?.releaseAudioJournalAccessGate(gate, jobID: jobID)
+        }
+    }
+
+    private func releaseAudioJournalAccessGate(_ gate: AudioJournalAccessGate, jobID: UUID) {
+        withLock {
+            guard audioJournalAccessGates[jobID] === gate else { return }
+            gate.users -= 1
+            if gate.users == 0 { audioJournalAccessGates.removeValue(forKey: jobID) }
+        }
+    }
+
     func appendAudio(sessionID: UUID, samples: [Float]) throws {
         let writer = withLock { () -> PCMJournalWriter? in
             guard activeJobValue?.sessionID == sessionID else { return nil }
@@ -533,6 +590,8 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     }
 
     private func removeAudioJournalThrowing(jobID: UUID) throws {
+        let lease = acquireAudioJournalReadLease(jobID: jobID)
+        defer { lease.release() }
         let audioURL = audioJournalURL(jobID: jobID)
         do {
             try FileManager.default.removeItem(at: audioURL)
