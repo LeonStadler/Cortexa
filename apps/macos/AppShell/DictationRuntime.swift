@@ -367,6 +367,7 @@ final class DictationRuntime: @unchecked Sendable {
     private let durableJobCoordinator: DurableDictationJobCoordinator
     private let speechModelArtifactLocator = SpeechModelArtifactLocator()
     private let mediaPlaybackService: MediaPlaybackService
+    private let finalTranscriptAcceptancePolicy = FinalTranscriptAcceptancePolicy()
     private var audioArtifactCleanupInProgress = false
     private let sessionCleanupGate = SessionCleanupGate()
     private var latestSessionStatusID: UUID?
@@ -1808,47 +1809,10 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func shouldDiscardTranscript(_ text: String) -> Bool {
-        let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty else { return true }
-
-        let lowered = normalized.lowercased()
-        let normalizedToken = lowered.replacingOccurrences(
-            of: "[^a-zA-ZäöüÄÖÜß]", with: "", options: .regularExpression)
-        let suspiciousTokens: Set<String> = ["musik", "music", "you", "thanks"]
-        let placeholderTokens: Set<String> = [
-            "blank audio",
-            "blankaudio",
-            "blank-audio",
-            "no audio",
-            "noaudio",
-            "no speech",
-            "nospeech",
-            "silence",
-            "stille",
-        ]
-
-        if placeholderTokens.contains(lowered) || placeholderTokens.contains(normalizedToken) {
-            return true
-        }
-
         let speechSnapshot = withSessionLock {
             speechActivityDetector.snapshot()
         }
-        if !speechSnapshot.isSpeechDetected
-            || (
-                speechSnapshot.maximumRMS < SpeechActivityDetector.rmsActivationThreshold
-                    && speechSnapshot.maximumPeak < SpeechActivityDetector.peakActivationThreshold
-            )
-        {
-            if normalized.count <= 24 {
-                return true
-            }
-            if suspiciousTokens.contains(normalizedToken) {
-                return true
-            }
-        }
-
-        return false
+        return finalTranscriptAcceptancePolicy.shouldDiscard(text, speechActivity: speechSnapshot)
     }
 
     private func replaceInsertedText(
