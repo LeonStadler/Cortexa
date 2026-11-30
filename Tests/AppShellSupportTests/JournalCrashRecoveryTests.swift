@@ -45,7 +45,8 @@ final class JournalCrashRecoveryTests: XCTestCase {
             attempt: DictationProcessingAttempt(
                 id: attemptID, jobID: jobID, pipeline: .finalize, state: .succeeded,
                 configuration: snapshot, createdAt: createdAt, updatedAt: createdAt,
-                checkpointStage: "complete", checkpointOffset: 16_000,
+                checkpointStage: DictationProcessingCheckpointStage.complete.rawValue,
+                checkpointOffset: 16_000,
                 failureMessage: nil))
         _ = try repository.appendResultRevision(
             jobID: jobID, attemptID: attemptID, transcript: "saved text", createdAt: createdAt)
@@ -113,7 +114,8 @@ final class JournalCrashRecoveryTests: XCTestCase {
         let checkpointAttempt = DictationProcessingAttempt(
             id: UUID(), jobID: jobID, pipeline: .finalize, state: .running,
             configuration: validConfiguration, createdAt: createdAt, updatedAt: createdAt,
-            checkpointStage: "audio-ready", checkpointOffset: 0, failureMessage: nil)
+            checkpointStage: DictationProcessingCheckpointStage.audioReady.rawValue,
+            checkpointOffset: 0, failureMessage: nil)
         try repository.beginAttempt(checkpointAttempt, updatedAt: createdAt)
         try repository.saveASRCheckpoint(
             attemptID: checkpointAttempt.id,
@@ -172,7 +174,8 @@ final class JournalCrashRecoveryTests: XCTestCase {
             let attempt = DictationProcessingAttempt(
                 id: attemptID, jobID: jobID, pipeline: .reprocess, state: .running,
                 configuration: source.configuration, createdAt: Date(), updatedAt: Date(),
-                checkpointStage: "audio", checkpointOffset: 0, failureMessage: nil)
+                checkpointStage: DictationProcessingCheckpointStage.audio.rawValue,
+                checkpointOffset: 0, failureMessage: nil)
             try repository.beginAttempt(attempt, updatedAt: Date())
 
             let process = Process()

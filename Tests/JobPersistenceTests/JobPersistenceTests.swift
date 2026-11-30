@@ -4,6 +4,19 @@ import XCTest
 @testable import JobPersistence
 
 final class JobPersistenceTests: XCTestCase {
+    func testCheckpointStageValuesRemainStableForPersistedRows() {
+        XCTAssertEqual(DictationProcessingCheckpointStage.capture.rawValue, "capture")
+        XCTAssertEqual(DictationProcessingCheckpointStage.audio.rawValue, "audio")
+        XCTAssertEqual(DictationProcessingCheckpointStage.audioReady.rawValue, "audio-ready")
+        XCTAssertEqual(DictationProcessingCheckpointStage.asr.rawValue, "asr")
+        XCTAssertEqual(DictationProcessingCheckpointStage.text.rawValue, "text")
+        XCTAssertEqual(DictationProcessingCheckpointStage.asrComplete.rawValue, "asr-complete")
+        XCTAssertEqual(DictationProcessingCheckpointStage.complete.rawValue, "complete")
+        XCTAssertEqual(
+            DictationProcessingCheckpointStage.legacyHistoryImport.rawValue,
+            "legacy-history-import")
+    }
+
     func testSchemaVersionsOneAndTwoUpgradeWithSnapshotsAndVerifiedBackups() throws {
         for version in [1, 2] {
             let url = try temporaryDatabaseURL()
@@ -250,7 +263,8 @@ final class JobPersistenceTests: XCTestCase {
         let attempt = DictationProcessingAttempt(
             id: UUID(), jobID: record.id, pipeline: .reprocess, state: .running,
             configuration: source.configuration, createdAt: Date(), updatedAt: Date(),
-            checkpointStage: "asr", checkpointOffset: 0, failureMessage: nil)
+            checkpointStage: DictationProcessingCheckpointStage.asr.rawValue,
+            checkpointOffset: 0, failureMessage: nil)
         try repository.beginAttempt(attempt, updatedAt: Date())
         _ = try repository.appendResultRevision(
             jobID: record.id, attemptID: attempt.id, transcript: "Aktuelle Version", createdAt: Date())

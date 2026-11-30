@@ -1,6 +1,7 @@
 import ASRCore
 import AudioCore
 import Foundation
+import JobPersistence
 
 struct FinalizedDictationTranscript: Sendable, Equatable {
     let text: String
@@ -46,7 +47,7 @@ final class FinalizeAudioCoordinator {
             sessionID: sessionID,
             jobState: .processing,
             attemptState: .running,
-            checkpointStage: "audio-ready",
+            checkpointStage: DictationProcessingCheckpointStage.audioReady.rawValue,
             failureMessage: nil)
 
         guard let job = durableJobCoordinator.activeJob,

@@ -26,7 +26,14 @@ public enum ProcessingAttemptState: String, Codable, Sendable {
 }
 
 public enum DictationProcessingCheckpointStage: String, Codable, Sendable {
+    case capture = "capture"
+    case audio = "audio"
+    case audioReady = "audio-ready"
+    case asr = "asr"
+    case text = "text"
     case asrComplete = "asr-complete"
+    case complete = "complete"
+    case legacyHistoryImport = "legacy-history-import"
 }
 
 public struct SnapshotSnippetRule: Codable, Equatable, Sendable {

@@ -552,7 +552,8 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         let reprocessAttempt = DictationProcessingAttempt(
             id: UUID(), jobID: jobID, pipeline: .reprocess, state: .running,
             configuration: originalAttempt.configuration, createdAt: now, updatedAt: now,
-            checkpointStage: "asr", checkpointOffset: 0, failureMessage: nil)
+            checkpointStage: DictationProcessingCheckpointStage.asr.rawValue,
+            checkpointOffset: 0, failureMessage: nil)
         try repository.beginAttempt(reprocessAttempt, updatedAt: now)
 
         let runtime = DictationRuntime(storageRootDirectory: root)

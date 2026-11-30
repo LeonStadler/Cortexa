@@ -164,7 +164,9 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             updatedAt: startedAt,
             checkpointStage: canResumeTextProcessing
                 ? DictationProcessingCheckpointStage.asrComplete.rawValue
-                : (hasConfirmedAudio ? "asr" : "text"),
+                : (hasConfirmedAudio
+                    ? DictationProcessingCheckpointStage.asr.rawValue
+                    : DictationProcessingCheckpointStage.text.rawValue),
             checkpointOffset: sourceAttempt.checkpointOffset,
             failureMessage: nil)
         try repository.beginAttempt(attempt, updatedAt: startedAt)

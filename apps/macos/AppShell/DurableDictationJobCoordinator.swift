@@ -144,7 +144,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
             configuration: configuration,
             createdAt: now,
             updatedAt: now,
-            checkpointStage: "capture",
+            checkpointStage: DictationProcessingCheckpointStage.capture.rawValue,
             checkpointOffset: 0,
             failureMessage: nil)
 

@@ -990,7 +990,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             configuration: .legacyHistoryImport(languageCode: record.languageCode),
             createdAt: record.createdAt,
             updatedAt: record.createdAt,
-            checkpointStage: "legacy-history-import",
+            checkpointStage: DictationProcessingCheckpointStage.legacyHistoryImport.rawValue,
             checkpointOffset: 0,
             failureMessage: nil
         )

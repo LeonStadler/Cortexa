@@ -21,7 +21,8 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         let attempt = DictationProcessingAttempt(
             id: UUID(), jobID: jobID, pipeline: .finalize, state: .succeeded,
             configuration: makeSnapshot(), createdAt: initialDate, updatedAt: initialDate,
-            checkpointStage: "complete", checkpointOffset: 16_000, failureMessage: nil)
+            checkpointStage: DictationProcessingCheckpointStage.complete.rawValue,
+            checkpointOffset: 16_000, failureMessage: nil)
         try repository.createJobAndAttempt(
             job: DictationJob(
                 id: jobID, createdAt: initialDate, updatedAt: initialDate,

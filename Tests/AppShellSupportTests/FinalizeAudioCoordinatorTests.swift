@@ -12,7 +12,7 @@ final class FinalizeAudioCoordinatorTests: XCTestCase {
         let engine = FinalizeAudioTestEngine()
         engine.beforeTranscription = {
             let attempt = try fixture.repository.attempt(id: fixture.attemptID)
-            XCTAssertEqual(attempt.checkpointStage, "audio-ready")
+            XCTAssertEqual(attempt.checkpointStage, DictationProcessingCheckpointStage.audioReady.rawValue)
             XCTAssertEqual(attempt.state, .running)
         }
         let coordinator = makeCoordinator(
