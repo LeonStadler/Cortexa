@@ -36,6 +36,33 @@ final class SpeechRecognitionEngineFactoryTests: XCTestCase {
             runtimeID: "future-runtime"
         )
 
-        XCTAssertThrowsError(try SpeechRecognitionEngineFactory.backend(for: model))
+        XCTAssertThrowsError(try SpeechRecognitionEngineFactory.backend(for: model)) { error in
+            guard case ASREngineError.backendUnavailable(let reason) = error else {
+                return XCTFail("Expected a typed backendUnavailable error, got \(error)")
+            }
+            XCTAssertEqual(reason, "Das Speech-Runtime future-runtime für Modell future-model wird nicht unterstützt.")
+        }
+    }
+
+    func testBackendResolutionRejectsMissingRuntimeForNonWhisperProvider() {
+        let model = VoiceModelDescriptor(
+            id: "unregistered-model",
+            providerID: "future-provider",
+            displayName: "Unregistered model",
+            languageCode: nil,
+            languageScope: .all,
+            supportsTranslationToEnglish: false,
+            speedScore: 1,
+            accuracyScore: 1,
+            sizeLabel: "unknown",
+            installState: .unavailable
+        )
+
+        XCTAssertThrowsError(try SpeechRecognitionEngineFactory.backend(for: model)) { error in
+            guard case ASREngineError.backendUnavailable(let reason) = error else {
+                return XCTFail("Expected a typed backendUnavailable error, got \(error)")
+            }
+            XCTAssertEqual(reason, "Für Speech-Modell unregistered-model ist keine lokale Runtime registriert.")
+        }
     }
 }

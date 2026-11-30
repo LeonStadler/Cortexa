@@ -93,7 +93,7 @@ enum SpeechModelManagementMatcher {
             model.sizeLabel, model.localFileName ?? "", model.downloadIdentifier ?? "",
             model.runtimeID ?? "", "größe", "size"
         ]
-        if model.runtimeID != "fluidAudio" {
+        if model.runtime != .fluidAudio {
             details += ["\(model.speedScore)/10", "\(model.accuracyScore)/10",
                 "geschwindigkeit", "speed", "genauigkeit", "accuracy"]
         }
@@ -268,7 +268,7 @@ extension SettingsView {
                         Text(
                             "\(text("Übersetzung", "Translation")): \(selectedModel.supportsTranslationToEnglish ? text("Ja", "Yes") : text("Nein", "No"))"
                         )
-                        if selectedModel.runtimeID == "fluidAudio" {
+                        if selectedModel.runtime == .fluidAudio {
                             Text(selectedModel.sizeLabel)
                         } else {
                             Text(
@@ -547,7 +547,7 @@ extension SettingsView {
                 }
                 return text("Mehrsprachig", "Multilingual")
             }()
-            Text(model.runtimeID == "fluidAudio"
+            Text(model.runtime == .fluidAudio
                 ? "\(providerName) • \(languageSummary) • \(model.sizeLabel)"
                 : "\(providerName) • \(languageSummary) • Speed \(model.speedScore)/10 • Accuracy \(model.accuracyScore)/10 • \(model.sizeLabel)")
                 .font(.footnote)
@@ -618,7 +618,7 @@ extension SettingsView {
         if appState.isVoiceModelBusy(model) {
             EmptyView()
         } else if appState.isVoiceModelInstalled(model) {
-            if model.runtimeID == "nemo-speech",
+            if model.runtime == .nemoSpeech,
                 appState.voiceProviders.first(where: { $0.id == model.providerID })?.isAvailable != true {
                 Button(text("Runtime installieren", "Install runtime")) {
                     appState.installVoiceModel(model)

@@ -22,7 +22,7 @@ struct VoiceModelCapabilityPolicy {
         installedFiles: Set<String>
     ) -> VoiceModelDescriptor? {
         if let selected = catalog.first(where: { $0.id == selectedModelID }),
-            selected.runtimeID == "fluidAudio" {
+            selected.runtime == .fluidAudio {
             return isInstalled(selected, files: installedFiles)
                 && supports(language: language, model: selected) ? selected : nil
         }
@@ -69,7 +69,7 @@ struct VoiceModelCapabilityPolicy {
     func supports(language: DictationLanguage, model: VoiceModelDescriptor) -> Bool {
         if language == .auto { return model.supportsAutomaticLanguageDetection }
         if let fixed = model.languageCode { return fixed == language.rawValue }
-        guard model.supportsLanguageSelection || model.runtimeID == "fluidAudio" else { return false }
+        guard model.supportsLanguageSelection || model.runtime == .fluidAudio else { return false }
         return model.supportedLanguageCodes?.contains(language.rawValue) ?? true
     }
 

@@ -34,6 +34,16 @@ public enum VoiceModelInstallState: String, Codable, Equatable, Sendable {
     case unavailable
 }
 
+/// Runtime identity derived from the catalog's persisted runtime identifier.
+/// Unknown identifiers stay representable so newer catalogs remain diagnosable.
+public enum VoiceModelRuntime: Equatable, Sendable {
+    case whisperCpp
+    case fluidAudio
+    case nemoSpeech
+    case unregistered
+    case unsupported(String)
+}
+
 public struct VoiceModelDescriptor: Identifiable, Codable, Equatable, Sendable {
     public let id: String
     public let providerID: String
@@ -57,6 +67,23 @@ public struct VoiceModelDescriptor: Identifiable, Codable, Equatable, Sendable {
     public let localFileName: String?
     public let downloadIdentifier: String?
     public let runtimeID: String?
+
+    public var runtime: VoiceModelRuntime {
+        switch runtimeID {
+        case "whisper.cpp":
+            return .whisperCpp
+        case "fluidAudio":
+            return .fluidAudio
+        case "nemo-speech":
+            return .nemoSpeech
+        case let runtimeID?:
+            return .unsupported(runtimeID)
+        case nil where providerID == VoiceProviderID.whisperCpp.rawValue:
+            return .whisperCpp
+        case nil:
+            return .unregistered
+        }
+    }
 
     public init(
         id: String,

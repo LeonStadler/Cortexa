@@ -60,7 +60,7 @@ extension SettingsView {
                         Text(diagnostic).font(.caption).foregroundStyle(.secondary)
                     }
                     let hasRuntimeDependentModel = appState.allVoiceModels.contains {
-                        $0.runtimeID == "nemo-speech" && appState.isVoiceModelInstalled($0)
+                        $0.runtime == .nemoSpeech && appState.isVoiceModelInstalled($0)
                     }
                     if runtime.isManaged && !hasRuntimeDependentModel {
                         Button(text("Nicht mehr benötigte Runtime bereinigen", "Remove unused runtime")) {

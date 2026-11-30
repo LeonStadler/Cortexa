@@ -12,19 +12,17 @@ enum SpeechRecognitionEngineFactory {
     }
 
     static func backend(for descriptor: VoiceModelDescriptor) throws -> ASRBackend {
-        switch descriptor.runtimeID {
-        case "fluidAudio":
+        switch descriptor.runtime {
+        case .fluidAudio:
             return .fluidAudio
-        case "nemo-speech":
+        case .nemoSpeech:
             return .nemoSpeech
-        case nil where descriptor.providerID == VoiceProviderID.whisperCpp.rawValue:
+        case .whisperCpp:
             return .whisperCpp
-        case let runtimeID? where runtimeID == "whisper.cpp":
-            return .whisperCpp
-        case let runtimeID?:
+        case .unsupported(let runtimeID):
             throw ASREngineError.backendUnavailable(
                 "Das Speech-Runtime \(runtimeID) für Modell \(descriptor.id) wird nicht unterstützt.")
-        case nil:
+        case .unregistered:
             throw ASREngineError.backendUnavailable(
                 "Für Speech-Modell \(descriptor.id) ist keine lokale Runtime registriert.")
         }

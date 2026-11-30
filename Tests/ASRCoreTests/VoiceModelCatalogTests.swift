@@ -3,6 +3,53 @@ import XCTest
 @testable import ASRCore
 
 final class VoiceModelCatalogTests: XCTestCase {
+    func testRuntimeClassificationPreservesLegacyAndUnknownCatalogValues() {
+        let whisperWithoutRuntime = model(
+            id: "legacy-whisper", providerID: VoiceProviderID.whisperCpp.rawValue,
+            runtimeID: nil)
+        let explicitWhisper = model(
+            id: "whisper", providerID: "future-provider", runtimeID: "whisper.cpp")
+        let fluid = model(
+            id: "fluid", providerID: VoiceProviderID.fermionPhonon.rawValue,
+            runtimeID: "fluidAudio")
+        let nemo = model(
+            id: "nemo", providerID: VoiceProviderID.nvidiaParakeet.rawValue,
+            runtimeID: "nemo-speech")
+        let unregistered = model(
+            id: "unregistered", providerID: "future-provider", runtimeID: nil)
+        let unsupported = model(
+            id: "future", providerID: "future-provider", runtimeID: "future-runtime")
+
+        XCTAssertEqual(whisperWithoutRuntime.runtime, .whisperCpp)
+        XCTAssertEqual(explicitWhisper.runtime, .whisperCpp)
+        XCTAssertEqual(fluid.runtime, .fluidAudio)
+        XCTAssertEqual(nemo.runtime, .nemoSpeech)
+        XCTAssertEqual(unregistered.runtime, .unregistered)
+        XCTAssertEqual(unsupported.runtime, .unsupported("future-runtime"))
+    }
+
+    func testRuntimeClassificationDoesNotChangePersistedDescriptorShape() throws {
+        let descriptor = model(
+            id: "legacy-whisper", providerID: VoiceProviderID.whisperCpp.rawValue,
+            runtimeID: "whisper.cpp")
+        let encoded = try JSONEncoder().encode(descriptor)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+
+        XCTAssertNil(object["runtime"])
+        XCTAssertEqual(object["runtimeID"] as? String, "whisper.cpp")
+        let decoded = try JSONDecoder().decode(VoiceModelDescriptor.self, from: encoded)
+        XCTAssertEqual(decoded.runtimeID, descriptor.runtimeID)
+        XCTAssertEqual(decoded.runtime, .whisperCpp)
+    }
+
+    private func model(id: String, providerID: String, runtimeID: String?) -> VoiceModelDescriptor {
+        VoiceModelDescriptor(
+            id: id, providerID: providerID, displayName: id, languageCode: nil,
+            languageScope: .all, supportsTranslationToEnglish: false,
+            speedScore: 1, accuracyScore: 1, sizeLabel: "unknown",
+            installState: .unavailable, runtimeID: runtimeID)
+    }
+
     func testDefaultSelectionUsesRequiredFirstRunStandardModel() {
         XCTAssertEqual(LocalVoiceModelCatalog.defaultProviderID, VoiceProviderID.whisperCpp.rawValue)
         XCTAssertEqual(LocalVoiceModelCatalog.defaultModelID, "whisper.standard")

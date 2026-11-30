@@ -154,7 +154,7 @@ final class SpeechModelController {
         guard voiceModelOperationState(for: descriptor) == nil else { return }
         guard descriptor.providerID == VoiceProviderID.whisperCpp.rawValue
                 || descriptor.providerID == VoiceProviderID.nvidiaParakeet.rawValue
-                || descriptor.runtimeID == "fluidAudio" else {
+                || descriptor.runtime == .fluidAudio else {
             appendDiagnostic("Dieser Speech-Anbieter ist lokal aktuell nicht installierbar.")
             return
         }
@@ -178,7 +178,7 @@ final class SpeechModelController {
                         self?.setOperation(.installing(progress), for: descriptor.id)
                     }
                 }
-                if descriptor.runtimeID == "fluidAudio" {
+                if descriptor.runtime == .fluidAudio {
                     _ = try await installer.installNativeModel(descriptor, progressHandler: progressHandler)
                 } else {
                     _ = try await installer.install(descriptor, progressHandler: progressHandler)
@@ -212,7 +212,7 @@ final class SpeechModelController {
     func removeVoiceModel(_ descriptor: VoiceModelDescriptor) {
         guard descriptor.providerID == VoiceProviderID.whisperCpp.rawValue
                 || descriptor.providerID == VoiceProviderID.nvidiaParakeet.rawValue
-                || descriptor.runtimeID == "fluidAudio" else {
+                || descriptor.runtime == .fluidAudio else {
             appendDiagnostic("Dieser Speech-Anbieter ist lokal aktuell nicht entfernbar.")
             return
         }
@@ -236,7 +236,7 @@ final class SpeechModelController {
             }
 
             do {
-                if descriptor.runtimeID == "fluidAudio" {
+                if descriptor.runtime == .fluidAudio {
                     try await self.voiceModelInstaller.removeNativeModel(descriptor)
                 } else {
                     _ = try await self.voiceModelInstaller.remove(descriptor)
@@ -282,7 +282,7 @@ final class SpeechModelController {
             )
             return
         }
-        if descriptor.runtimeID == "fluidAudio",
+        if descriptor.runtime == .fluidAudio,
             let languageCode = descriptor.languageCode,
             let fixedLanguage = DictationLanguage(rawValue: languageCode),
             currentSelectedLanguage() != fixedLanguage {
@@ -354,7 +354,7 @@ final class SpeechModelController {
     {
         guard descriptor.providerID == VoiceProviderID.whisperCpp.rawValue
                 || descriptor.providerID == VoiceProviderID.nvidiaParakeet.rawValue
-                || descriptor.runtimeID == "fluidAudio" else { return false }
+                || descriptor.runtime == .fluidAudio else { return false }
         guard isVoiceProviderAvailable(descriptor.providerID) else { return false }
         if !isVoiceModelInstalled(descriptor) {
             return false
@@ -445,7 +445,7 @@ final class SpeechModelController {
                 else { return false }
                 return canUseVoiceModel(model, for: language)
             }
-            if selectedVoiceModel.runtimeID != "fluidAudio",
+            if selectedVoiceModel.runtime != .fluidAudio,
                 !availableLanguages.contains(language.rawValue) && !hasUsableOverride {
                 setSelectedLanguage(voiceLanguageOptions(for: selectedVoiceModel).first ?? .english)
             }

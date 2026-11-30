@@ -1349,7 +1349,7 @@ final class MacAppState: ObservableObject {
         rebuildAIProcessingStack(reason: "initial-load")
         updateUpdaterState()
         self.dictationRuntime.setVoiceModelActiveDuration(voiceModelActiveDuration)
-        if selectedVoiceModel?.runtimeID != "fluidAudio" {
+        if selectedVoiceModel?.runtime != .fluidAudio {
             self.dictationRuntime.prepareRuntime()
             if onboardingStore.isComplete {
                 self.dictationRuntime.prepareRuntimeIfModelAvailable()
@@ -1372,7 +1372,7 @@ final class MacAppState: ObservableObject {
     }
 
     func onboardingDidComplete() {
-        if selectedVoiceModel?.runtimeID != "fluidAudio" {
+        if selectedVoiceModel?.runtime != .fluidAudio {
             dictationRuntime.prepareRuntimeIfModelAvailable()
         }
         appendAudit("onboarding.completed")
@@ -1609,7 +1609,7 @@ final class MacAppState: ObservableObject {
         updateCapabilitySummary()
         rebuildAIProcessingStack(reason: reason)
         permissionCoordinator.refreshPermissionsAfterExternalEvent(reason: reason)
-        if selectedVoiceModel?.runtimeID != "fluidAudio" {
+        if selectedVoiceModel?.runtime != .fluidAudio {
             if onboardingStore.isComplete {
                 dictationRuntime.prepareRuntimeIfModelAvailable()
             } else {
