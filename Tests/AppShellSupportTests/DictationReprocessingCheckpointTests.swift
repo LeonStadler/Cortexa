@@ -1,0 +1,146 @@
+import AIProcessingCore
+import ASRCore
+import AudioCore
+import Foundation
+import JobPersistence
+import XCTest
+@testable import AppShellSupport
+
+final class DictationReprocessingCheckpointTests: XCTestCase {
+    func testAudioReprocessingPersistsASRCheckpointAndRetrySkipsRecognition() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("reprocess-asr-checkpoint-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let jobID = UUID()
+        let initialDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let attempt = DictationProcessingAttempt(
+            id: UUID(), jobID: jobID, pipeline: .finalize, state: .succeeded,
+            configuration: makeSnapshot(), createdAt: initialDate, updatedAt: initialDate,
+            checkpointStage: "complete", checkpointOffset: 16_000, failureMessage: nil)
+        try repository.createJobAndAttempt(
+            job: DictationJob(
+                id: jobID, createdAt: initialDate, updatedAt: initialDate,
+                state: .completed, activeResultRevisionID: nil),
+            attempt: attempt)
+        _ = try repository.appendResultRevision(
+            jobID: jobID, attemptID: attempt.id, transcript: "previous result", createdAt: initialDate)
+        let audioURL = audioDirectory.appendingPathComponent("\(jobID.uuidString).f32")
+        let audioSamples = [Float](repeating: 0.01, count: 16_000)
+        try audioSamples.withUnsafeBytes { try Data($0).write(to: audioURL) }
+
+        let tracker = ReprocessingTracker()
+        let coordinator = DictationReprocessingCoordinator(
+            durableJobCoordinator: DurableDictationJobCoordinator(
+                databaseURL: databaseURL,
+                audioJournalDirectoryURL: audioDirectory,
+                historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
+                processQueue: DispatchQueue(label: "cortexa.test.reprocess-checkpoint")),
+            speechModelArtifactLocator: SpeechModelArtifactLocator(),
+            textProcessor: DictationTextProcessor(),
+            aiServiceProvider: {
+                if tracker.recordAIProviderCall() == 1 {
+                    let latestAttempt = try XCTUnwrap(
+                        repository.listAttempts(jobID: jobID).max(by: { $0.updatedAt < $1.updatedAt }))
+                    XCTAssertEqual(latestAttempt.checkpointStage, DictationProcessingCheckpointStage.asrComplete.rawValue)
+                    XCTAssertEqual(latestAttempt.asrTranscript, "recognized once")
+                    XCTAssertEqual(latestAttempt.recognizedLanguageCode, "de")
+                    throw SimulatedTextPipelineInterruption()
+                }
+                return AIProcessingService()
+            },
+            publishFinalTranscript: { event in tracker.recordPublishedTranscript(event.text) },
+            publishDiagnostic: { _ in },
+            publishProcessingOutcome: { _ in },
+            injectedOperation: nil,
+            audioTranscriptionOperation: { _, wavURL in
+                XCTAssertTrue(FileManager.default.fileExists(atPath: wavURL.path))
+                tracker.recordTranscription()
+                return FinalTranscript(text: "recognized once", segments: [], language: nil)
+            })
+
+        let firstTask = try XCTUnwrap(coordinator.start(jobID: jobID))
+        do {
+            try await coordinator.waitForCompletion(of: firstTask)
+            XCTFail("The first text stage should be interrupted after its ASR checkpoint.")
+        } catch is SimulatedTextPipelineInterruption {
+            // The ASR result must remain available for the next attempt.
+        }
+
+        let interruptedAttempt = try XCTUnwrap(
+            repository.listAttempts(jobID: jobID).max(by: { $0.updatedAt < $1.updatedAt }))
+        XCTAssertEqual(interruptedAttempt.state, .failed)
+        XCTAssertEqual(interruptedAttempt.asrTranscript, "recognized once")
+        XCTAssertEqual(interruptedAttempt.recognizedLanguageCode, "de")
+        XCTAssertEqual(interruptedAttempt.checkpointStage, DictationProcessingCheckpointStage.asrComplete.rawValue)
+
+        let retryTask = try XCTUnwrap(coordinator.start(jobID: jobID))
+        try await coordinator.waitForCompletion(of: retryTask)
+
+        XCTAssertEqual(tracker.transcriptionCount, 1)
+        XCTAssertEqual(tracker.aiProviderCallCount, 2)
+        XCTAssertEqual(tracker.publishedTranscript, "recognized once")
+        let revisions = try repository.resultRevisions(jobID: jobID)
+        XCTAssertEqual(revisions.count, 2)
+        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "recognized once")
+        let completedAttempts = try repository.listAttempts(jobID: jobID)
+        XCTAssertTrue(completedAttempts.allSatisfy { $0.asrTranscript == nil })
+    }
+
+    private func makeSnapshot() -> DictationConfigurationSnapshot {
+        DictationConfigurationSnapshot(
+            snapshotSchemaVersion: 1, pipelineVersion: 1,
+            modelProviderID: VoiceProviderID.whisperCpp.rawValue,
+            modelID: LocalVoiceModelCatalog.defaultModelID, modelRevision: nil,
+            languageCode: "de", translationEnabled: false, preprocessingVersion: 1,
+            audioProcessing: SnapshotAudioProcessingOptions(
+                inputLevelCompensationEnabled: false, silenceRemovalEnabled: false,
+                dynamicNormalizationEnabled: false, noiseSuppressionLevel: 0),
+            asrOptions: SnapshotASROptions(
+                effectiveLatencyProfile: "quality", effectiveThreadCount: 4,
+                effectiveBeamSize: 1, effectiveChunkMilliseconds: 500,
+                maximumRecordingDurationSeconds: nil),
+            aiProviderID: nil, aiModelID: nil, snippetRules: [], dictionaryTerms: [],
+            aiOptions: SnapshotAIOptions(
+                enabled: false, applyDuringLiveInsertion: false, applyToFinalResult: false,
+                revisionGoal: "cleanup", formattingMode: "asSpoken", writingStyle: "none",
+                salutation: "none", cleanupEnabled: false, cleanupIntensity: 0,
+                toneAdjustmentEnabled: false, salutationAdjustmentEnabled: false,
+                formatAdaptationEnabled: false),
+            asrPrompt: nil, livePromptContext: nil, finalPromptContext: nil)
+    }
+
+    private struct SimulatedTextPipelineInterruption: Error {}
+
+    private final class ReprocessingTracker: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storedTranscriptionCount = 0
+        private var storedAIProviderCallCount = 0
+        private var storedPublishedTranscript: String?
+
+        var transcriptionCount: Int { withLock { storedTranscriptionCount } }
+        var aiProviderCallCount: Int { withLock { storedAIProviderCallCount } }
+        var publishedTranscript: String? { withLock { storedPublishedTranscript } }
+
+        func recordTranscription() { withLock { storedTranscriptionCount += 1 } }
+        func recordAIProviderCall() -> Int {
+            withLock {
+                storedAIProviderCallCount += 1
+                return storedAIProviderCallCount
+            }
+        }
+        func recordPublishedTranscript(_ transcript: String) {
+            withLock { storedPublishedTranscript = transcript }
+        }
+
+        private func withLock<T>(_ operation: () -> T) -> T {
+            lock.lock()
+            defer { lock.unlock() }
+            return operation()
+        }
+    }
+}

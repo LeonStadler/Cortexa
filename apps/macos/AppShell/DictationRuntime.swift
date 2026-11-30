@@ -427,7 +427,8 @@ final class DictationRuntime: @unchecked Sendable {
         publishProcessingOutcome: { [weak self] outcome in
             self?.emitProcessingDiagnosticIfNeeded(outcome, stage: .final)
         },
-        injectedOperation: reprocessingOperation)
+        injectedOperation: reprocessingOperation,
+        audioTranscriptionOperation: nil)
     private var snippetMatcher: DefaultSnippetMatcher?
     private var loadedModelPath: URL?
     private var loadedConfig: ASRConfig?

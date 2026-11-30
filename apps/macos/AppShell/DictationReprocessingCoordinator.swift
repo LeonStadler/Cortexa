@@ -11,6 +11,9 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
     typealias FinalTranscriptPublisher = @Sendable (FinalTranscriptEvent) -> Void
     typealias DiagnosticPublisher = @Sendable (String) -> Void
     typealias ProcessingOutcomePublisher = @Sendable (AIProcessingOutcome) -> Void
+    typealias AudioTranscriptionOperation = @Sendable (
+        DictationConfigurationSnapshot, URL
+    ) async throws -> FinalTranscript
 
     private let lock = NSLock()
     private let durableJobCoordinator: DurableDictationJobCoordinator
@@ -21,6 +24,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
     private let publishDiagnostic: DiagnosticPublisher
     private let publishProcessingOutcome: ProcessingOutcomePublisher
     private let injectedOperation: Operation?
+    private let audioTranscriptionOperation: AudioTranscriptionOperation?
     private var activeJobIDValue: UUID?
     private var activeTaskValue: Task<Void, Error>?
 
@@ -32,7 +36,8 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         publishFinalTranscript: @escaping FinalTranscriptPublisher,
         publishDiagnostic: @escaping DiagnosticPublisher,
         publishProcessingOutcome: @escaping ProcessingOutcomePublisher,
-        injectedOperation: Operation?
+        injectedOperation: Operation?,
+        audioTranscriptionOperation: AudioTranscriptionOperation?
     ) {
         self.durableJobCoordinator = durableJobCoordinator
         self.speechModelArtifactLocator = speechModelArtifactLocator
@@ -42,6 +47,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         self.publishDiagnostic = publishDiagnostic
         self.publishProcessingOutcome = publishProcessingOutcome
         self.injectedOperation = injectedOperation
+        self.audioTranscriptionOperation = audioTranscriptionOperation
     }
 
     private func withLock<T>(_ work: () throws -> T) rethrows -> T {
@@ -184,13 +190,25 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                         noiseSuppressionLevel: sourceAttempt.configuration.audioProcessing.noiseSuppressionLevel),
                     encoding: .float32)
                 try Task.checkCancellation()
-                let (engine, modelURL, config) = try reprocessingEngine(for: sourceAttempt.configuration)
-                defer { engine.releaseResources() }
-                try await engine.prepare(modelAt: modelURL, config: config)
-                try Task.checkCancellation()
-                let final = try await engine.transcribeFile(
-                    url: temporaryWAVURL,
-                    configuration: config)
+                let final: FinalTranscript
+                if let audioTranscriptionOperation {
+                    final = try await audioTranscriptionOperation(
+                        sourceAttempt.configuration,
+                        temporaryWAVURL)
+                } else {
+                    let (engine, modelURL, config) = try reprocessingEngine(for: sourceAttempt.configuration)
+                    defer { engine.releaseResources() }
+                    try await engine.prepare(modelAt: modelURL, config: config)
+                    try Task.checkCancellation()
+                    final = try await engine.transcribeFile(
+                        url: temporaryWAVURL,
+                        configuration: config)
+                }
+                try repository.saveASRCheckpoint(
+                    attemptID: attempt.id,
+                    transcript: final.text,
+                    recognizedLanguageCode: final.language ?? sourceAttempt.configuration.languageCode,
+                    updatedAt: Date())
                 recognition = final
                 transcript = textProcessor.normalize(final.text)
                 resultLanguageCode = final.language ?? sourceAttempt.configuration.languageCode
