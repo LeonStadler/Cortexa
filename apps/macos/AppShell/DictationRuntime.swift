@@ -2115,17 +2115,22 @@ final class DictationRuntime: @unchecked Sendable {
                 text: liveRequest.text)
         }
 
-        let aiRequest = AIProcessingRequest(
+        let (locale, configuration, context, dictionaryTerms, processingService) = withSessionLock {
+            (
+                runningLocale,
+                currentOptions?.aiProcessing
+                    ?? AIProcessingConfiguration(enabled: false, selectedModelID: nil),
+                currentOptions?.liveContextText,
+                currentOptions?.dictionaryTerms ?? [],
+                aiProcessingService)
+        }
+        let outcome = await LiveTextPipeline().process(
             text: liveRequest.text,
-            stage: .live,
-            locale: runningLocale,
-            configuration: currentAIProcessingConfiguration(),
-            appContextText: withSessionLock { currentOptions?.liveContextText },
-            dictionaryTerms: withSessionLock { currentOptions?.dictionaryTerms ?? [] }
-        )
-        let processingService = withSessionLock { aiProcessingService }
-
-        let outcome = await processingService.process(aiRequest)
+            locale: locale,
+            aiService: processingService,
+            configuration: configuration,
+            context: context,
+            dictionaryTerms: dictionaryTerms)
         guard isLiveInsertionGenerationCurrent(liveRequest.generation) else {
             return LiveInsertionResult(
                 generation: liveRequest.generation,
