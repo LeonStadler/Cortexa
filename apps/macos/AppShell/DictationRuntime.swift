@@ -436,8 +436,6 @@ final class DictationRuntime: @unchecked Sendable {
         audioTranscriptionOperation: nil)
     private var snippetMatcher: DefaultSnippetMatcher?
     private var loadedConfig: ASRConfig? { speechRuntimeController.snapshot().loadedConfig }
-    private var runtimePreparationTask: Task<Void, Never>?
-    private var runtimePreparationGeneration: UUID?
     private var currentOptions: DictationStartOptions?
     private var voiceModelActiveDuration: VoiceModelActiveDuration = .oneMinute
     private var waitingForInsertionTarget = false
@@ -810,7 +808,7 @@ final class DictationRuntime: @unchecked Sendable {
                 let session = sessionState.snapshot()
                 return (
                     isPrepared: runtimePrepared,
-                    isPreparing: runtimePreparationGeneration != nil,
+                    isPreparing: speechRuntimeController.snapshot().isPreparing,
                     hasActiveSession: isRunning(state: session.state) || isStarting(state: session.state))
             }
             guard !preparationState.isPrepared,
@@ -826,67 +824,30 @@ final class DictationRuntime: @unchecked Sendable {
             let bootstrapConfig = speechRuntimeConfigurationResolver.bootstrapConfiguration(
                 modelID: LocalVoiceModelCatalog.defaultModelID,
                 threadCount: max(2, ProcessInfo.processInfo.activeProcessorCount / 2))
-            let generation = UUID()
-            let didReservePreparation = withSessionLock {
+            let isStillIdle = withSessionLock {
                 let session = sessionState.snapshot()
-                guard runtimePreparationGeneration == nil,
-                      !isRunning(state: session.state),
-                      !isStarting(state: session.state) else { return false }
-                runtimePreparationGeneration = generation
-                runtimePreparationTask = nil
-                return true
+                return !isRunning(state: session.state) && !isStarting(state: session.state)
             }
-            guard didReservePreparation else { return }
-            let task = Task { [weak self] in
-                guard let self else { return }
-                do {
-                    try await self.speechRuntimeController.prepare(
-                        modelAt: bootstrapModel,
-                        config: bootstrapConfig,
-                        runtime: .whisperCpp,
-                        sessionID: nil,
-                        isSessionCurrent: {
-                            self.withSessionLock {
-                                guard self.runtimePreparationGeneration == generation else { return false }
-                                let session = self.sessionState.snapshot()
-                                return !self.isRunning(state: session.state)
-                                    && !self.isStarting(state: session.state)
-                            }
-                        },
-                        onEvent: self.speechRuntimeEventHandler())
-                    guard !Task.isCancelled else { return }
-                    let didPrepareCurrentEngine = self.withSessionLock {
-                        guard self.runtimePreparationGeneration == generation else { return false }
-                        self.runtimePreparationTask = nil
-                        self.runtimePreparationGeneration = nil
-                        return true
+            guard isStillIdle else { return }
+            try await speechRuntimeController.prepare(
+                modelAt: bootstrapModel,
+                config: bootstrapConfig,
+                runtime: .whisperCpp,
+                sessionID: nil,
+                isSessionCurrent: { [weak self] in
+                    guard let self else { return false }
+                    return self.withSessionLock {
+                        let session = self.sessionState.snapshot()
+                        return !self.isRunning(state: session.state)
+                            && !self.isStarting(state: session.state)
                     }
-                    guard didPrepareCurrentEngine else { return }
-                    self.publishDiagnostic("ASR runtime ready (standard model loaded).")
-                    self.publishDebug("runtime.prepare.ready model=\(bootstrapModel.lastPathComponent)")
-                    self.scheduleRuntimeUnloadIfNeeded()
-                } catch is CancellationError {
-                    self.withSessionLock {
-                        guard self.runtimePreparationGeneration == generation else { return }
-                        self.runtimePreparationTask = nil
-                        self.runtimePreparationGeneration = nil
-                    }
-                } catch {
-                    self.withSessionLock {
-                        guard self.runtimePreparationGeneration == generation else { return }
-                        self.runtimePreparationTask = nil
-                        self.runtimePreparationGeneration = nil
-                    }
-                    self.publishStatus("Error", ifSessionStatusGenerationIs: statusGeneration)
-                    self.publishDiagnostic("ASR init failed: \(error.localizedDescription)")
-                    self.publishDebug("runtime.prepare.failed error=\(error.localizedDescription)")
-                }
-            }
-            withSessionLock {
-                if runtimePreparationGeneration == generation {
-                    runtimePreparationTask = task
-                }
-            }
+                },
+                onEvent: speechRuntimeEventHandler())
+            publishDiagnostic("ASR runtime ready (standard model loaded).")
+            publishDebug("runtime.prepare.ready model=\(bootstrapModel.lastPathComponent)")
+            scheduleRuntimeUnloadIfNeeded()
+        } catch is CancellationError {
+            return
         } catch {
             publishStatus("Error", ifSessionStatusGenerationIs: statusGeneration)
             publishDiagnostic("ASR init failed: \(error.localizedDescription)")
@@ -2075,7 +2036,7 @@ final class DictationRuntime: @unchecked Sendable {
     )
         async throws
     {
-        try await waitForRuntimePreparation()
+        await speechRuntimeController.cancelPreparationAndWait()
         try Task.checkCancellation()
 
         if let selectedDescriptor = LocalVoiceModelCatalog.model(
@@ -2132,22 +2093,6 @@ final class DictationRuntime: @unchecked Sendable {
         )
     }
 
-    private func waitForRuntimePreparation() async throws {
-        while true {
-            let preparation = withSessionLock {
-                (task: runtimePreparationTask, isPreparing: runtimePreparationGeneration != nil)
-            }
-            if let task = preparation.task {
-                await task.value
-                try Task.checkCancellation()
-                continue
-            }
-            guard preparation.isPreparing else { return }
-            try Task.checkCancellation()
-            await Task.yield()
-        }
-    }
-
     private func bindEngineCallbacks(forSessionID sessionID: UUID?) {
         speechRuntimeController.bindCallbacks(
             sessionID: sessionID,
@@ -2176,7 +2121,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func releaseModelBeforeRemoval(modelID: String) throws {
-        guard !withSessionLock({ runtimePreparationGeneration != nil }) else {
+        guard !speechRuntimeController.snapshot().isPreparing else {
             throw ASREngineError.backendUnavailable(
                 "Wait for speech model preparation to finish before removing it.")
         }

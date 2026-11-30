@@ -119,6 +119,52 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
         XCTAssertTrue(currentEngine === fluid)
     }
 
+    func testForegroundPreparationCanCancelAndWaitForBackgroundWarmup() async throws {
+        let warmupEngine = RuntimeControllerTestEngine {
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+        }
+        let foregroundEngine = RuntimeControllerTestEngine()
+        let controller = SpeechRecognitionRuntimeController(
+            initialEngine: warmupEngine,
+            initialRuntime: .whisperCpp,
+            engineFactory: { runtime in
+                runtime == .fluidAudio ? foregroundEngine : RuntimeControllerTestEngine()
+            }
+        )
+        let warmup = Task {
+            try await controller.prepare(
+                modelAt: URL(fileURLWithPath: "/models/standard.bin"),
+                config: makeConfig(modelID: "whisper.standard"),
+                runtime: .whisperCpp,
+                sessionID: nil,
+                isSessionCurrent: { true },
+                onEvent: { _ in })
+        }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertTrue(controller.snapshot().isPreparing)
+
+        await controller.cancelPreparationAndWait()
+        do {
+            try await warmup.value
+            XCTFail("The background warmup should be cancelled before foreground preparation.")
+        } catch is CancellationError {
+        }
+
+        XCTAssertFalse(controller.snapshot().isPreparing)
+        XCTAssertTrue(warmupEngine.wasReleased)
+        let foregroundSessionID = UUID()
+        try await controller.prepare(
+            modelAt: URL(fileURLWithPath: "/models/phonon.mlmodelc"),
+            config: makeConfig(modelID: "fermion.phonon2"),
+            runtime: .fluidAudio,
+            sessionID: foregroundSessionID,
+            isSessionCurrent: { true },
+            onEvent: { _ in })
+
+        XCTAssertTrue(controller.currentEngine() === foregroundEngine)
+        XCTAssertEqual(controller.snapshot().loadedConfig?.modelID, "fermion.phonon2")
+    }
+
     private func makeConfig(modelID: String) -> ASRConfig {
         ASRConfig(
             languageHint: "en",

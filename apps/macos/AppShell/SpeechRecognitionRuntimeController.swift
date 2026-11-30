@@ -128,6 +128,20 @@ final class SpeechRecognitionRuntimeController: @unchecked Sendable {
         }
     }
 
+    func cancelPreparationAndWait() async {
+        let pending: (task: Task<Void, Error>, generation: UUID, request: PrepareRequest)? = withLock {
+            guard let task = prepareTask,
+                  let generation = prepareGeneration,
+                  let request = pendingRequest else { return nil }
+            return (task: task, generation: generation, request: request)
+        }
+        guard let pending else { return }
+        pending.task.cancel()
+        // The warmup caller observes and reports any non-cancellation preparation failure.
+        _ = await pending.task.result
+        clearFailedPreparation(generation: pending.generation, request: pending.request)
+    }
+
     func loadedModelID() -> String? {
         withLock { loadedConfig?.modelID }
     }
