@@ -389,15 +389,10 @@ final class DictationRuntime: @unchecked Sendable {
         isRunning(state: sessionState.snapshot().state)
     }
     private func isRunning(state: SessionState) -> Bool {
-        switch state {
-        case .recording, .transcribingStreaming, .finalizing, .inserting:
-            return true
-        default:
-            return false
-        }
+        state.isRunning
     }
     private var isStarting: Bool { isStarting(state: sessionState.snapshot().state) }
-    private func isStarting(state: SessionState) -> Bool { state == .armingTarget }
+    private func isStarting(state: SessionState) -> Bool { state.isStarting }
     private var runningMode: DictationMode? {
         runningMode(sessionState.snapshot().mode)
     }

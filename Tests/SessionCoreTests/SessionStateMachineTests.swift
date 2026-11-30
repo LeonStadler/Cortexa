@@ -4,6 +4,32 @@ import XCTest
 @testable import SessionCore
 
 final class SessionStateMachineTests: XCTestCase {
+    func testSessionStateActivityClassification() {
+        let runningStates: [SessionState] = [
+            .recording,
+            .transcribingStreaming,
+            .finalizing,
+            .inserting,
+        ]
+        let inactiveStates: [SessionState] = [
+            .idle,
+            .armingTarget,
+            .completed,
+            .cancelled,
+            .error(recoverable: false, message: "failed"),
+        ]
+
+        for state in runningStates {
+            XCTAssertTrue(state.isRunning)
+            XCTAssertFalse(state.isStarting)
+        }
+        for state in inactiveStates {
+            XCTAssertFalse(state.isRunning)
+        }
+
+        XCTAssertTrue(SessionState.armingTarget.isStarting)
+    }
+
     func testTargetBindingImmutable() {
         var machine = TranscriptionSessionStateMachine()
         let sessionID = UUID()

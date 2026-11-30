@@ -15,6 +15,19 @@ public enum SessionState: Equatable, Sendable {
     case completed
     case cancelled
     case error(recoverable: Bool, message: String)
+
+    public var isRunning: Bool {
+        switch self {
+        case .recording, .transcribingStreaming, .finalizing, .inserting:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public var isStarting: Bool {
+        self == .armingTarget
+    }
 }
 
 public enum SessionEvent: Sendable {
