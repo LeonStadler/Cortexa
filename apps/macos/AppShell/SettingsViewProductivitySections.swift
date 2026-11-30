@@ -218,15 +218,23 @@ extension SettingsView {
                                     .foregroundStyle(.secondary)
                                     .lineLimit(2)
                             }
-                            if !dictation.hasConfirmedAudio {
+                            if dictation.canResumeTextProcessing || !dictation.hasConfirmedAudio {
                                 Text(
                                     text(
-                                        dictation.canReprocessText
+                                        dictation.canResumeTextProcessing
+                                            ? (dictation.hasConfirmedAudio
+                                                ? "Die Spracherkennung ist bereits gesichert. Die Textverarbeitung wird mit den gespeicherten Einstellungen fortgesetzt."
+                                                : "Audio wurde aufbewahrungsgemäß entfernt. Die gesicherte Spracherkennung kann mit den gespeicherten Einstellungen fortgesetzt werden.")
+                                            : (dictation.canReprocessText
                                             ? "Audio wurde aufbewahrungsgemäß entfernt. Das gespeicherte Transkript kann weiterhin mit Snippets und Text-AI nachbearbeitet werden."
-                                            : "Kein bestätigtes Audio oder gespeichertes Transkript verfügbar.",
-                                        dictation.canReprocessText
+                                            : "Kein bestätigtes Audio oder gespeichertes Transkript verfügbar."),
+                                        dictation.canResumeTextProcessing
+                                            ? (dictation.hasConfirmedAudio
+                                                ? "Recognition is already saved. Text processing will resume with the saved settings."
+                                                : "Audio was removed according to retention. The saved recognition can resume with its original settings.")
+                                            : (dictation.canReprocessText
                                             ? "Audio was removed according to retention. The saved transcript can still be processed with snippets and text AI."
-                                            : "No confirmed audio or saved transcript is available."
+                                            : "No confirmed audio or saved transcript is available.")
                                     )
                                 )
                                 .font(.caption)
@@ -242,14 +250,16 @@ extension SettingsView {
                                     .controlSize(.small)
                             } else {
                                 Text(
-                                    dictation.hasConfirmedAudio
-                                        ? text("Erneut transkribieren", "Transcribe again")
-                                        : text("Text nachbearbeiten", "Reprocess text")
+                                    dictation.canResumeTextProcessing
+                                        ? text("Textverarbeitung fortsetzen", "Resume text processing")
+                                        : (dictation.hasConfirmedAudio
+                                            ? text("Erneut transkribieren", "Transcribe again")
+                                            : text("Text nachbearbeiten", "Reprocess text"))
                                 )
                             }
                         }
                         .disabled(
-                            !(dictation.hasConfirmedAudio || dictation.canReprocessText)
+                            !(dictation.hasConfirmedAudio || dictation.canResumeTextProcessing || dictation.canReprocessText)
                                 || appState.reprocessingDictationID != nil)
 
                         Button(role: .destructive) {

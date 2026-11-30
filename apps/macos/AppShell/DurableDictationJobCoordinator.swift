@@ -154,6 +154,15 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
             updatedAt: Date())
     }
 
+    func persistASRCheckpoint(transcript: String, recognizedLanguageCode: String?) throws {
+        guard let job = activeJob else { return }
+        try job.repository.saveASRCheckpoint(
+            attemptID: job.attemptID,
+            transcript: transcript,
+            recognizedLanguageCode: recognizedLanguageCode,
+            updatedAt: Date())
+    }
+
     func persistFinalResult(
         _ transcript: String,
         onAudioRemovalFailure: (Error) -> Void
@@ -275,6 +284,8 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
             let attempts = try repository.listAttempts(jobID: job.id)
             guard let attempt = attempts.max(by: { $0.updatedAt < $1.updatedAt }) else { return nil }
             let hasActiveTranscript = attempt.configuration.pipelineVersion > 0 && hasActiveResult
+            let canResumeTextProcessing = attempt.checkpointStage == DictationProcessingCheckpointStage.asrComplete.rawValue
+                && attempt.asrTranscript?.isEmpty == false
             let byteOffset = attempt.checkpointOffset.multipliedReportingOverflow(by: 4)
             let audioAvailable: Bool
             if !byteOffset.overflow, hasAudioJournal,
@@ -284,7 +295,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
             } else {
                 audioAvailable = false
             }
-            guard job.state != .completed || audioAvailable || hasActiveTranscript else { return nil }
+            guard job.state != .completed || audioAvailable || hasActiveTranscript || canResumeTextProcessing else { return nil }
             return RecoverableDictationSummary(
                 id: job.id,
                 createdAt: job.createdAt,
@@ -293,6 +304,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
                 languageCode: attempt.configuration.languageCode,
                 confirmedSampleCount: attempt.checkpointOffset,
                 hasConfirmedAudio: audioAvailable,
+                canResumeTextProcessing: canResumeTextProcessing,
                 canReprocessText: hasActiveTranscript,
                 failureMessage: attempt.failureMessage)
         }

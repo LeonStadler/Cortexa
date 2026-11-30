@@ -19,6 +19,8 @@ final class JobPersistenceTests: XCTestCase {
             let database = try XCTUnwrap(handle)
             let dropResults = version == 1 ? "DROP TABLE result_revisions;" : ""
             let sql = """
+                ALTER TABLE attempts DROP COLUMN recognized_language_code;
+                ALTER TABLE attempts DROP COLUMN asr_transcript;
                 DROP TRIGGER jobs_deletion_is_terminal;
                 DROP TRIGGER attempts_reject_deleting_jobs;
                 DROP TRIGGER results_reject_deleting_jobs;
@@ -381,6 +383,57 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(try repository.attempt(id: attempt.id).checkpointOffset, 32_000)
     }
 
+    func testASRCheckpointRoundTripsAndCannotBeRegressedByAudioOrAttemptUpdates() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        try repository.createJobAndAttempt(job: job, attempt: attempt)
+
+        try repository.saveASRCheckpoint(
+            attemptID: attempt.id,
+            transcript: "Erkannter Text",
+            recognizedLanguageCode: "de-AT",
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_010)
+        )
+
+        var loaded = try repository.attempt(id: attempt.id)
+        XCTAssertEqual(loaded.checkpointStage, DictationProcessingCheckpointStage.asrComplete.rawValue)
+        XCTAssertEqual(loaded.asrTranscript, "Erkannter Text")
+        XCTAssertEqual(loaded.recognizedLanguageCode, "de-AT")
+        XCTAssertEqual(try repository.listAttempts(jobID: job.id).first, loaded)
+
+        loaded.checkpointStage = "audio"
+        loaded.asrTranscript = nil
+        loaded.recognizedLanguageCode = nil
+        try repository.updateAttempt(loaded)
+        XCTAssertThrowsError(try repository.updateAudioCheckpoint(
+            attemptID: attempt.id, sampleOffset: 32_000, updatedAt: Date()))
+
+        loaded = try repository.attempt(id: attempt.id)
+        XCTAssertEqual(loaded.checkpointStage, DictationProcessingCheckpointStage.asrComplete.rawValue)
+        XCTAssertEqual(loaded.asrTranscript, "Erkannter Text")
+        XCTAssertEqual(loaded.recognizedLanguageCode, "de-AT")
+        XCTAssertEqual(loaded.checkpointOffset, attempt.checkpointOffset)
+    }
+
+    func testASRCheckpointRejectsJobMarkedForDeletion() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        try repository.createJobAndAttempt(job: job, attempt: attempt)
+        try repository.beginJobDeletion(id: job.id, updatedAt: Date())
+
+        XCTAssertThrowsError(try repository.saveASRCheckpoint(
+            attemptID: attempt.id,
+            transcript: "must not persist",
+            recognizedLanguageCode: "de",
+            updatedAt: Date()))
+        let stored = try repository.attempt(id: attempt.id)
+        XCTAssertNil(stored.asrTranscript)
+        XCTAssertNil(stored.recognizedLanguageCode)
+        XCTAssertEqual(stored.checkpointStage, attempt.checkpointStage)
+    }
+
     func testJobTransitionRollsBackWhenAttemptBelongsToAnotherJob() throws {
         let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
         let firstJob = makeJob()
@@ -499,6 +552,58 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(completedAttempt.updatedAt, secondDate)
     }
 
+    func testSuccessfulResultRevisionAtomicallyClearsIntermediateASRCheckpoint() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        try repository.createJobAndAttempt(job: job, attempt: attempt)
+        try repository.saveASRCheckpoint(
+            attemptID: attempt.id,
+            transcript: "intermediate ASR",
+            recognizedLanguageCode: "de-AT",
+            updatedAt: Date()
+        )
+
+        _ = try repository.appendResultRevision(
+            jobID: job.id,
+            attemptID: attempt.id,
+            transcript: "final result",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_020)
+        )
+
+        let completed = try repository.attempt(id: attempt.id)
+        XCTAssertEqual(completed.state, .succeeded)
+        XCTAssertNil(completed.asrTranscript)
+        XCTAssertNil(completed.recognizedLanguageCode)
+    }
+
+    func testVersionFourMigrationAddsNullableASRCheckpointColumnsAndVerifiedBackup() throws {
+        let url = try temporaryDatabaseURL()
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        do {
+            let repository = try SQLiteDictationJobRepository(databaseURL: url)
+            try repository.createJobAndAttempt(job: job, attempt: attempt)
+        }
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN recognized_language_code; ALTER TABLE attempts DROP COLUMN asr_transcript; PRAGMA user_version = 4;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+
+        let migrated = try SQLiteDictationJobRepository(databaseURL: url)
+        let migratedAttempt = try migrated.attempt(id: attempt.id)
+        XCTAssertEqual(migratedAttempt, attempt)
+        XCTAssertNil(migratedAttempt.asrTranscript)
+        XCTAssertNil(migratedAttempt.recognizedLanguageCode)
+
+        let backupDirectory = url.deletingLastPathComponent().appendingPathComponent("sqlite-schema-backups")
+        let backups = try FileManager.default.contentsOfDirectory(at: backupDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "sqlite" }
+        XCTAssertEqual(backups.count, 1)
+        XCTAssertTrue(backups[0].lastPathComponent.hasPrefix("schema-v4-"))
+    }
+
     func testDeleteCascadesToAttemptsAndResults() throws {
         let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
         let job = makeJob()
@@ -601,6 +706,8 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
         let database = try XCTUnwrap(handle)
         let sql = """
+            ALTER TABLE attempts DROP COLUMN recognized_language_code;
+            ALTER TABLE attempts DROP COLUMN asr_transcript;
             DROP TRIGGER jobs_deletion_is_terminal;
             DROP TRIGGER attempts_reject_deleting_jobs;
             DROP TRIGGER results_reject_deleting_jobs;

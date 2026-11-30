@@ -287,6 +287,7 @@ struct RecoverableDictationSummary: Identifiable, Equatable {
     let languageCode: String
     let confirmedSampleCount: Int64
     let hasConfirmedAudio: Bool
+    let canResumeTextProcessing: Bool
     let canReprocessText: Bool
     let failureMessage: String?
 }
@@ -558,6 +559,12 @@ final class DictationRuntime: @unchecked Sendable {
         try durableJobCoordinator.persistFinalResult(transcript) { [weak self] error in
             self?.publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
         }
+    }
+
+    private func persistASRCheckpoint(transcript: String, recognizedLanguageCode: String?) throws {
+        try durableJobCoordinator.persistASRCheckpoint(
+            transcript: transcript,
+            recognizedLanguageCode: recognizedLanguageCode)
     }
 
     func deleteHistoryJob(id: UUID) throws {
@@ -1171,10 +1178,13 @@ final class DictationRuntime: @unchecked Sendable {
                 failureMessage: nil)
             let final = try await transcribeFinalizedAudioJournal()
             try ensureSessionActive(sessionID)
+            let detectedLanguageCode = resolvedLanguageCode(from: final)
+            try persistASRCheckpoint(
+                transcript: final.text,
+                recognizedLanguageCode: detectedLanguageCode)
             insertionQueue.sync {}
             await waitForLiveInsertionTasks()
             try ensureSessionActive(sessionID)
-            let detectedLanguageCode = resolvedLanguageCode(from: final)
             let effectiveLocale = locale(for: detectedLanguageCode) ?? runningLocale
             let finalProcessing = await FinalTextPipeline().process(
                 text: final.text,

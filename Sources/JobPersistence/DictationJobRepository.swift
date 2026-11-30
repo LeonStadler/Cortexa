@@ -19,6 +19,12 @@ public protocol DictationJobRepository: Sendable {
     func listAttempts(jobID: UUID) throws -> [DictationProcessingAttempt]
     func updateAttempt(_ attempt: DictationProcessingAttempt) throws
     func updateAudioCheckpoint(attemptID: UUID, sampleOffset: Int64, updatedAt: Date) throws
+    func saveASRCheckpoint(
+        attemptID: UUID,
+        transcript: String,
+        recognizedLanguageCode: String?,
+        updatedAt: Date
+    ) throws
     func transitionJobAndAttempt(jobID: UUID, attemptID: UUID, jobState: DictationJobState,
                                  attemptState: ProcessingAttemptState, checkpointStage: String?,
                                  failureMessage: String?, updatedAt: Date) throws
@@ -379,7 +385,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     public func attempt(id: UUID) throws -> DictationProcessingAttempt {
         try withLock {
-            let statement = try prepare("SELECT id, job_id, pipeline, state, config_snapshot, created_at, updated_at, checkpoint_stage, checkpoint_offset, failure_message FROM attempts WHERE id = ?")
+            let statement = try prepare("SELECT id, job_id, pipeline, state, config_snapshot, created_at, updated_at, checkpoint_stage, checkpoint_offset, failure_message, asr_transcript, recognized_language_code FROM attempts WHERE id = ?")
             defer { sqlite3_finalize(statement) }
             try bind(id.uuidString, at: 1, to: statement, operation: "find attempt id")
             guard sqlite3_step(statement) == SQLITE_ROW else {
@@ -391,7 +397,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     public func listAttempts(jobID: UUID) throws -> [DictationProcessingAttempt] {
         try withLock {
-            let statement = try prepare("SELECT id, job_id, pipeline, state, config_snapshot, created_at, updated_at, checkpoint_stage, checkpoint_offset, failure_message FROM attempts WHERE job_id = ? ORDER BY created_at, id")
+            let statement = try prepare("SELECT id, job_id, pipeline, state, config_snapshot, created_at, updated_at, checkpoint_stage, checkpoint_offset, failure_message, asr_transcript, recognized_language_code FROM attempts WHERE job_id = ? ORDER BY created_at, id")
             defer { sqlite3_finalize(statement) }
             try bind(jobID.uuidString, at: 1, to: statement, operation: "list attempts for job")
             var values: [DictationProcessingAttempt] = []
@@ -407,14 +413,26 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     public func updateAttempt(_ attempt: DictationProcessingAttempt) throws {
         try withLock {
-            let statement = try prepare("UPDATE attempts SET state = ?, updated_at = ?, checkpoint_stage = ?, checkpoint_offset = ?, failure_message = ? WHERE id = ?")
+            let statement = try prepare("""
+                UPDATE attempts SET state = ?, updated_at = MAX(updated_at, ?),
+                    checkpoint_stage = CASE WHEN checkpoint_stage = ? THEN checkpoint_stage ELSE ? END,
+                    checkpoint_offset = CASE WHEN checkpoint_stage = ? THEN checkpoint_offset ELSE ? END,
+                    failure_message = ?,
+                    asr_transcript = COALESCE(?, asr_transcript),
+                    recognized_language_code = COALESCE(?, recognized_language_code)
+                WHERE id = ?
+                """)
             defer { sqlite3_finalize(statement) }
             try bind(attempt.state.rawValue, at: 1, to: statement, operation: "update attempt state")
             sqlite3_bind_double(statement, 2, attempt.updatedAt.timeIntervalSince1970)
-            bind(attempt.checkpointStage, at: 3, to: statement)
-            sqlite3_bind_int64(statement, 4, attempt.checkpointOffset)
-            bind(attempt.failureMessage, at: 5, to: statement)
-            try bind(attempt.id.uuidString, at: 6, to: statement, operation: "update attempt id")
+            try bind(DictationProcessingCheckpointStage.asrComplete.rawValue, at: 3, to: statement, operation: "preserve ASR checkpoint stage")
+            bind(attempt.checkpointStage, at: 4, to: statement)
+            try bind(DictationProcessingCheckpointStage.asrComplete.rawValue, at: 5, to: statement, operation: "preserve ASR checkpoint offset")
+            sqlite3_bind_int64(statement, 6, attempt.checkpointOffset)
+            bind(attempt.failureMessage, at: 7, to: statement)
+            bind(attempt.asrTranscript, at: 8, to: statement)
+            bind(attempt.recognizedLanguageCode, at: 9, to: statement)
+            try bind(attempt.id.uuidString, at: 10, to: statement, operation: "update attempt id")
             try stepDone(statement, operation: "update attempt")
             guard sqlite3_changes(database) == 1 else {
                 throw JobPersistenceError.notFound(entity: "attempt", id: attempt.id)
@@ -431,6 +449,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 UPDATE attempts SET checkpoint_stage = 'audio', checkpoint_offset = ?,
                     updated_at = MAX(updated_at, ?)
                 WHERE id = ? AND checkpoint_offset <= ?
+                    AND COALESCE(checkpoint_stage, '') != ?
                     AND EXISTS (SELECT 1 FROM jobs WHERE jobs.id = attempts.job_id AND jobs.state != 'deleting')
                 """)
             defer { sqlite3_finalize(statement) }
@@ -438,9 +457,41 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             sqlite3_bind_double(statement, 2, updatedAt.timeIntervalSince1970)
             try bind(attemptID.uuidString, at: 3, to: statement, operation: "checkpoint attempt id")
             sqlite3_bind_int64(statement, 4, sampleOffset)
+            try bind(DictationProcessingCheckpointStage.asrComplete.rawValue, at: 5, to: statement, operation: "protect ASR checkpoint stage")
             try stepDone(statement, operation: "update audio checkpoint")
             guard sqlite3_changes(database) == 1 else {
                 throw JobPersistenceError.invalidData("Audio checkpoint rejected for attempt \(attemptID.uuidString).")
+            }
+        }
+    }
+
+    public func saveASRCheckpoint(
+        attemptID: UUID,
+        transcript: String,
+        recognizedLanguageCode: String?,
+        updatedAt: Date
+    ) throws {
+        try withLock {
+            let statement = try prepare("""
+                UPDATE attempts
+                SET checkpoint_stage = ?, asr_transcript = ?, recognized_language_code = ?,
+                    updated_at = MAX(updated_at, ?)
+                WHERE id = ? AND state = ?
+                    AND EXISTS (
+                        SELECT 1 FROM jobs WHERE jobs.id = attempts.job_id AND jobs.state != ?
+                    )
+                """)
+            defer { sqlite3_finalize(statement) }
+            try bind(DictationProcessingCheckpointStage.asrComplete.rawValue, at: 1, to: statement, operation: "set ASR checkpoint stage")
+            try bind(transcript, at: 2, to: statement, operation: "save ASR transcript")
+            bind(recognizedLanguageCode, at: 3, to: statement)
+            sqlite3_bind_double(statement, 4, updatedAt.timeIntervalSince1970)
+            try bind(attemptID.uuidString, at: 5, to: statement, operation: "save ASR checkpoint attempt id")
+            try bind(ProcessingAttemptState.running.rawValue, at: 6, to: statement, operation: "save ASR checkpoint state")
+            try bind(DictationJobState.deleting.rawValue, at: 7, to: statement, operation: "reject deleting job checkpoint")
+            try stepDone(statement, operation: "save ASR checkpoint")
+            guard sqlite3_changes(database) == 1 else {
+                throw JobPersistenceError.invalidData("ASR checkpoint rejected for attempt \(attemptID.uuidString).")
             }
         }
     }
@@ -464,16 +515,21 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 }
                 let attempt = try prepare("""
                     UPDATE attempts SET state = ?, updated_at = MAX(updated_at, ?),
-                        checkpoint_stage = COALESCE(?, checkpoint_stage), failure_message = ?
+                        checkpoint_stage = CASE
+                            WHEN checkpoint_stage = ? THEN checkpoint_stage
+                            ELSE COALESCE(?, checkpoint_stage)
+                        END,
+                        failure_message = ?
                     WHERE id = ? AND job_id = ?
                     """)
                 defer { sqlite3_finalize(attempt) }
                 try bind(attemptState.rawValue, at: 1, to: attempt, operation: "transition attempt state")
                 sqlite3_bind_double(attempt, 2, updatedAt.timeIntervalSince1970)
-                bind(checkpointStage, at: 3, to: attempt)
-                bind(failureMessage, at: 4, to: attempt)
-                try bind(attemptID.uuidString, at: 5, to: attempt, operation: "transition attempt id")
-                try bind(jobID.uuidString, at: 6, to: attempt, operation: "transition attempt job id")
+                try bind(DictationProcessingCheckpointStage.asrComplete.rawValue, at: 3, to: attempt, operation: "preserve ASR checkpoint stage")
+                bind(checkpointStage, at: 4, to: attempt)
+                bind(failureMessage, at: 5, to: attempt)
+                try bind(attemptID.uuidString, at: 6, to: attempt, operation: "transition attempt id")
+                try bind(jobID.uuidString, at: 7, to: attempt, operation: "transition attempt job id")
                 try stepDone(attempt, operation: "transition attempt")
                 guard sqlite3_changes(database) == 1 else {
                     throw JobPersistenceError.notFound(entity: "attempt for job", id: attemptID)
@@ -547,7 +603,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                     throw JobPersistenceError.notFound(entity: "job", id: jobID)
                 }
 
-                let updateAttempt = try prepare("UPDATE attempts SET state = ?, updated_at = ?, failure_message = NULL WHERE id = ? AND job_id = ?")
+                let updateAttempt = try prepare("UPDATE attempts SET state = ?, updated_at = ?, failure_message = NULL, asr_transcript = NULL, recognized_language_code = NULL WHERE id = ? AND job_id = ?")
                 defer { sqlite3_finalize(updateAttempt) }
                 try bind(ProcessingAttemptState.succeeded.rawValue, at: 1, to: updateAttempt, operation: "complete result attempt")
                 sqlite3_bind_double(updateAttempt, 2, createdAt.timeIntervalSince1970)
@@ -557,6 +613,13 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 guard sqlite3_changes(database) == 1 else {
                     throw JobPersistenceError.notFound(entity: "attempt for job", id: attemptID)
                 }
+
+                let clearCheckpoints = try prepare(
+                    "UPDATE attempts SET asr_transcript = NULL, recognized_language_code = NULL WHERE job_id = ?"
+                )
+                defer { sqlite3_finalize(clearCheckpoints) }
+                try bind(jobID.uuidString, at: 1, to: clearCheckpoints, operation: "clear superseded ASR checkpoints")
+                try stepDone(clearCheckpoints, operation: "clear superseded ASR checkpoints")
 
                 try execute("COMMIT", operation: "commit result revision")
                 return DictationResultRevision(
@@ -671,10 +734,10 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 guard sqlite3_step(statement) == SQLITE_ROW else { throw databaseError("read schema version") }
                 return Int(sqlite3_column_int(statement, 0))
             }()
-            guard version <= 4 else {
+            guard version <= 5 else {
                 throw JobPersistenceError.invalidData("Database schema version \(version) is newer than this app supports.")
             }
-            if version > 0 && version < 4 {
+            if version > 0 && version < 5 {
                 let directory = schemaMigrationBackupDirectory()
                 let backupURL = directory.appendingPathComponent("schema-v\(version)-\(UUID().uuidString).sqlite")
                 do {
@@ -785,6 +848,18 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                     PRAGMA user_version = 4;
                     COMMIT;
                     """, operation: "migrate jobs v4")
+                version = 4
+            }
+
+            if version == 4 {
+                try execute("""
+                    BEGIN IMMEDIATE;
+                    ALTER TABLE attempts ADD COLUMN asr_transcript TEXT;
+                    ALTER TABLE attempts ADD COLUMN recognized_language_code TEXT;
+                    PRAGMA user_version = 5;
+                    COMMIT;
+                    """, operation: "migrate jobs v5")
+                version = 5
             }
         }
     }
@@ -972,7 +1047,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             throw JobPersistenceError.invalidData("Malformed processing attempt row.")
         }
         let snapshot = try JSONDecoder().decode(DictationConfigurationSnapshot.self, from: snapshotData)
-        return DictationProcessingAttempt(
+        var attempt = DictationProcessingAttempt(
             id: id, jobID: jobID, pipeline: pipeline, state: state, configuration: snapshot,
             createdAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 5)),
             updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 6)),
@@ -980,10 +1055,13 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             checkpointOffset: sqlite3_column_int64(statement, 8),
             failureMessage: text(statement, column: 9)
         )
+        attempt.asrTranscript = text(statement, column: 10)
+        attempt.recognizedLanguageCode = text(statement, column: 11)
+        return attempt
     }
 
     private func readAttempt(id: UUID) throws -> DictationProcessingAttempt {
-        let statement = try prepare("SELECT id, job_id, pipeline, state, config_snapshot, created_at, updated_at, checkpoint_stage, checkpoint_offset, failure_message FROM attempts WHERE id = ?")
+        let statement = try prepare("SELECT id, job_id, pipeline, state, config_snapshot, created_at, updated_at, checkpoint_stage, checkpoint_offset, failure_message, asr_transcript, recognized_language_code FROM attempts WHERE id = ?")
         defer { sqlite3_finalize(statement) }
         try bind(id.uuidString, at: 1, to: statement, operation: "verify idempotent attempt")
         guard sqlite3_step(statement) == SQLITE_ROW else {
@@ -1010,7 +1088,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     private func insertAttempt(_ attempt: DictationProcessingAttempt) throws {
         let snapshot = try JSONEncoder().encode(attempt.configuration)
-        let statement = try prepare("INSERT INTO attempts(id, job_id, pipeline, state, config_snapshot, created_at, updated_at, checkpoint_stage, checkpoint_offset, failure_message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING")
+        let statement = try prepare("INSERT INTO attempts(id, job_id, pipeline, state, config_snapshot, created_at, updated_at, checkpoint_stage, checkpoint_offset, failure_message, asr_transcript, recognized_language_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING")
         defer { sqlite3_finalize(statement) }
         try bind(attempt.id.uuidString, at: 1, to: statement, operation: "insert attempt id")
         try bind(attempt.jobID.uuidString, at: 2, to: statement, operation: "insert attempt job id")
@@ -1022,6 +1100,8 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         bind(attempt.checkpointStage, at: 8, to: statement)
         sqlite3_bind_int64(statement, 9, attempt.checkpointOffset)
         bind(attempt.failureMessage, at: 10, to: statement)
+        bind(attempt.asrTranscript, at: 11, to: statement)
+        bind(attempt.recognizedLanguageCode, at: 12, to: statement)
         try stepDone(statement, operation: "insert attempt")
         if sqlite3_changes(database) == 0, try readAttempt(id: attempt.id) != attempt {
             throw JobPersistenceError.idempotencyConflict(entity: "attempt", id: attempt.id)
@@ -1202,7 +1282,7 @@ private enum SQLiteDatabaseSnapshot {
             throw JobPersistenceError.invalidData("Database snapshot has no schema version.")
         }
         let version = Int(sqlite3_column_int(versionStatement, 0))
-        guard version > 0, version <= 4 else {
+        guard version > 0, version <= 5 else {
             throw JobPersistenceError.invalidData("Database snapshot has unsupported schema version \(version).")
         }
     }

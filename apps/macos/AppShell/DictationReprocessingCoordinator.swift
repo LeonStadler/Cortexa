@@ -117,6 +117,10 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         }
 
         let activeTranscript = try repository.resultRevisions(jobID: jobID).first(where: \.isActive)
+        let savedASRTranscript = sourceAttempt.checkpointStage == DictationProcessingCheckpointStage.asrComplete.rawValue
+            ? sourceAttempt.asrTranscript
+            : nil
+        let canResumeTextProcessing = savedASRTranscript?.isEmpty == false
         let expectedByteCount = sourceAttempt.checkpointOffset.multipliedReportingOverflow(by: 4)
         let hasConfirmedAudio: Bool
         if !expectedByteCount.overflow, sourceAttempt.checkpointOffset > 0,
@@ -128,7 +132,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         }
         let canReprocessText = sourceAttempt.configuration.pipelineVersion > 0
             && activeTranscript != nil
-        guard hasConfirmedAudio || canReprocessText else {
+        guard hasConfirmedAudio || canResumeTextProcessing || canReprocessText else {
             throw JobPersistenceError.invalidData(
                 "Für dieses Diktat sind weder bestätigtes Audio noch ein gespeichertes Transkript verfügbar.")
         }
@@ -142,16 +146,30 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             configuration: sourceAttempt.configuration,
             createdAt: startedAt,
             updatedAt: startedAt,
-            checkpointStage: hasConfirmedAudio ? "asr" : "text",
+            checkpointStage: canResumeTextProcessing
+                ? DictationProcessingCheckpointStage.asrComplete.rawValue
+                : (hasConfirmedAudio ? "asr" : "text"),
             checkpointOffset: sourceAttempt.checkpointOffset,
             failureMessage: nil)
         try repository.beginAttempt(attempt, updatedAt: startedAt)
 
         do {
             try Task.checkCancellation()
+            if canResumeTextProcessing, let savedASRTranscript {
+                try repository.saveASRCheckpoint(
+                    attemptID: attempt.id,
+                    transcript: savedASRTranscript,
+                    recognizedLanguageCode: sourceAttempt.recognizedLanguageCode,
+                    updatedAt: Date())
+            }
             let recognition: FinalTranscript?
             var transcript: String
-            if hasConfirmedAudio {
+            let resultLanguageCode: String
+            if canResumeTextProcessing, let savedASRTranscript {
+                recognition = nil
+                transcript = textProcessor.normalize(savedASRTranscript)
+                resultLanguageCode = sourceAttempt.recognizedLanguageCode ?? sourceAttempt.configuration.languageCode
+            } else if hasConfirmedAudio {
                 try PCMJournalWAVConverter.convert(
                     journalURL: audioURL,
                     sampleCount: sourceAttempt.checkpointOffset,
@@ -172,9 +190,11 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                     configuration: config)
                 recognition = final
                 transcript = textProcessor.normalize(final.text)
+                resultLanguageCode = final.language ?? sourceAttempt.configuration.languageCode
             } else {
                 recognition = nil
                 transcript = textProcessor.normalize(activeTranscript?.transcript ?? "")
+                resultLanguageCode = sourceAttempt.configuration.languageCode
             }
             try Task.checkCancellation()
             let snapshot = sourceAttempt.configuration
@@ -215,7 +235,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             publishFinalTranscript(
                 FinalTranscriptEvent(
                     text: transcript,
-                    languageCode: recognition?.language ?? snapshot.languageCode,
+                    languageCode: recognition?.language ?? resultLanguageCode,
                     mode: sourceAttempt.pipeline == .live ? .streaming : .finalize,
                     deliveryOutcome: .historyOnlyNoTarget,
                     jobID: jobID))

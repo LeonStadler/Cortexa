@@ -25,6 +25,10 @@ public enum ProcessingAttemptState: String, Codable, Sendable {
     case cancelled
 }
 
+public enum DictationProcessingCheckpointStage: String, Codable, Sendable {
+    case asrComplete = "asr-complete"
+}
+
 public struct SnapshotSnippetRule: Codable, Equatable, Sendable {
     public let id: UUID
     public let trigger: String
@@ -272,6 +276,8 @@ public struct DictationProcessingAttempt: Equatable, Sendable {
     public var checkpointStage: String?
     public var checkpointOffset: Int64
     public var failureMessage: String?
+    public var asrTranscript: String?
+    public var recognizedLanguageCode: String?
 
     public init(
         id: UUID,
@@ -295,6 +301,8 @@ public struct DictationProcessingAttempt: Equatable, Sendable {
         self.checkpointStage = checkpointStage
         self.checkpointOffset = checkpointOffset
         self.failureMessage = failureMessage
+        self.asrTranscript = nil
+        self.recognizedLanguageCode = nil
     }
 }
 
