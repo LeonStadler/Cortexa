@@ -28,6 +28,17 @@ if [[ -n "$(git -C "${ROOT_DIR}" status --porcelain --untracked-files=all)" ]]; 
   exit 1
 fi
 
+PACKAGE_RESOLVED_FILE="${ROOT_DIR}/Package.resolved"
+PACKAGE_RESOLVED_SNAPSHOT="$(mktemp /private/tmp/cortexa-package-resolved.XXXXXX)"
+cp "${PACKAGE_RESOLVED_FILE}" "${PACKAGE_RESOLVED_SNAPSHOT}"
+restorePackageResolved() {
+  if ! cmp -s "${PACKAGE_RESOLVED_SNAPSHOT}" "${PACKAGE_RESOLVED_FILE}"; then
+    cp "${PACKAGE_RESOLVED_SNAPSHOT}" "${PACKAGE_RESOLVED_FILE}"
+  fi
+  rm -f "${PACKAGE_RESOLVED_SNAPSHOT}"
+}
+trap restorePackageResolved EXIT
+
 export CORTEXA_NATIVE_SMOKE_AUDIO
 export CORTEXA_NATIVE_SMOKE_EXPECTED
 if [[ -n "${CORTEXA_NATIVE_SMOKE_MODEL_ROOT:-}" ]]; then
