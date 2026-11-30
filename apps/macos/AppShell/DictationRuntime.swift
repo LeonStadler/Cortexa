@@ -364,6 +364,10 @@ final class DictationRuntime: @unchecked Sendable {
     private let finalTranscriptDeliveryService = FinalTranscriptDeliveryService()
     private let durableJobCoordinator: DurableDictationJobCoordinator
     private var audioArtifactCleanupInProgress = false
+    private let sessionCleanupGate = SessionCleanupGate()
+    private var latestSessionStatusID: UUID?
+    private var sessionStatusGeneration: UInt64 = 0
+    private var terminalSessionStatusID: UUID?
     private var activeReprocessJobID: UUID? { reprocessingCoordinator.activeJobID }
     private var activeReprocessTask: Task<Void, Error>? { reprocessingCoordinator.activeTask }
     private var abortInProgress = false
@@ -400,6 +404,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
     private var startTask: Task<Void, Never>?
+    private var startTaskSessionID: UUID?
     private var runtimePrepared = false
     private var latestInsertedPreview = ""
     private var stableCommitter = StreamingCommitStabilizer(stabilityThreshold: 2)
@@ -424,6 +429,7 @@ final class DictationRuntime: @unchecked Sendable {
     private var snippetMatcher: DefaultSnippetMatcher?
     private var loadedModelPath: URL?
     private var loadedConfig: ASRConfig?
+    private let asrCallbackBinding = ASRCallbackBinding()
     private var runtimePreparationTask: Task<Void, Never>?
     private var runtimePreparationGeneration: UUID?
     private var currentOptions: DictationStartOptions?
@@ -495,18 +501,27 @@ final class DictationRuntime: @unchecked Sendable {
         return try work()
     }
 
-    private func beginDurableJob(options: DictationStartOptions, runtimeMode: DictationMode) throws {
-        guard let sessionID = sessionState.snapshot().sessionID else {
+    private func beginDurableJob(
+        options: DictationStartOptions,
+        runtimeMode: DictationMode,
+        sessionID: UUID
+    ) throws {
+        guard withSessionLock({ sessionState.snapshot().sessionID == sessionID }) else {
             throw DictationRuntimeError.invalidAudioPipeline
         }
         let configuration = try makeConfigurationSnapshot(options: options)
-        let jobID = try durableJobCoordinator.begin(
-            configuration: configuration,
-            runtimeMode: runtimeMode,
-            sessionID: sessionID,
-            onFailure: { [weak self] error, jobID, sessionID in
-                self?.handleAudioJournalFailure(error, jobID: jobID, sessionID: sessionID)
-            })
+        let jobID = try withSessionLock {
+            guard sessionState.snapshot().sessionID == sessionID,
+                  !sessionCleanupGate.isActive,
+                  !abortInProgress else { throw CancellationError() }
+            return try durableJobCoordinator.begin(
+                configuration: configuration,
+                runtimeMode: runtimeMode,
+                sessionID: sessionID,
+                onFailure: { [weak self] error, jobID, sessionID in
+                    self?.handleAudioJournalFailure(error, jobID: jobID, sessionID: sessionID)
+                })
+        }
         publishDebug("journal.started job=\(jobID.uuidString)")
     }
 
@@ -543,26 +558,33 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func updateDurableState(
+        sessionID: UUID,
         jobState: DictationJobState,
         attemptState: ProcessingAttemptState,
         checkpointStage: String? = nil,
         failureMessage: String?
     ) throws {
         try durableJobCoordinator.transition(
+            sessionID: sessionID,
             jobState: jobState,
             attemptState: attemptState,
             checkpointStage: checkpointStage,
             failureMessage: failureMessage)
     }
 
-    private func persistFinalResult(_ transcript: String) throws -> UUID? {
-        try durableJobCoordinator.persistFinalResult(transcript) { [weak self] error in
+    private func persistFinalResult(_ transcript: String, sessionID: UUID) throws -> UUID? {
+        try durableJobCoordinator.persistFinalResult(transcript, sessionID: sessionID) { [weak self] error in
             self?.publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
         }
     }
 
-    private func persistASRCheckpoint(transcript: String, recognizedLanguageCode: String?) throws {
+    private func persistASRCheckpoint(
+        transcript: String,
+        recognizedLanguageCode: String?,
+        sessionID: UUID
+    ) throws {
         try durableJobCoordinator.persistASRCheckpoint(
+            sessionID: sessionID,
             transcript: transcript,
             recognizedLanguageCode: recognizedLanguageCode)
     }
@@ -644,8 +666,8 @@ final class DictationRuntime: @unchecked Sendable {
         try durableJobCoordinator.cleanupCompletedAudioJournals(policy: policy, now: now)
     }
 
-    private func discardDurableJob() throws {
-        try durableJobCoordinator.discardActiveJob { [weak self] error in
+    private func discardDurableJob(sessionID: UUID) throws {
+        try durableJobCoordinator.discardActiveJob(sessionID: sessionID) { [weak self] error in
             self?.publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
         }
     }
@@ -665,8 +687,8 @@ final class DictationRuntime: @unchecked Sendable {
         try durableJobCoordinator.flushAudioJournalBuffer()
     }
 
-    private func appendToAudioJournal(_ samples: [Float]) throws {
-        try durableJobCoordinator.appendAudio(samples)
+    private func appendToAudioJournal(_ samples: [Float], sessionID: UUID) throws {
+        try durableJobCoordinator.appendAudio(sessionID: sessionID, samples: samples)
     }
 
     private func finishAudioJournal() async throws {
@@ -705,9 +727,16 @@ final class DictationRuntime: @unchecked Sendable {
             asrConfiguration: asrConfig)
     }
 
-    private func finishJournalAndClearSession() {
-        durableJobCoordinator.finishAndClearSession { [weak self] error in
+    private func finishJournalAndClearSession(sessionID: UUID) {
+        durableJobCoordinator.finishAndClearSession(sessionID: sessionID) { [weak self] error in
             self?.publishDiagnostic("Audiojournal konnte nicht geschlossen werden: \(error.localizedDescription)")
+        }
+    }
+
+    private func ensureStartTaskActive(sessionID: UUID) throws {
+        try Task.checkCancellation()
+        guard sessionState.snapshot().sessionID == sessionID else {
+            throw CancellationError()
         }
     }
 
@@ -719,6 +748,14 @@ final class DictationRuntime: @unchecked Sendable {
     @discardableResult
     private func handleSessionEvent(_ event: SessionEvent) -> SessionEventDisposition {
         sessionState.handle(event)
+    }
+
+    @discardableResult
+    private func handleSessionEvent(_ event: SessionEvent, forSessionID sessionID: UUID) -> SessionEventDisposition {
+        withSessionLock {
+            guard sessionState.snapshot().sessionID == sessionID else { return .ignoredStaleSession }
+            return sessionState.handle(event)
+        }
     }
 
     private func updateTargetAvailability(_ target: LockedTextTarget?) {
@@ -737,11 +774,12 @@ final class DictationRuntime: @unchecked Sendable {
     func prepareRuntime() {
         cancelRuntimeUnloadTask()
         publishDebug("runtime.prepare.begin")
+        let statusGeneration = withSessionLock { sessionStatusGeneration }
 
         do {
             _ = try prepareInstalledRuntime()
         } catch {
-            publishStatus("Error")
+            publishStatus("Error", ifSessionStatusGenerationIs: statusGeneration)
             publishDiagnostic("ASR init failed: \(error.localizedDescription)")
             publishDebug("runtime.prepare.failed error=\(error.localizedDescription)")
         }
@@ -750,6 +788,7 @@ final class DictationRuntime: @unchecked Sendable {
     func prepareRuntimeIfModelAvailable() {
         cancelRuntimeUnloadTask()
         publishDebug("runtime.prepare.begin")
+        let statusGeneration = withSessionLock { sessionStatusGeneration }
 
         do {
             let runtime = try prepareInstalledRuntime()
@@ -798,7 +837,7 @@ final class DictationRuntime: @unchecked Sendable {
                         return true
                     }
                     guard didPrepareCurrentEngine else { return }
-                    self.bindEngineCallbacks()
+                    self.bindEngineCallbacks(forSessionID: nil)
                     self.publishDiagnostic("ASR runtime ready (standard model loaded).")
                     self.publishDebug("runtime.prepare.ready model=\(bootstrapModel.lastPathComponent)")
                     self.scheduleRuntimeUnloadIfNeeded()
@@ -809,7 +848,7 @@ final class DictationRuntime: @unchecked Sendable {
                         self.runtimePreparationGeneration = nil
                     }
                     engine.releaseResources()
-                    self.publishStatus("Error")
+                    self.publishStatus("Error", ifSessionStatusGenerationIs: statusGeneration)
                     self.publishDiagnostic("ASR init failed: \(error.localizedDescription)")
                     self.publishDebug("runtime.prepare.failed error=\(error.localizedDescription)")
                 }
@@ -820,7 +859,7 @@ final class DictationRuntime: @unchecked Sendable {
                 }
             }
         } catch {
-            publishStatus("Error")
+            publishStatus("Error", ifSessionStatusGenerationIs: statusGeneration)
             publishDiagnostic("ASR init failed: \(error.localizedDescription)")
             publishDebug("runtime.prepare.failed error=\(error.localizedDescription)")
         }
@@ -855,20 +894,23 @@ final class DictationRuntime: @unchecked Sendable {
         let snapshot = withSessionLock {
             let session = sessionState.snapshot()
             return (
+                sessionID: session.sessionID,
                 isStarting: isStarting(state: session.state),
                 isRunning: isRunning(state: session.state))
         }
 
         if snapshot.isStarting {
-            cancelActiveSession()
-            publishStatus("Idle")
+            guard let sessionID = snapshot.sessionID else { return }
+            cancelActiveSession(sessionID: sessionID)
+            publishStatus("Idle", forSessionID: sessionID)
             publishDiagnostic("Start wurde abgebrochen.")
             return
         }
 
         if snapshot.isRunning {
+            guard let sessionID = snapshot.sessionID else { return }
             Task {
-                await stop()
+                await stop(sessionID: sessionID)
             }
             return
         }
@@ -880,6 +922,7 @@ final class DictationRuntime: @unchecked Sendable {
         let snapshot = withSessionLock {
             let session = sessionState.snapshot()
             return (
+                sessionID: session.sessionID,
                 isStarting: isStarting(state: session.state),
                 isRunning: isRunning(state: session.state))
         }
@@ -890,8 +933,9 @@ final class DictationRuntime: @unchecked Sendable {
         }
 
         publishDebug("dictation.cancel.begin")
-        cancelActiveSession()
-        publishStatus("Idle")
+        guard let sessionID = snapshot.sessionID else { return }
+        cancelActiveSession(sessionID: sessionID)
+        publishStatus("Idle", forSessionID: sessionID)
         publishDiagnostic("Diktat wurde abgebrochen.")
         publishDebug("dictation.cancel.completed")
     }
@@ -902,12 +946,17 @@ final class DictationRuntime: @unchecked Sendable {
             return (
                 isStarting: isStarting(state: session.state),
                 isRunning: isRunning(state: session.state),
+                sessionID: session.sessionID,
                 startTask: startTask)
         }
         if snapshot.isRunning {
-            await stop()
+            if let sessionID = snapshot.sessionID {
+                await stop(sessionID: sessionID)
+            }
         } else if snapshot.isStarting {
-            cancelActiveSession()
+            if let sessionID = snapshot.sessionID {
+                cancelActiveSession(sessionID: sessionID)
+            }
             await snapshot.startTask?.value
         }
         await waitForJournalFinish()
@@ -919,29 +968,38 @@ final class DictationRuntime: @unchecked Sendable {
             return (
                 isStarting: isStarting(state: session.state),
                 isRunning: isRunning(state: session.state),
+                sessionID: session.sessionID,
                 startTask: startTask)
         }
         if snapshot.isStarting || snapshot.isRunning {
-            cancelActiveSession()
+            if let sessionID = snapshot.sessionID {
+                cancelActiveSession(sessionID: sessionID)
+            }
             await snapshot.startTask?.value
         }
         await waitForJournalFinish()
     }
 
-    private func cancelActiveSession() {
+    private func cancelActiveSession(sessionID: UUID) {
+        let cancellation = withSessionLock { () -> (Task<Void, Never>?, Bool) in
+            guard sessionState.snapshot().sessionID == sessionID else { return (nil, false) }
+            _ = sessionState.handle(.cancelRequested(sessionID: sessionID))
+            return (startTask, true)
+        }
+        guard cancellation.1 else { return }
         invalidateLiveInsertionTasks()
         drainLiveInsertionQueue()
-        let pendingStartTask = withSessionLock { startTask }
+        let pendingStartTask = cancellation.0
         pendingStartTask?.cancel()
         speechRecognitionEngine.cancelStreaming()
-        if let sessionID = sessionState.snapshot().sessionID {
-            _ = handleSessionEvent(.cancelRequested(sessionID: sessionID))
-        }
         do {
             try updateDurableState(
+                sessionID: sessionID,
                 jobState: .interrupted,
                 attemptState: .interrupted,
                 failureMessage: nil)
+        } catch is CancellationError {
+            // The durable job belongs to a different session.
         } catch {
             publishDiagnostic("Diktatstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
         }
@@ -956,70 +1014,56 @@ final class DictationRuntime: @unchecked Sendable {
         } catch {
             publishDiagnostic("Gesichertes Audio konnte nicht vollständig geschrieben werden: \(error.localizedDescription)")
         }
-        cleanupSession()
-        if pendingStartTask == nil {
-            finishJournalAndClearSession()
+        if cleanupSession(sessionID: sessionID), pendingStartTask == nil {
+            finishJournalAndClearSession(sessionID: sessionID)
         }
     }
 
-    func start(options: DictationStartOptions) {
-        publishDebug(
-            "dictation.start.requested mode=\(options.mode == .streaming ? "streaming" : "finalize") language=\(options.language.rawValue) translation=\(options.translationOutput.rawValue) performance=\(options.performance.rawValue)"
-        )
-        let startDecision = withSessionLock { () -> (String?, Task<Void, Error>?) in
-            let sessionSnapshot = sessionState.snapshot()
-            if audioArtifactCleanupInProgress {
-                return ("Die lokale Wiederherstellung wird noch vorbereitet. Bitte kurz warten.", nil)
-            }
-            if isRunning(state: sessionSnapshot.state) {
-                return (DictationRuntimeError.alreadyRunning.localizedDescription, nil)
-            }
-            if isStarting(state: sessionSnapshot.state) {
-                return ("Diktat startet bereits.", nil)
-            }
-            let sessionID = UUID()
-            let mode: SessionMode = options.mode == .streaming ? .streamingInsert : .finalizeInsert
-            guard sessionState.handle(.startRequested(sessionID: sessionID, mode: mode)) == .applied else {
-                return ("Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden.", nil)
-            }
-            return (nil, activeReprocessTask)
-        }
-
-        if let startPermissionMessage = startDecision.0 {
-            publishDiagnostic(startPermissionMessage)
-            return
-        }
-
-        startDecision.1?.cancel()
-
-        cancelRuntimeUnloadTask()
-
-        startTask = Task { [weak self] in
+    private func makeStartTask(
+        sessionID: UUID,
+        options: DictationStartOptions,
+        reprocessTask: Task<Void, Error>?
+    ) -> Task<Void, Never> {
+        Task { [weak self] in
             guard let self else { return }
             defer {
                 self.withSessionLock {
+                    guard self.startTaskSessionID == sessionID else { return }
                     self.startTask = nil
+                    self.startTaskSessionID = nil
                 }
             }
 
-            if let reprocessTask = startDecision.1 {
+            guard !Task.isCancelled,
+                  self.sessionState.snapshot().sessionID == sessionID else {
+                finishJournalAndClearSession(sessionID: sessionID)
+                return
+            }
+            if let reprocessTask {
                 _ = try? await reprocessTask.value
             }
             await self.waitForJournalFinish()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled,
+                  self.sessionState.snapshot().sessionID == sessionID else {
+                finishJournalAndClearSession(sessionID: sessionID)
+                return
+            }
             let micGranted = await requestMicrophonePermission()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled,
+                  self.sessionState.snapshot().sessionID == sessionID else {
+                finishJournalAndClearSession(sessionID: sessionID)
+                return
+            }
             publishPermissionInteractionFinished()
             self.publishDebug("permissions.microphone granted=\(micGranted)")
             guard micGranted else {
-                if let sessionID = self.sessionState.snapshot().sessionID {
-                    _ = handleSessionEvent(
-                        .permissionChanged(sessionID: sessionID, granted: false))
-                }
-                publishStatus("Error")
+                guard handleSessionEvent(
+                    .permissionChanged(sessionID: sessionID, granted: false),
+                    forSessionID: sessionID) == .applied else { return }
+                publishStatus("Error", forSessionID: sessionID)
                 publishDiagnostic(
                     DictationRuntimeError.microphonePermissionDenied.localizedDescription)
-                self.sessionState.reset()
+                cleanupSession(sessionID: sessionID)
                 return
             }
 
@@ -1034,20 +1078,26 @@ final class DictationRuntime: @unchecked Sendable {
                 publishDebug(
                     "permissions.accessibility granted=\(accessibilityGranted) requiresDirectInsertion=\(requiresDirectInsertion)"
                 )
-                accessibilityPermissionGranted = accessibilityGranted
+                withSessionLock {
+                    guard self.sessionState.snapshot().sessionID == sessionID else { return }
+                    self.accessibilityPermissionGranted = accessibilityGranted
+                }
 
                 let modelRequiresOfflineTranscription =
                     options.selectedVoiceProviderID == VoiceProviderID.nvidiaParakeet.rawValue
                 let requestedMode: DictationMode = modelRequiresOfflineTranscription
                     ? .finalize : options.mode
                 let effectiveMode: DictationMode = accessibilityGranted ? requestedMode : .finalize
-                if let sessionID = self.sessionState.snapshot().sessionID {
-                    let mode: SessionMode = effectiveMode == .streaming
-                        ? .streamingInsert : .finalizeInsert
-                    _ = handleSessionEvent(.modeResolved(sessionID: sessionID, mode: mode))
-                }
-                try await configureEngine(for: options, runtimeMode: effectiveMode)
-                guard !Task.isCancelled else { return }
+                let mode: SessionMode = effectiveMode == .streaming
+                    ? .streamingInsert : .finalizeInsert
+                guard handleSessionEvent(
+                    .modeResolved(sessionID: sessionID, mode: mode),
+                    forSessionID: sessionID) == .applied else { throw CancellationError() }
+                try await configureEngine(
+                    for: options,
+                    runtimeMode: effectiveMode,
+                    sessionID: sessionID)
+                try ensureStartTaskActive(sessionID: sessionID)
 
                 if accessibilityGranted {
                     var lockedTarget = try? captureFocusedTextTarget()
@@ -1055,20 +1105,14 @@ final class DictationRuntime: @unchecked Sendable {
                         lockedTarget = resolveAvailableTextTarget()
                     }
                     withSessionLock {
+                        guard self.sessionState.snapshot().sessionID == sessionID else { return }
                         self.target = lockedTarget
                         let sessionSnapshot = self.sessionState.snapshot()
-                        if let sessionID = sessionSnapshot.sessionID {
-                            let bindingID = lockedTarget == nil
-                                ? nil : (sessionSnapshot.targetBindingID ?? UUID())
-                            _ = self.sessionState.handle(
-                                .targetAvailabilityChanged(
-                                    sessionID: sessionID, bindingID: bindingID))
-                        }
-                        if lockedTarget != nil {
-                            self.waitingForInsertionTarget = false
-                        } else {
-                            self.waitingForInsertionTarget = true
-                        }
+                        let bindingID = lockedTarget == nil
+                            ? nil : (sessionSnapshot.targetBindingID ?? UUID())
+                        _ = self.sessionState.handle(
+                            .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID))
+                        self.waitingForInsertionTarget = lockedTarget == nil
                     }
                     if lockedTarget == nil {
                         publishDiagnostic(
@@ -1078,11 +1122,10 @@ final class DictationRuntime: @unchecked Sendable {
                     }
                 } else {
                     withSessionLock {
+                        guard self.sessionState.snapshot().sessionID == sessionID else { return }
                         self.target = nil
-                        if let sessionID = self.sessionState.snapshot().sessionID {
-                            _ = self.sessionState.handle(
-                                .targetAvailabilityChanged(sessionID: sessionID, bindingID: nil))
-                        }
+                        _ = self.sessionState.handle(
+                            .targetAvailabilityChanged(sessionID: sessionID, bindingID: nil))
                         self.waitingForInsertionTarget = false
                     }
                     if requiresDirectInsertion {
@@ -1092,6 +1135,7 @@ final class DictationRuntime: @unchecked Sendable {
                     }
                 }
                 withSessionLock {
+                    guard self.sessionState.snapshot().sessionID == sessionID else { return }
                     self.runningLocale = options.language.locale
                     self.currentOptions = options
                     self.pausedMediaAppIdentifiers.removeAll()
@@ -1106,29 +1150,27 @@ final class DictationRuntime: @unchecked Sendable {
                     self.snippetMatcher = DefaultSnippetMatcher(rules: options.snippetRules)
                 }
 
-                try Task.checkCancellation()
-                try beginDurableJob(options: options, runtimeMode: effectiveMode)
-                try Task.checkCancellation()
+                try ensureStartTaskActive(sessionID: sessionID)
+                try beginDurableJob(options: options, runtimeMode: effectiveMode, sessionID: sessionID)
+                try ensureStartTaskActive(sessionID: sessionID)
                 try speechRecognitionEngine.startStreamingForFileTranscription()
-                try Task.checkCancellation()
+                try ensureStartTaskActive(sessionID: sessionID)
                 processQueue.sync { self.durableJobCoordinator.clearAudioJournalBuffer() }
                 if options.muteMusicWhileDictating {
                     pauseMediaPlaybackBestEffort()
                 }
                 try startAudioCapture()
-                try Task.checkCancellation()
+                try ensureStartTaskActive(sessionID: sessionID)
                 publishDebug(
                     "dictation.start.ready effectiveMode=\(effectiveMode == .streaming ? "streaming" : "finalize")"
                 )
 
                 withSessionLock {
-                    if let sessionID = self.sessionState.snapshot().sessionID {
-                        _ = self.sessionState.handle(
-                            .recordingStarted(sessionID: sessionID))
-                    }
+                    guard self.sessionState.snapshot().sessionID == sessionID else { return }
+                    _ = self.sessionState.handle(.recordingStarted(sessionID: sessionID))
                 }
                 publishSessionActivity(true)
-                publishStatus("Recording")
+                publishStatus("Recording", forSessionID: sessionID)
                 playSoundFeedback(.started, settings: options.soundFeedback)
                 let modeText = effectiveMode == .streaming ? "Streaming Insert" : "Finalize Insert"
                 let translationText =
@@ -1136,6 +1178,10 @@ final class DictationRuntime: @unchecked Sendable {
                 publishDiagnostic(
                     "Recording (\(modeText), \(options.language.displayName)\(translationText))")
             } catch is CancellationError {
+                guard self.sessionState.snapshot().sessionID == sessionID else {
+                    finishJournalAndClearSession(sessionID: sessionID)
+                    return
+                }
                 do {
                     try stopAudioCapture()
                 } catch {
@@ -1143,19 +1189,63 @@ final class DictationRuntime: @unchecked Sendable {
                 }
                 do {
                     try updateDurableState(
+                        sessionID: sessionID,
                         jobState: .interrupted,
                         attemptState: .interrupted,
                         failureMessage: nil)
                 } catch {
                     publishDiagnostic("Abbruchstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
                 }
-                cleanupSession()
-                finishJournalAndClearSession()
-                return
+                cleanupSession(sessionID: sessionID)
+                finishJournalAndClearSession(sessionID: sessionID)
             } catch {
-                abortSession(reason: "Start failed: \(error.localizedDescription)")
+                abortSession(
+                    reason: "Start failed: \(error.localizedDescription)",
+                    requiredActiveSession: sessionID)
             }
         }
+    }
+
+    func start(options: DictationStartOptions) {
+        publishDebug(
+            "dictation.start.requested mode=\(options.mode == .streaming ? "streaming" : "finalize") language=\(options.language.rawValue) translation=\(options.translationOutput.rawValue) performance=\(options.performance.rawValue)"
+        )
+        cancelRuntimeUnloadTask()
+        let startDecision = withSessionLock { () -> (String?, Task<Void, Error>?) in
+            let sessionSnapshot = sessionState.snapshot()
+            if audioArtifactCleanupInProgress || sessionCleanupGate.isActive || abortInProgress {
+                return ("Die lokale Wiederherstellung wird noch vorbereitet. Bitte kurz warten.", nil)
+            }
+            if isRunning(state: sessionSnapshot.state) {
+                return (DictationRuntimeError.alreadyRunning.localizedDescription, nil)
+            }
+            if isStarting(state: sessionSnapshot.state) {
+                return ("Diktat startet bereits.", nil)
+            }
+            let sessionID = UUID()
+            let mode: SessionMode = options.mode == .streaming ? .streamingInsert : .finalizeInsert
+            guard sessionState.handle(.startRequested(sessionID: sessionID, mode: mode)) == .applied else {
+                return ("Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden.", nil)
+            }
+            asrCallbackBinding.invalidate()
+            latestSessionStatusID = sessionID
+            sessionStatusGeneration &+= 1
+            terminalSessionStatusID = nil
+            let reprocessTask = activeReprocessTask
+            startTask = makeStartTask(
+                sessionID: sessionID,
+                options: options,
+                reprocessTask: reprocessTask)
+            startTaskSessionID = sessionID
+            return (nil, reprocessTask)
+        }
+
+        if let startPermissionMessage = startDecision.0 {
+            publishDiagnostic(startPermissionMessage)
+            return
+        }
+
+        startDecision.1?.cancel()
     }
 
     func stop() async {
@@ -1164,14 +1254,22 @@ final class DictationRuntime: @unchecked Sendable {
             publishDiagnostic(DictationRuntimeError.notRunning.localizedDescription)
             return
         }
+        await stop(sessionID: sessionID)
+    }
+
+    private func stop(sessionID: UUID) async {
+        let sessionSnapshot = sessionState.snapshot()
+        guard sessionSnapshot.sessionID == sessionID,
+              isRunning(state: sessionSnapshot.state) else { return }
 
         do {
             publishDebug("dictation.stop.begin")
-            guard handleSessionEvent(.stopRequested(sessionID: sessionID)) == .applied else { return }
+            guard handleSessionEvent(.stopRequested(sessionID: sessionID), forSessionID: sessionID) == .applied else { return }
             try stopAudioCapture()
             try await finishAudioJournal()
             try ensureSessionActive(sessionID)
             try updateDurableState(
+                sessionID: sessionID,
                 jobState: .processing,
                 attemptState: .running,
                 checkpointStage: "audio-ready",
@@ -1181,7 +1279,8 @@ final class DictationRuntime: @unchecked Sendable {
             let detectedLanguageCode = resolvedLanguageCode(from: final)
             try persistASRCheckpoint(
                 transcript: final.text,
-                recognizedLanguageCode: detectedLanguageCode)
+                recognizedLanguageCode: detectedLanguageCode,
+                sessionID: sessionID)
             insertionQueue.sync {}
             await waitForLiveInsertionTasks()
             try ensureSessionActive(sessionID)
@@ -1197,28 +1296,26 @@ final class DictationRuntime: @unchecked Sendable {
                 aiDisabledReason: "Final AI processing is skipped while live insertion is active.")
             try ensureSessionActive(sessionID)
             let finalText = finalProcessing.transcript
-            if let sessionID = withSessionLock({ sessionState.snapshot().sessionID }) {
-                _ = handleSessionEvent(.finalSegment(sessionID: sessionID, text: finalText))
-            }
+            _ = handleSessionEvent(.finalSegment(sessionID: sessionID, text: finalText), forSessionID: sessionID)
 
             if shouldDiscardTranscript(finalText) {
-                try discardDurableJob()
+                try discardDurableJob(sessionID: sessionID)
                 publishTranscript("")
-                publishStatus("Idle")
+                publishStatus("Idle", forSessionID: sessionID)
                 publishDiagnostic(
                     "Kein verwertbares Sprachsignal erkannt. Das Transkript wurde verworfen.")
                 playSoundFeedback(
                     .stopped, settings: withSessionLock { currentOptions?.soundFeedback })
-                finishSessionDelivery(.historyOnlyNoTarget)
-                cleanupSession()
+                finishSessionDelivery(.historyOnlyNoTarget, sessionID: sessionID)
+                cleanupSession(sessionID: sessionID)
                 return
             }
 
             try ensureSessionActive(sessionID)
-            let durableJobID = try persistFinalResult(finalText)
+            let durableJobID = try persistFinalResult(finalText, sessionID: sessionID)
             let deliveryOutcome = await deliverFinalText(finalText)
             try ensureSessionActive(sessionID)
-            finishSessionDelivery(deliveryOutcome)
+            finishSessionDelivery(deliveryOutcome, sessionID: sessionID)
 
             publishTranscript(finalText)
             emitProcessingDiagnosticIfNeeded(finalProcessing.outcome, stage: .final)
@@ -1237,7 +1334,7 @@ final class DictationRuntime: @unchecked Sendable {
                     jobID: durableJobID
                 )
             )
-            publishStatus("Idle")
+            publishStatus("Idle", forSessionID: sessionID)
             publishDiagnostic("Letztes Transkript verarbeitet.")
             playSoundFeedback(.stopped, settings: withSessionLock { currentOptions?.soundFeedback })
             publishDebug(
@@ -1248,38 +1345,41 @@ final class DictationRuntime: @unchecked Sendable {
             if error is CancellationError {
                 do {
                     try updateDurableState(
+                        sessionID: sessionID,
                         jobState: .interrupted,
                         attemptState: .interrupted,
                         failureMessage: nil)
                 } catch {
                     publishDiagnostic("Abbruchstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
                 }
-                cleanupSession()
-                finishJournalAndClearSession()
+                cleanupSession(sessionID: sessionID)
+                finishJournalAndClearSession(sessionID: sessionID)
                 return
             }
-            if let sessionID = withSessionLock({ sessionState.snapshot().sessionID }) {
-                _ = handleSessionEvent(
-                    .sessionFailed(sessionID: sessionID, reason: error.localizedDescription))
-            }
+            _ = handleSessionEvent(
+                .sessionFailed(sessionID: sessionID, reason: error.localizedDescription),
+                forSessionID: sessionID)
             do {
                 try updateDurableState(
+                    sessionID: sessionID,
                     jobState: .failed,
                     attemptState: .failed,
                     failureMessage: error.localizedDescription)
             } catch {
                 publishDiagnostic("Fehlerstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
             }
-            if recoverTranscriptAfterStopFailure(error) {
-                cleanupSession()
-                finishJournalAndClearSession()
+            if recoverTranscriptAfterStopFailure(error, sessionID: sessionID) {
+                cleanupSession(sessionID: sessionID)
+                finishJournalAndClearSession(sessionID: sessionID)
                 return
             }
-            abortSession(reason: "Stop failed: \(error.localizedDescription)")
+            abortSession(
+                reason: "Stop failed: \(error.localizedDescription)",
+                requiredActiveSession: sessionID)
             return
         }
 
-        cleanupSession()
+        cleanupSession(sessionID: sessionID)
     }
 
     private func ensureSessionActive(_ sessionID: UUID) throws {
@@ -1319,13 +1419,15 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    private func handlePartialText(_ partial: PartialTranscript) {
+    private func handlePartialText(_ partial: PartialTranscript, sessionID: UUID) {
         let sessionSnapshot = sessionState.snapshot()
-        guard isRunning(state: sessionSnapshot.state),
-              runningMode(sessionSnapshot.mode) == .streaming,
-              let sessionID = sessionSnapshot.sessionID
+        guard sessionSnapshot.sessionID == sessionID,
+              isRunning(state: sessionSnapshot.state),
+              runningMode(sessionSnapshot.mode) == .streaming
         else { return }
-        guard handleSessionEvent(.partialSegment(sessionID: sessionID, text: partial.text)) == .applied else {
+        guard handleSessionEvent(
+            .partialSegment(sessionID: sessionID, text: partial.text),
+            forSessionID: sessionID) == .applied else {
             return
         }
         let runtimeSnapshot = withSessionLock { () -> (
@@ -1575,7 +1677,7 @@ final class DictationRuntime: @unchecked Sendable {
             guard let self else { return }
             self.processQueue.sync {
                 guard self.sessionState.snapshot().sessionID == sessionID else { return }
-                self.handleAudioSamples(chunk.pcm16kMonoFloat)
+                self.handleAudioSamples(chunk.pcm16kMonoFloat, sessionID: sessionID)
             }
         }
         audioCaptureService.onInterruption = { [weak self] event in
@@ -1586,7 +1688,11 @@ final class DictationRuntime: @unchecked Sendable {
             case .routeChanged(let message): reason = message
             }
             Task { [weak self] in
-                self?.abortSession(
+                guard let self else { return }
+                _ = self.handleSessionEvent(
+                    .audioInterrupted(sessionID: sessionID, reason: reason),
+                    forSessionID: sessionID)
+                self.abortSession(
                     reason: "Audioaufnahme fehlgeschlagen: \(reason)",
                     requiredActiveSession: sessionID)
             }
@@ -1600,18 +1706,19 @@ final class DictationRuntime: @unchecked Sendable {
         publishDebug("audio.capture.stopped")
     }
 
-    private func handleAudioSamples(_ audioSamples: [Float]) {
+    private func handleAudioSamples(_ audioSamples: [Float], sessionID: UUID) {
         let sessionSnapshot = sessionState.snapshot()
+        guard sessionSnapshot.sessionID == sessionID else { return }
         let isCurrentlyRunning = isRunning(state: sessionSnapshot.state)
         guard !audioSamples.isEmpty else { return }
         if durableJobCoordinator.isAudioJournalOpen {
             do {
-                try appendToAudioJournal(audioSamples)
+                try appendToAudioJournal(audioSamples, sessionID: sessionID)
             } catch {
                 Task { [weak self] in
                     self?.abortSession(
                         reason: "Audio journal could not accept captured audio: \(error.localizedDescription)",
-                        requiredActiveSession: sessionSnapshot.sessionID)
+                        requiredActiveSession: sessionID)
                 }
                 return
             }
@@ -1632,16 +1739,13 @@ final class DictationRuntime: @unchecked Sendable {
             return
         }
         do {
-            if let sessionID = withSessionLock({ sessionState.snapshot().sessionID }) {
-                _ = handleSessionEvent(.audioChunk(sessionID: sessionID))
-            }
+            _ = handleSessionEvent(.audioChunk(sessionID: sessionID), forSessionID: sessionID)
             try speechRecognitionEngine.pushAudioPCM16kMono(
                 processed.samples, frameCount: processed.samples.count)
         } catch {
-            if let sessionID = withSessionLock({ sessionState.snapshot().sessionID }) {
-                _ = handleSessionEvent(
-                    .audioInterrupted(sessionID: sessionID, reason: error.localizedDescription))
-            }
+            _ = handleSessionEvent(
+                .audioInterrupted(sessionID: sessionID, reason: error.localizedDescription),
+                forSessionID: sessionID)
             Task { [weak self] in
                 self?.abortSession(
                     reason: "Audio push failed: \(error.localizedDescription)",
@@ -1874,7 +1978,11 @@ final class DictationRuntime: @unchecked Sendable {
         streamingTextInsertionService.copyTranscriptToClipboard(text)
     }
 
-    private func configureEngine(for options: DictationStartOptions, runtimeMode: DictationMode)
+    private func configureEngine(
+        for options: DictationStartOptions,
+        runtimeMode: DictationMode,
+        sessionID: UUID
+    )
         async throws
     {
         let pendingPreparation = withSessionLock { runtimePreparationTask }
@@ -1885,7 +1993,7 @@ final class DictationRuntime: @unchecked Sendable {
             id: options.selectedVoiceModelID,
             includeParakeet: true
         ), try SpeechRecognitionEngineFactory.backend(for: selectedDescriptor) == .fluidAudio {
-            try await configureFluidEngine(options: options, runtimeMode: runtimeMode)
+            try await configureFluidEngine(options: options, runtimeMode: runtimeMode, sessionID: sessionID)
             return
         }
         let runtime = try BundledWhisperRuntimeInstaller.syncRuntimeCLIOnly(
@@ -1916,36 +2024,67 @@ final class DictationRuntime: @unchecked Sendable {
         let config = resolution.asrConfiguration
 
         if loadedModelPath == modelURL, loadedConfig == config {
+            bindEngineCallbacks(forSessionID: sessionID)
             publishDebug("engine.configure.reuse model=\(modelURL.lastPathComponent)")
             return
         }
 
         if loadedConfig?.backend != nil, loadedConfig?.backend != config.backend {
+            invalidateASRCallbacks()
             speechRecognitionEngine.releaseResources()
             speechRecognitionEngine = SpeechRecognitionEngineFactory.make(for: config.backend)
-            bindEngineCallbacks()
         }
         try await speechRecognitionEngine.prepare(modelAt: modelURL, config: config)
+        try ensureStartTaskActive(sessionID: sessionID)
         loadedModelPath = modelURL
         loadedConfig = config
         withSessionLock { runtimePrepared = true }
+        bindEngineCallbacks(forSessionID: sessionID)
         publishDebug(
             "engine.configure.loaded model=\(modelURL.lastPathComponent) latency=\(config.latencyProfile.rawValue) threads=\(config.threadCount) beam=\(config.beamSize) chunkMs=\(config.chunkMilliseconds)"
         )
     }
 
-    private func bindEngineCallbacks() {
-        speechRecognitionEngine.onPartial = { [weak self] partial in self?.handlePartialText(partial) }
-        speechRecognitionEngine.onFailure = { [weak self] error in
-            guard let self,
-                  let sessionID = self.sessionState.snapshot().sessionID
-            else { return }
+    private func bindEngineCallbacks(forSessionID sessionID: UUID?) {
+        let engine = withSessionLock { speechRecognitionEngine }
+        let generation = asrCallbackBinding.bind(engine: engine, sessionID: sessionID)
+        engine.onPartial = { [weak self, weak engine] partial in
+            guard let self, let engine,
+                  self.isCurrentASRCallback(generation, sessionID: sessionID, engine: engine),
+                  let sessionID else { return }
+            self.handlePartialText(partial, sessionID: sessionID)
+        }
+        engine.onFailure = { [weak self, weak engine] error in
+            guard let self, let engine, let sessionID,
+                  self.isCurrentASRCallback(generation, sessionID: sessionID, engine: engine) else { return }
             self.abortSession(
                 reason: "Live transcription failed: \(error.localizedDescription)",
                 requiredActiveSession: sessionID)
         }
-        speechRecognitionEngine.onDiagnostic = { [weak self] diagnostic in
-            self?.publishDebug(diagnostic)
+        engine.onDiagnostic = { [weak self, weak engine] diagnostic in
+            guard let self, let engine,
+                  self.isCurrentASRCallback(generation, sessionID: sessionID, engine: engine) else { return }
+            self.publishDebug(diagnostic)
+        }
+    }
+
+    private func invalidateASRCallbacks() {
+        asrCallbackBinding.invalidate()
+    }
+
+    private func isCurrentASRCallback(
+        _ generation: UInt64,
+        sessionID: UUID?,
+        engine: SpeechRecognitionEngine
+    ) -> Bool {
+        guard asrCallbackBinding.accepts(
+            generation: generation,
+            sessionID: sessionID,
+            engine: engine) else { return false }
+        return withSessionLock {
+            guard speechRecognitionEngine === engine else { return false }
+            guard let sessionID else { return true }
+            return sessionState.snapshot().sessionID == sessionID
         }
     }
 
@@ -1960,16 +2099,21 @@ final class DictationRuntime: @unchecked Sendable {
             throw ASREngineError.backendUnavailable("Stop dictation before removing the active model.")
         }
         cancelRuntimeUnloadTask()
+        invalidateASRCallbacks()
         speechRecognitionEngine.releaseResources()
         speechRecognitionEngine = SpeechRecognitionEngineFactory.make(
             for: loadedConfig?.backend ?? .whisperCpp)
-        bindEngineCallbacks()
+        bindEngineCallbacks(forSessionID: nil)
         loadedModelPath = nil
         loadedConfig = nil
         runtimePrepared = false
     }
 
-    private func configureFluidEngine(options: DictationStartOptions, runtimeMode: DictationMode) async throws {
+    private func configureFluidEngine(
+        options: DictationStartOptions,
+        runtimeMode: DictationMode,
+        sessionID: UUID
+    ) async throws {
         guard let descriptor = LocalVoiceModelCatalog.model(id: options.selectedVoiceModelID, includeParakeet: true),
               descriptor.localFileName != nil,
               try SpeechRecognitionEngineFactory.backend(for: descriptor) == .fluidAudio
@@ -1981,22 +2125,26 @@ final class DictationRuntime: @unchecked Sendable {
         let config = ASRConfig(languageHint: options.language.asrHint, initialPrompt: nil,
             translationMode: .original, modelID: descriptor.id, backend: .fluidAudio,
             latencyProfile: runtimeMode == .streaming ? .streaming : .quality)
-        if loadedModelPath == url, loadedConfig == config { return }
-        publishStatus("Preparing speech model")
+        if loadedModelPath == url, loadedConfig == config {
+            bindEngineCallbacks(forSessionID: sessionID)
+            return
+        }
+        publishStatus("Preparing speech model", forSessionID: sessionID)
         publishDiagnostic("Preparing speech model for the Neural Engine. The first preparation can take several minutes.")
         let engine = try SpeechRecognitionEngineFactory.make(for: descriptor)
         do {
             try await Task.detached {
                 try await engine.prepare(modelAt: url, config: config)
             }.value
-            try Task.checkCancellation()
+            try ensureStartTaskActive(sessionID: sessionID)
         } catch {
             engine.releaseResources()
             throw error
         }
+        invalidateASRCallbacks()
         speechRecognitionEngine.releaseResources()
         speechRecognitionEngine = engine
-        bindEngineCallbacks()
+        bindEngineCallbacks(forSessionID: sessionID)
         loadedModelPath = url
         loadedConfig = config
         withSessionLock { runtimePrepared = true }
@@ -2268,17 +2416,37 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    private func cleanupSession() {
+    @discardableResult
+    private func cleanupSession(sessionID: UUID) -> Bool {
+        let claimed = withSessionLock { () -> Bool in
+            guard sessionState.snapshot().sessionID == sessionID,
+                  sessionCleanupGate.claim(sessionID: sessionID) else { return false }
+            asrCallbackBinding.invalidate()
+            if terminalSessionStatusID != sessionID {
+                sessionStatusGeneration &+= 1
+                terminalSessionStatusID = sessionID
+            }
+            return true
+        }
+        guard claimed else { return false }
         publishDebug("dictation.cleanup.begin")
         do {
             try stopAudioCapture()
         } catch {
             publishDiagnostic("Audioaufnahme konnte beim Aufräumen nicht vollständig abgeschlossen werden: \(error.localizedDescription)")
         }
-        let tasksToCancel = withSessionLock { () -> (Task<Void, Never>?, Task<Void, Never>?, UInt64) in
+        processQueue.sync {}
+        _ = sessionCleanupGate.registerJournalFinish(sessionID: sessionID) {
+            finishJournalAndClearSession(sessionID: sessionID)
+        }
+        let tasksToCancel = withSessionLock { () -> (Task<Void, Never>?, Task<Void, Never>?, UInt64)? in
+            guard sessionState.snapshot().sessionID == sessionID else { return nil }
             let startTask = self.startTask
             let pendingTask = self.pendingStreamingInsertionTask
-            self.startTask = nil
+            if self.startTaskSessionID == sessionID {
+                self.startTask = nil
+                self.startTaskSessionID = nil
+            }
             self.sessionState.reset()
             self.currentOptions = nil
             self.target = nil
@@ -2299,6 +2467,10 @@ final class DictationRuntime: @unchecked Sendable {
             self.accessibilityPermissionGranted = false
             return (startTask, pendingTask, liveInsertionGeneration)
         }
+        guard let tasksToCancel else {
+            _ = sessionCleanupGate.release(sessionID: sessionID)
+            return false
+        }
         tasksToCancel.0?.cancel()
         tasksToCancel.1?.cancel()
         notifyLiveCoordinatorOfInvalidation(before: tasksToCancel.2)
@@ -2308,8 +2480,9 @@ final class DictationRuntime: @unchecked Sendable {
         stableCommitter.reset()
         publishSessionActivity(false)
         scheduleRuntimeUnloadIfNeeded()
-        withSessionLock { abortInProgress = false }
+        _ = sessionCleanupGate.release(sessionID: sessionID)
         publishDebug("dictation.cleanup.end")
+        return true
     }
 
     private func isTransientAILiveFailure(reason: String) -> Bool {
@@ -2321,26 +2494,30 @@ final class DictationRuntime: @unchecked Sendable {
             || lowered.contains("network")
     }
 
-    private func recoverTranscriptAfterStopFailure(_ error: Error) -> Bool {
-        let recoverySnapshot = withSessionLock { () -> (mode: DictationMode?, text: String, languageCode: String) in
+    private func recoverTranscriptAfterStopFailure(_ error: Error, sessionID: UUID) -> Bool {
+        let recoverySnapshot = withSessionLock { () -> (mode: DictationMode?, text: String, languageCode: String, sessionID: UUID?) in
             let session = sessionState.snapshot()
             return (
                 mode: runningMode(session.mode),
                 text: latestInsertedPreview.trimmingCharacters(in: .whitespacesAndNewlines),
-                languageCode: currentOptions?.language.rawValue ?? "auto"
+                languageCode: currentOptions?.language.rawValue ?? "auto",
+                sessionID: session.sessionID
             )
         }
 
-        guard recoverySnapshot.mode == .streaming, !recoverySnapshot.text.isEmpty else {
+        guard recoverySnapshot.sessionID == sessionID,
+              recoverySnapshot.mode == .streaming, !recoverySnapshot.text.isEmpty else {
             return false
         }
 
         var durableJobID: UUID?
         do {
-            durableJobID = try persistFinalResult(recoverySnapshot.text)
+            durableJobID = try persistFinalResult(recoverySnapshot.text, sessionID: sessionID)
         } catch {
             publishDiagnostic("Geretteter Text konnte nicht in SQLite gesichert werden: \(error.localizedDescription)")
-            durableJobID = withSessionLock { activeJobID }
+            durableJobID = withSessionLock {
+                sessionState.snapshot().sessionID == sessionID ? activeJobID : nil
+            }
         }
 
         publishTranscript(recoverySnapshot.text)
@@ -2353,7 +2530,7 @@ final class DictationRuntime: @unchecked Sendable {
                 jobID: durableJobID
             )
         )
-        publishStatus("Idle")
+        publishStatus("Idle", forSessionID: sessionID)
         publishDiagnostic(
             "ASR-Finalisierung fehlgeschlagen. Letzter stabiler Live-Text wurde in der History gesichert."
         )
@@ -2483,9 +2660,10 @@ final class DictationRuntime: @unchecked Sendable {
             return
         }
 
+        invalidateASRCallbacks()
         speechRecognitionEngine.releaseResources()
         speechRecognitionEngine = SpeechRecognitionEngineFactory.make(for: .whisperCpp)
-        bindEngineCallbacks()
+        bindEngineCallbacks(forSessionID: nil)
         publishDiagnostic(
             "ASR runtime war im Leerlauf zu lange inaktiv und wird beim nächsten Start neu geladen."
         )
@@ -2497,29 +2675,31 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func abortSession(reason: String, requiredActiveSession: UUID?) {
-        let shouldAbort = withSessionLock { () -> Bool in
-            guard !abortInProgress else { return false }
+        let abortSessionID = withSessionLock { () -> UUID? in
+            guard !abortInProgress, !sessionCleanupGate.isActive else { return nil }
             let session = sessionState.snapshot()
             if let requiredActiveSession {
                 guard session.sessionID == requiredActiveSession,
-                      isStarting(state: session.state) || isRunning(state: session.state) else { return false }
+                      isStarting(state: session.state) || isRunning(state: session.state) else { return nil }
             }
             guard isStarting(state: session.state) || isRunning(state: session.state)
                 || activeJobID != nil || activeAttemptID != nil
                 || durableJobCoordinator.hasActiveJobOrJournal
-            else { return false }
+            else { return nil }
+            guard let sessionID = session.sessionID else { return nil }
             abortInProgress = true
-            return true
+            return sessionID
         }
-        guard shouldAbort else { return }
+        guard let abortSessionID else { return }
         invalidateLiveInsertionTasks()
         drainLiveInsertionQueue()
         let feedback = withSessionLock { currentOptions?.soundFeedback }
-        if let sessionID = withSessionLock({ sessionState.snapshot().sessionID }) {
-            _ = handleSessionEvent(.sessionFailed(sessionID: sessionID, reason: reason))
-        }
+        _ = handleSessionEvent(
+            .sessionFailed(sessionID: abortSessionID, reason: reason),
+            forSessionID: abortSessionID)
         do {
             try updateDurableState(
+                sessionID: abortSessionID,
                 jobState: .failed,
                 attemptState: .failed,
                 failureMessage: reason)
@@ -2527,28 +2707,62 @@ final class DictationRuntime: @unchecked Sendable {
             publishDiagnostic("Fehlerstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
         }
         speechRecognitionEngine.cancelStreaming()
-        cleanupSession()
-        finishJournalAndClearSession()
-        publishStatus("Error")
+        publishStatus("Error", forSessionID: abortSessionID)
+        guard cleanupSession(sessionID: abortSessionID) else {
+            withSessionLock { abortInProgress = false }
+            return
+        }
+        finishJournalAndClearSession(sessionID: abortSessionID)
         publishDiagnostic(reason)
         playSoundFeedback(.failed, settings: feedback)
+        withSessionLock { abortInProgress = false }
     }
 
-    private func finishSessionDelivery(_ outcome: FinalTranscriptDeliveryOutcome) {
-        guard let sessionID = withSessionLock({ sessionState.snapshot().sessionID }) else { return }
+    private func finishSessionDelivery(_ outcome: FinalTranscriptDeliveryOutcome, sessionID: UUID) {
         let operationID = UUID()
         switch outcome {
         case .failed(let reason):
             _ = handleSessionEvent(
-                .insertFailed(sessionID: sessionID, operationID: operationID, reason: reason))
+                .insertFailed(sessionID: sessionID, operationID: operationID, reason: reason),
+                forSessionID: sessionID)
         case .inserted, .copiedToClipboard, .historyOnlyNoTarget:
-            _ = handleSessionEvent(.insertSucceeded(sessionID: sessionID, operationID: operationID))
+            _ = handleSessionEvent(
+                .insertSucceeded(sessionID: sessionID, operationID: operationID),
+                forSessionID: sessionID)
         }
     }
 
     private func publishStatus(_ value: String) {
         DispatchQueue.main.async { [weak self] in
             self?.onStatus?(value)
+        }
+    }
+
+    private func publishStatus(_ value: String, ifSessionStatusGenerationIs generation: UInt64) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  self.withSessionLock({ self.sessionStatusGeneration == generation }) else { return }
+            self.onStatus?(value)
+        }
+    }
+
+    private func publishStatus(_ value: String, forSessionID sessionID: UUID) {
+        let generation = withSessionLock { () -> UInt64? in
+            guard latestSessionStatusID == sessionID else { return nil }
+            let isTerminal = value == "Idle" || value == "Error"
+            guard isTerminal || terminalSessionStatusID != sessionID else { return nil }
+            if isTerminal { terminalSessionStatusID = sessionID }
+            sessionStatusGeneration &+= 1
+            return sessionStatusGeneration
+        }
+        guard let generation else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  self.withSessionLock({
+                      self.latestSessionStatusID == sessionID
+                          && self.sessionStatusGeneration == generation
+                  }) else { return }
+            self.onStatus?(value)
         }
     }
 

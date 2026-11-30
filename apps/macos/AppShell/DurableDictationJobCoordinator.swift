@@ -34,6 +34,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     private var audioJournalFailure: PCMJournalWriterError?
     private var audioJournalFinishTask: Task<Void, Error>?
     private var journalFinishTask: Task<Void, Never>?
+    private var journalFinishSessionID: UUID?
 
     init(
         databaseURL: URL,
@@ -138,12 +139,13 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     }
 
     func transition(
+        sessionID: UUID,
         jobState: DictationJobState,
         attemptState: ProcessingAttemptState,
         checkpointStage: String?,
         failureMessage: String?
     ) throws {
-        guard let job = activeJob else { return }
+        guard let job = activeJob, job.sessionID == sessionID else { throw CancellationError() }
         try job.repository.transitionJobAndAttempt(
             jobID: job.jobID,
             attemptID: job.attemptID,
@@ -154,8 +156,12 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
             updatedAt: Date())
     }
 
-    func persistASRCheckpoint(transcript: String, recognizedLanguageCode: String?) throws {
-        guard let job = activeJob else { return }
+    func persistASRCheckpoint(
+        sessionID: UUID,
+        transcript: String,
+        recognizedLanguageCode: String?
+    ) throws {
+        guard let job = activeJob, job.sessionID == sessionID else { throw CancellationError() }
         try job.repository.saveASRCheckpoint(
             attemptID: job.attemptID,
             transcript: transcript,
@@ -165,9 +171,10 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
 
     func persistFinalResult(
         _ transcript: String,
+        sessionID: UUID,
         onAudioRemovalFailure: (Error) -> Void
     ) throws -> UUID? {
-        guard let job = activeJob else { return nil }
+        guard let job = activeJob, job.sessionID == sessionID else { throw CancellationError() }
         _ = try job.repository.appendResultRevision(
             jobID: job.jobID,
             attemptID: job.attemptID,
@@ -175,7 +182,8 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
             createdAt: Date())
         applyAudioRetentionIfNeeded(jobID: job.jobID, onFailure: onAudioRemovalFailure)
         withLock {
-            if activeJobValue?.jobID == job.jobID {
+            if activeJobValue?.jobID == job.jobID,
+               activeJobValue?.sessionID == sessionID {
                 activeJobValue = nil
             }
         }
@@ -356,8 +364,11 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         guard failures.isEmpty else { throw DictationRuntimeError.audioRetentionCleanupFailed(failures) }
     }
 
-    func discardActiveJob(onAudioRemovalFailure: (Error) -> Void) throws {
-        guard let job = activeJob else { return }
+    func discardActiveJob(
+        sessionID: UUID,
+        onAudioRemovalFailure: (Error) -> Void
+    ) throws {
+        guard let job = activeJob, job.sessionID == sessionID else { throw CancellationError() }
         try job.repository.deleteJob(id: job.jobID)
         do {
             try removeAudioJournalThrowing(jobID: job.jobID)
@@ -365,7 +376,10 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
             onAudioRemovalFailure(error)
         }
         withLock {
-            if activeJobValue?.jobID == job.jobID { activeJobValue = nil }
+            if activeJobValue?.jobID == job.jobID,
+               activeJobValue?.sessionID == sessionID {
+                activeJobValue = nil
+            }
         }
     }
 
@@ -373,8 +387,12 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         audioJournalDirectoryURL.appendingPathComponent("\(jobID.uuidString).f32", isDirectory: false)
     }
 
-    func appendAudio(_ samples: [Float]) throws {
-        guard let writer = withLock({ audioJournalWriter }) else {
+    func appendAudio(sessionID: UUID, samples: [Float]) throws {
+        let writer = withLock { () -> PCMJournalWriter? in
+            guard activeJobValue?.sessionID == sessionID else { return nil }
+            return audioJournalWriter
+        }
+        guard let writer else {
             throw PCMJournalWriterError.writerClosed
         }
         var sourceOffset = 0
@@ -447,22 +465,30 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         try await task?.value
     }
 
-    func finishAndClearSession(onError: @escaping (Error) -> Void) {
+    func finishAndClearSession(sessionID: UUID, onError: @escaping (Error) -> Void) {
         withLock {
-            guard journalFinishTask == nil else { return }
+            guard activeJobValue?.sessionID == sessionID,
+                  journalFinishTask == nil else { return }
+            journalFinishSessionID = sessionID
             journalFinishTask = Task { [weak self] in
                 guard let self else { return }
                 defer {
                     self.withLock {
-                        self.activeJobValue = nil
-                        self.audioJournalFailure = nil
+                        guard self.journalFinishSessionID == sessionID else { return }
+                        if self.activeJobValue?.sessionID == sessionID {
+                            self.activeJobValue = nil
+                            self.audioJournalFailure = nil
+                        }
                         self.journalFinishTask = nil
+                        self.journalFinishSessionID = nil
                     }
                 }
                 do {
                     try await self.finishAudioJournal()
                 } catch {
-                    onError(error)
+                    if self.withLock({ self.activeJobValue?.sessionID == sessionID }) {
+                        onError(error)
+                    }
                 }
             }
         }
