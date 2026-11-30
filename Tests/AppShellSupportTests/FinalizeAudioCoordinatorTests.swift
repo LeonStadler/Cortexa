@@ -1,0 +1,206 @@
+import ASRCore
+import AudioCore
+import Foundation
+import JobPersistence
+import XCTest
+@testable import AppShellSupport
+
+final class FinalizeAudioCoordinatorTests: XCTestCase {
+    func testPersistsAudioReadyBeforeASRAndRawCheckpointBeforeReturning() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let engine = FinalizeAudioTestEngine()
+        engine.beforeTranscription = {
+            let attempt = try fixture.repository.attempt(id: fixture.attemptID)
+            XCTAssertEqual(attempt.checkpointStage, "audio-ready")
+            XCTAssertEqual(attempt.state, .running)
+        }
+        let coordinator = makeCoordinator(
+            fixture: fixture,
+            engine: engine,
+            sessionValidator: { sessionID in
+                XCTAssertEqual(sessionID, fixture.sessionID)
+            })
+
+        let finalized = try await coordinator.finalize(sessionID: fixture.sessionID)
+
+        XCTAssertEqual(finalized, FinalizedDictationTranscript(text: "raw ASR text", languageCode: "de-at"))
+        let attempt = try fixture.repository.attempt(id: fixture.attemptID)
+        XCTAssertEqual(attempt.checkpointStage, DictationProcessingCheckpointStage.asrComplete.rawValue)
+        XCTAssertEqual(attempt.asrTranscript, "raw ASR text")
+        XCTAssertEqual(attempt.recognizedLanguageCode, "de-at")
+        XCTAssertEqual(try fixture.repository.job(id: fixture.jobID).state, .processing)
+        XCTAssertTrue(engine.didTranscribeFile)
+    }
+
+    func testStaleSessionDoesNotPersistTranscriptionCheckpoint() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let engine = FinalizeAudioTestEngine()
+        let active = FinalizeAudioTestFlag(true)
+        engine.beforeTranscription = { active.set(false) }
+        let coordinator = makeCoordinator(
+            fixture: fixture,
+            engine: engine,
+            sessionValidator: { sessionID in
+                XCTAssertEqual(sessionID, fixture.sessionID)
+                guard active.value else { throw CancellationError() }
+            })
+
+        do {
+            _ = try await coordinator.finalize(sessionID: fixture.sessionID)
+            XCTFail("A superseded session must not persist the ASR checkpoint.")
+        } catch is CancellationError {
+        }
+
+        let attempt = try fixture.repository.attempt(id: fixture.attemptID)
+        XCTAssertNil(attempt.asrTranscript)
+        XCTAssertNotEqual(attempt.checkpointStage, DictationProcessingCheckpointStage.asrComplete.rawValue)
+        XCTAssertEqual(try fixture.repository.job(id: fixture.jobID).state, .processing)
+    }
+
+    private func makeCoordinator(
+        fixture: Fixture,
+        engine: FinalizeAudioTestEngine,
+        sessionValidator: @escaping FinalizeAudioCoordinator.SessionValidator
+    ) -> FinalizeAudioCoordinator {
+        FinalizeAudioCoordinator(
+            durableJobCoordinator: fixture.durableJobs,
+            engineProvider: { engine },
+            transcriptionService: JournalFinalTranscriptionService(),
+            asrConfigurationProvider: {
+                ASRConfig(languageHint: "de", modelID: "test-model", latencyProfile: .quality)
+            },
+            languageFallbackProvider: { "de" },
+            sessionValidator: sessionValidator,
+            diagnosticPublisher: { _ in XCTFail("Temporary audio cleanup should not fail.") })
+    }
+
+    private func makeFixture() throws -> Fixture {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("finalize-audio-(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        let durableJobs = DurableDictationJobCoordinator(
+            databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root),
+            audioJournalDirectoryURL: audioDirectory,
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
+            processQueue: DispatchQueue(label: "cortexa.test.finalize-audio"))
+        let sessionID = UUID()
+        let jobID = try durableJobs.begin(
+            configuration: makeConfigurationSnapshot(),
+            runtimeMode: .finalize,
+            sessionID: sessionID,
+            onFailure: { error, _, _ in XCTFail("Audio journal failed: \(error.localizedDescription)") })
+        try durableJobs.appendAudio(sessionID: sessionID, samples: [0.25, -0.5, 0.75])
+        let job = try XCTUnwrap(durableJobs.activeJob)
+        return Fixture(
+            root: root,
+            durableJobs: durableJobs,
+            repository: job.repository,
+            sessionID: sessionID,
+            jobID: jobID,
+            attemptID: job.attemptID)
+    }
+
+    private func makeConfigurationSnapshot() -> DictationConfigurationSnapshot {
+        DictationConfigurationSnapshot(
+            snapshotSchemaVersion: 1,
+            pipelineVersion: 1,
+            modelProviderID: VoiceProviderID.whisperCpp.rawValue,
+            modelID: LocalVoiceModelCatalog.defaultModelID,
+            modelRevision: nil,
+            languageCode: "de",
+            translationEnabled: false,
+            preprocessingVersion: 1,
+            audioProcessing: SnapshotAudioProcessingOptions(
+                inputLevelCompensationEnabled: false,
+                silenceRemovalEnabled: false,
+                dynamicNormalizationEnabled: false,
+                noiseSuppressionLevel: 0),
+            asrOptions: SnapshotASROptions(
+                effectiveLatencyProfile: "quality",
+                effectiveThreadCount: 4,
+                effectiveBeamSize: 1,
+                effectiveChunkMilliseconds: 500,
+                maximumRecordingDurationSeconds: nil),
+            aiProviderID: nil,
+            aiModelID: nil,
+            snippetRules: [],
+            dictionaryTerms: [],
+            aiOptions: SnapshotAIOptions(
+                enabled: false,
+                applyDuringLiveInsertion: false,
+                applyToFinalResult: false,
+                revisionGoal: "cleanup",
+                formattingMode: "asSpoken",
+                writingStyle: "none",
+                salutation: "none",
+                cleanupEnabled: false,
+                cleanupIntensity: 0,
+                toneAdjustmentEnabled: false,
+                salutationAdjustmentEnabled: false,
+                formatAdaptationEnabled: false),
+            asrPrompt: nil,
+            livePromptContext: nil,
+            finalPromptContext: nil)
+    }
+
+    private struct Fixture {
+        let root: URL
+        let durableJobs: DurableDictationJobCoordinator
+        let repository: any DictationJobRepository
+        let sessionID: UUID
+        let jobID: UUID
+        let attemptID: UUID
+    }
+}
+
+private final class FinalizeAudioTestEngine: SpeechRecognitionEngine {
+    var onFailure: ((Error) -> Void)?
+    var onDiagnostic: ((String) -> Void)?
+    var onPartial: ((PartialTranscript) -> Void)?
+    var onFinalSegment: ((FinalSegment) -> Void)?
+    private(set) var didTranscribeFile = false
+    var beforeTranscription: (() throws -> Void)?
+
+    func prepare(modelAt path: URL, config: ASRConfig) async throws {}
+    func startStreaming() throws {}
+    func pushAudioPCM16kMono(_ buffer: UnsafePointer<Float>, frameCount: Int) throws {}
+    func finishStreamingForFileTranscription() async throws {}
+    func stopStreaming() async throws -> FinalTranscript {
+        FinalTranscript(text: "", segments: [], language: nil)
+    }
+    func resetStreaming() {}
+    func cancelStreaming() {}
+    func releaseResources() {}
+    func transcribeFile(url: URL) async throws -> FinalTranscript {
+        try beforeTranscription?()
+        didTranscribeFile = true
+        return FinalTranscript(text: "raw ASR text", segments: [], language: "de-AT")
+    }
+    func transcribeFile(url: URL, configuration: ASRConfig) async throws -> FinalTranscript {
+        try await transcribeFile(url: url)
+    }
+}
+
+private final class FinalizeAudioTestFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedValue: Bool
+
+    init(_ value: Bool) {
+        storedValue = value
+    }
+
+    var value: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedValue
+    }
+
+    func set(_ value: Bool) {
+        lock.lock()
+        storedValue = value
+        lock.unlock()
+    }
+}

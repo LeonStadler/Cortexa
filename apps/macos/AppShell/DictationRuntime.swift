@@ -434,6 +434,28 @@ final class DictationRuntime: @unchecked Sendable {
         },
         injectedOperation: reprocessingOperation,
         audioTranscriptionOperation: nil)
+    private lazy var finalizeAudioCoordinator = FinalizeAudioCoordinator(
+        durableJobCoordinator: durableJobCoordinator,
+        engineProvider: { [weak self] in
+            guard let self else { throw CancellationError() }
+            return self.speechRuntimeController.currentEngine()
+        },
+        transcriptionService: JournalFinalTranscriptionService(),
+        asrConfigurationProvider: { [weak self] in
+            guard let self else { return nil }
+            return self.withSessionLock { self.loadedConfig }
+        },
+        languageFallbackProvider: { [weak self] in
+            guard let self else { return "auto" }
+            return self.withSessionLock { self.currentOptions?.language.rawValue ?? "auto" }
+        },
+        sessionValidator: { [weak self] sessionID in
+            guard let self else { throw CancellationError() }
+            try self.ensureSessionActive(sessionID)
+        },
+        diagnosticPublisher: { [weak self] message in
+            self?.publishDiagnostic(message)
+        })
     private var snippetMatcher: DefaultSnippetMatcher?
     private var loadedConfig: ASRConfig? { speechRuntimeController.snapshot().loadedConfig }
     private var currentOptions: DictationStartOptions?
@@ -582,17 +604,6 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    private func persistASRCheckpoint(
-        transcript: String,
-        recognizedLanguageCode: String?,
-        sessionID: UUID
-    ) throws {
-        try durableJobCoordinator.persistASRCheckpoint(
-            sessionID: sessionID,
-            transcript: transcript,
-            recognizedLanguageCode: recognizedLanguageCode)
-    }
-
     func deleteHistoryJob(id: UUID) throws {
         try durableJobCoordinator.deleteHistoryJob(
             id: id,
@@ -693,42 +704,6 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func appendToAudioJournal(_ samples: [Float], sessionID: UUID) throws {
         try durableJobCoordinator.appendAudio(sessionID: sessionID, samples: samples)
-    }
-
-    private func finishAudioJournal() async throws {
-        try await durableJobCoordinator.finishAudioJournal()
-    }
-
-    private func transcribeFinalizedAudioJournal() async throws -> FinalTranscript {
-        guard let job = durableJobCoordinator.activeJob,
-              let asrConfig = withSessionLock({ loadedConfig }) else {
-            throw DictationRuntimeError.invalidAudioPipeline
-        }
-        let attempt = try job.repository.attempt(id: job.attemptID)
-        let journalURL = durableJobCoordinator.audioJournalURL(jobID: job.jobID)
-        let temporaryWAVURL = durableJobCoordinator.audioJournalDirectoryURL
-            .appendingPathComponent("\(job.jobID.uuidString)-\(UUID().uuidString).wav", isDirectory: false)
-        defer {
-            if FileManager.default.fileExists(atPath: temporaryWAVURL.path) {
-                do {
-                    try FileManager.default.removeItem(at: temporaryWAVURL)
-                } catch {
-                    publishDiagnostic("Temporäre Finalisierungsdatei konnte nicht entfernt werden: \(error.localizedDescription)")
-                }
-            }
-        }
-        let savedAudio = attempt.configuration.audioProcessing
-        return try await JournalFinalTranscriptionService().transcribe(
-            engine: speechRuntimeController.currentEngine(),
-            journalURL: journalURL,
-            confirmedSampleCount: attempt.checkpointOffset,
-            temporaryWAVURL: temporaryWAVURL,
-            audioConfiguration: AudioProcessingConfiguration(
-                inputLevelCompensationEnabled: savedAudio.inputLevelCompensationEnabled,
-                silenceRemovalEnabled: savedAudio.silenceRemovalEnabled,
-                dynamicNormalizationEnabled: savedAudio.dynamicNormalizationEnabled,
-                noiseSuppressionLevel: savedAudio.noiseSuppressionLevel),
-            asrConfiguration: asrConfig)
     }
 
     private func finishJournalAndClearSession(sessionID: UUID) {
@@ -1317,27 +1292,13 @@ final class DictationRuntime: @unchecked Sendable {
             publishDebug("dictation.stop.begin")
             guard handleSessionEvent(.stopRequested(sessionID: sessionID), forSessionID: sessionID) == .applied else { return }
             try stopAudioCapture()
-            try await finishAudioJournal()
-            try ensureSessionActive(sessionID)
-            try updateDurableState(
-                sessionID: sessionID,
-                jobState: .processing,
-                attemptState: .running,
-                checkpointStage: "audio-ready",
-                failureMessage: nil)
-            let final = try await transcribeFinalizedAudioJournal()
-            try ensureSessionActive(sessionID)
-            let detectedLanguageCode = resolvedLanguageCode(from: final)
-            try persistASRCheckpoint(
-                transcript: final.text,
-                recognizedLanguageCode: detectedLanguageCode,
-                sessionID: sessionID)
+            let finalizedTranscript = try await finalizeAudioCoordinator.finalize(sessionID: sessionID)
             insertionQueue.sync {}
             await waitForLiveInsertionTasks()
             try ensureSessionActive(sessionID)
-            let effectiveLocale = locale(for: detectedLanguageCode) ?? runningLocale
+            let effectiveLocale = locale(for: finalizedTranscript.languageCode) ?? runningLocale
             let finalProcessing = await FinalTextPipeline().process(
-                text: final.text,
+                text: finalizedTranscript.text,
                 locale: effectiveLocale,
                 snippetMatcher: withSessionLock { snippetMatcher },
                 aiService: withSessionLock { aiProcessingService },
@@ -1372,7 +1333,7 @@ final class DictationRuntime: @unchecked Sendable {
             emitProcessingDiagnosticIfNeeded(finalProcessing.outcome, stage: .final)
             let finalEventMetadata = withSessionLock {
                 (
-                    languageCode: detectedLanguageCode,
+                    languageCode: finalizedTranscript.languageCode,
                     mode: currentOptions?.mode ?? .finalize
                 )
             }
@@ -2411,20 +2372,6 @@ final class DictationRuntime: @unchecked Sendable {
             }
         default:
             break
-        }
-    }
-
-    private func resolvedLanguageCode(from final: FinalTranscript) -> String {
-        let detectedLanguage = final.language?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-
-        if let detectedLanguage, !detectedLanguage.isEmpty {
-            return detectedLanguage
-        }
-
-        return withSessionLock {
-            currentOptions?.language.rawValue ?? "auto"
         }
     }
 
