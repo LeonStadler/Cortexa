@@ -1,8 +1,8 @@
 import ASRCore
 import Foundation
 
-/// Resolves the selected catalog model to its runtime artifact and prepares that engine.
-/// Session admission and lifecycle remain owned by `DictationRuntime`.
+/// Owns the active ASR adapter and resolves catalog selections to prepared runtime artifacts.
+/// Dictation session admission and processing transitions remain owned by `DictationRuntime`.
 struct SpeechEngineConfigurationCoordinator {
     typealias EventHandler = SpeechRecognitionRuntimeController.EventHandler
     typealias SessionValidator = @Sendable (UUID) -> Bool
@@ -50,12 +50,63 @@ struct SpeechEngineConfigurationCoordinator {
         return runtime
     }
 
+    func snapshot() -> SpeechRecognitionRuntimeController.Snapshot {
+        runtimeController.snapshot()
+    }
+
+    func currentEngine() -> any SpeechRecognitionEngine {
+        runtimeController.currentEngine()
+    }
+
+    func prepare(
+        modelAt path: URL,
+        config: ASRConfig,
+        runtime: VoiceModelRuntime,
+        sessionID: UUID?,
+        isSessionCurrent: @escaping @Sendable () -> Bool,
+        onEvent: @escaping EventHandler
+    ) async throws {
+        try await runtimeController.prepare(
+            modelAt: path,
+            config: config,
+            runtime: runtime,
+            sessionID: sessionID,
+            isSessionCurrent: isSessionCurrent,
+            onEvent: onEvent)
+    }
+
+    func cancelPreparationAndWait() async {
+        await runtimeController.cancelPreparationAndWait()
+    }
+
+    func bindCallbacks(sessionID: UUID?, onEvent: @escaping EventHandler) {
+        runtimeController.bindCallbacks(sessionID: sessionID, onEvent: onEvent)
+    }
+
+    func invalidateCallbacks() {
+        runtimeController.invalidateCallbacks()
+    }
+
+    func loadedModelID() -> String? {
+        runtimeController.loadedModelID()
+    }
+
+    func releaseModelBeforeRemoval(modelID: String, sessionIsActive: Bool) throws {
+        try runtimeController.releaseModelBeforeRemoval(
+            modelID: modelID,
+            sessionIsActive: sessionIsActive)
+    }
+
+    func unloadToDefault() throws {
+        try runtimeController.unloadToDefault()
+    }
+
     func configure(
         for options: DictationStartOptions,
         runtimeMode: DictationMode,
         sessionID: UUID
     ) async throws {
-        await runtimeController.cancelPreparationAndWait()
+        await cancelPreparationAndWait()
         try Task.checkCancellation()
 
         let requestedModel = LocalVoiceModelCatalog.model(

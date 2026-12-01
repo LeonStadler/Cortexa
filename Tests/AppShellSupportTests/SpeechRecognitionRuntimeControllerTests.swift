@@ -208,8 +208,8 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
             runtimeMode: .streaming,
             sessionID: UUID())
 
-        XCTAssertEqual(controller.snapshot().loadedConfig?.modelID, "fermion.phonon2")
-        XCTAssertEqual(controller.snapshot().loadedModelPath, modelURL)
+        XCTAssertEqual(coordinator.snapshot().loadedConfig?.modelID, "fermion.phonon2")
+        XCTAssertEqual(coordinator.snapshot().loadedModelPath, modelURL)
         XCTAssertEqual(fluidEngine.prepareCount, 1)
     }
 

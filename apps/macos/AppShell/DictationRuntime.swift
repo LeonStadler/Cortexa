@@ -22,10 +22,6 @@ final class DictationRuntime: @unchecked Sendable {
     /// Mikrofon-/AX-Dialoge oder TCC-Updates: UI soll `authorizationStatus` / AX erneut lesen.
     var onPermissionInteractionFinished: (() -> Void)?
 
-    private let speechRuntimeController = SpeechRecognitionRuntimeController(
-        initialEngine: SpeechRecognitionEngineFactory.makeDefault(),
-        initialRuntime: .whisperCpp,
-        engineFactory: { try SpeechRecognitionEngineFactory.make(for: $0) })
     private let processQueue: DispatchQueue
     private let insertionQueue = DispatchQueue(label: "wispr.dictation.insert", qos: .userInitiated)
     private let insertionQueueKey = DispatchSpecificKey<Bool>()
@@ -33,7 +29,10 @@ final class DictationRuntime: @unchecked Sendable {
     private lazy var speechRuntimeConfigurationResolver = SpeechRuntimeConfigurationResolver(
         capabilityProfiler: capabilityProfiler)
     private lazy var speechEngineConfigurationCoordinator = SpeechEngineConfigurationCoordinator(
-        runtimeController: speechRuntimeController,
+        runtimeController: SpeechRecognitionRuntimeController(
+            initialEngine: SpeechRecognitionEngineFactory.makeDefault(),
+            initialRuntime: .whisperCpp,
+            engineFactory: { try SpeechRecognitionEngineFactory.make(for: $0) }),
         configurationResolver: speechRuntimeConfigurationResolver,
         artifactLocator: speechModelArtifactLocator,
         bundledRuntimeCoordinator: bundledWhisperRuntimeCoordinator,
@@ -132,7 +131,9 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
     private let startTaskCoordinator = DictationStartTaskCoordinator()
-    private var runtimePrepared: Bool { speechRuntimeController.snapshot().loadedModelPath != nil }
+    private var runtimePrepared: Bool {
+        speechEngineConfigurationCoordinator.snapshot().loadedModelPath != nil
+    }
     private var latestInsertedPreview = ""
     private var stableCommitter = StreamingCommitStabilizer(stabilityThreshold: 2)
     private let textProcessor = DictationTextProcessor()
@@ -159,7 +160,7 @@ final class DictationRuntime: @unchecked Sendable {
         durableJobCoordinator: durableJobCoordinator,
         engineProvider: { [weak self] in
             guard let self else { throw CancellationError() }
-            return self.speechRuntimeController.currentEngine()
+            return self.speechEngineConfigurationCoordinator.currentEngine()
         },
         transcriptionService: JournalFinalTranscriptionService(),
         asrConfigurationProvider: { [weak self] in
@@ -178,7 +179,9 @@ final class DictationRuntime: @unchecked Sendable {
             self?.publishDiagnostic(message)
         })
     private var snippetMatcher: DefaultSnippetMatcher?
-    private var loadedConfig: ASRConfig? { speechRuntimeController.snapshot().loadedConfig }
+    private var loadedConfig: ASRConfig? {
+        speechEngineConfigurationCoordinator.snapshot().loadedConfig
+    }
     private var currentOptions: DictationStartOptions?
     private var voiceModelActiveDuration: VoiceModelActiveDuration = .oneMinute
     private var waitingForInsertionTarget = false
@@ -508,7 +511,7 @@ final class DictationRuntime: @unchecked Sendable {
                 let session = sessionState.snapshot()
                 return (
                     isPrepared: runtimePrepared,
-                    isPreparing: speechRuntimeController.snapshot().isPreparing,
+                    isPreparing: speechEngineConfigurationCoordinator.snapshot().isPreparing,
                     hasActiveSession: isRunning(state: session.state) || isStarting(state: session.state))
             }
             guard !preparationState.isPrepared,
@@ -529,7 +532,7 @@ final class DictationRuntime: @unchecked Sendable {
                 return !isRunning(state: session.state) && !isStarting(state: session.state)
             }
             guard isStillIdle else { return }
-            try await speechRuntimeController.prepare(
+            try await speechEngineConfigurationCoordinator.prepare(
                 modelAt: bootstrapModel,
                 config: bootstrapConfig,
                 runtime: .whisperCpp,
@@ -668,7 +671,7 @@ final class DictationRuntime: @unchecked Sendable {
         invalidateLiveInsertionTasks()
         await waitForInsertionQueue()
         let hadStartTask = await startTaskCoordinator.cancelTask(for: sessionID)
-        speechRuntimeController.currentEngine().cancelStreaming()
+        speechEngineConfigurationCoordinator.currentEngine().cancelStreaming()
         do {
             try updateDurableState(
                 sessionID: sessionID,
@@ -826,7 +829,7 @@ final class DictationRuntime: @unchecked Sendable {
                 try ensureStartTaskActive(sessionID: sessionID)
                 try beginDurableJob(options: options, runtimeMode: effectiveMode, sessionID: sessionID)
                 try ensureStartTaskActive(sessionID: sessionID)
-                try speechRuntimeController.currentEngine().startStreamingForFileTranscription()
+                try speechEngineConfigurationCoordinator.currentEngine().startStreamingForFileTranscription()
                 try ensureStartTaskActive(sessionID: sessionID)
                 await waitForProcessingQueue()
                 durableJobCoordinator.clearAudioJournalBuffer()
@@ -1417,7 +1420,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
         do {
             _ = handleSessionEvent(.audioChunk(sessionID: sessionID), forSessionID: sessionID)
-            try speechRuntimeController.currentEngine().pushAudioPCM16kMono(
+            try speechEngineConfigurationCoordinator.currentEngine().pushAudioPCM16kMono(
                 processed.samples, frameCount: processed.samples.count)
         } catch {
             _ = handleSessionEvent(
@@ -1596,16 +1599,16 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func bindEngineCallbacks(forSessionID sessionID: UUID?) {
-        speechRuntimeController.bindCallbacks(
+        speechEngineConfigurationCoordinator.bindCallbacks(
             sessionID: sessionID,
             onEvent: speechRuntimeEventHandler())
     }
 
     private func invalidateASRCallbacks() {
-        speechRuntimeController.invalidateCallbacks()
+        speechEngineConfigurationCoordinator.invalidateCallbacks()
     }
 
-    private func speechRuntimeEventHandler() -> SpeechRecognitionRuntimeController.EventHandler {
+    private func speechRuntimeEventHandler() -> SpeechEngineConfigurationCoordinator.EventHandler {
         { [weak self] event in
             guard let self else { return }
             switch event {
@@ -1623,14 +1626,14 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func releaseModelBeforeRemoval(modelID: String) throws {
-        guard !speechRuntimeController.snapshot().isPreparing else {
+        guard !speechEngineConfigurationCoordinator.snapshot().isPreparing else {
             throw ASREngineError.backendUnavailable(
                 "Wait for speech model preparation to finish before removing it.")
         }
-        guard speechRuntimeController.loadedModelID() == modelID else { return }
+        guard speechEngineConfigurationCoordinator.loadedModelID() == modelID else { return }
         let session = sessionState.snapshot()
         cancelRuntimeUnloadTask()
-        try speechRuntimeController.releaseModelBeforeRemoval(
+        try speechEngineConfigurationCoordinator.releaseModelBeforeRemoval(
             modelID: modelID,
             sessionIsActive: isRunning(state: session.state) || isStarting(state: session.state))
         bindEngineCallbacks(forSessionID: nil)
@@ -1958,7 +1961,7 @@ final class DictationRuntime: @unchecked Sendable {
         tasksToCancel.0?.cancel()
         notifyLiveCoordinatorOfInvalidation(before: tasksToCancel.1)
         audioPreprocessor.reset()
-        speechRuntimeController.currentEngine().resetStreaming()
+        speechEngineConfigurationCoordinator.currentEngine().resetStreaming()
         mediaPlaybackService.resumePlaybackPausedByCortexa(
             publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
         stableCommitter.reset()
@@ -2074,7 +2077,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
 
         do {
-            try speechRuntimeController.unloadToDefault()
+            try speechEngineConfigurationCoordinator.unloadToDefault()
         } catch {
             publishDiagnostic("ASR-Modell konnte nicht freigegeben werden: \(error.localizedDescription)")
             scheduleRuntimeUnloadIfNeeded()
@@ -2123,7 +2126,7 @@ final class DictationRuntime: @unchecked Sendable {
         } catch {
             publishDiagnostic("Fehlerstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
         }
-        speechRuntimeController.currentEngine().cancelStreaming()
+        speechEngineConfigurationCoordinator.currentEngine().cancelStreaming()
         publishStatus("Error", forSessionID: abortSessionID)
         guard cleanupSession(sessionID: abortSessionID) else {
             withSessionLock { abortInProgress = false }
