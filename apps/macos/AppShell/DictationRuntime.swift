@@ -32,6 +32,31 @@ final class DictationRuntime: @unchecked Sendable {
     private let capabilityProfiler = CapabilityProfiler()
     private lazy var speechRuntimeConfigurationResolver = SpeechRuntimeConfigurationResolver(
         capabilityProfiler: capabilityProfiler)
+    private lazy var speechEngineConfigurationCoordinator = SpeechEngineConfigurationCoordinator(
+        runtimeController: speechRuntimeController,
+        configurationResolver: speechRuntimeConfigurationResolver,
+        artifactLocator: speechModelArtifactLocator,
+        bundledRuntimeCoordinator: bundledWhisperRuntimeCoordinator,
+        sessionIsCurrent: { [weak self] sessionID in
+            self?.sessionState.snapshot().sessionID == sessionID
+        },
+        ensureStartTaskActive: { [weak self] sessionID in
+            guard let self else { throw CancellationError() }
+            try self.ensureStartTaskActive(sessionID: sessionID)
+        },
+        eventHandlerProvider: { [weak self] in
+            guard let self else { return { _ in } }
+            return self.speechRuntimeEventHandler()
+        },
+        publishStatus: { [weak self] status, sessionID in
+            self?.publishStatus(status, forSessionID: sessionID)
+        },
+        publishDiagnostic: { [weak self] message in
+            self?.publishDiagnostic(message)
+        },
+        publishDebug: { [weak self] message in
+            self?.publishDebug(message)
+        })
     private var aiProcessingService = AIProcessingService()
     private let soundFeedbackPlayer = SoundFeedbackPlayer()
     private let sessionLock = NSLock()
@@ -457,7 +482,7 @@ final class DictationRuntime: @unchecked Sendable {
         Task { [weak self] in
             guard let self else { return }
             do {
-                _ = try await self.prepareInstalledRuntime()
+                _ = try await self.speechEngineConfigurationCoordinator.prepareInstalledRuntime()
             } catch {
                 self.publishStatus("Error", ifSessionStatusGenerationIs: statusGeneration)
                 self.publishDiagnostic("ASR init failed: \(error.localizedDescription)")
@@ -478,7 +503,7 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func prepareRuntimeIfModelAvailable(statusGeneration: UInt64) async {
         do {
-            let runtime = try await prepareInstalledRuntime()
+            let runtime = try await speechEngineConfigurationCoordinator.prepareInstalledRuntime()
             let preparationState = withSessionLock {
                 let session = sessionState.snapshot()
                 return (
@@ -528,21 +553,6 @@ final class DictationRuntime: @unchecked Sendable {
             publishDiagnostic("ASR init failed: \(error.localizedDescription)")
             publishDebug("runtime.prepare.failed error=\(error.localizedDescription)")
         }
-    }
-
-    private func prepareInstalledRuntime() async throws -> InstalledWhisperRuntime {
-        let runtime = try await bundledWhisperRuntimeCoordinator.prepare()
-        publishDiagnostic("ASR CLI runtime ready.")
-        publishDebug("runtime.prepare.cli_synced")
-        return runtime
-    }
-
-    private func installedWhisperModelFileNames(in directoryURL: URL) throws -> Set<String> {
-        let files = try FileManager.default.contentsOfDirectory(
-            at: directoryURL,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles])
-        return Set(files.filter { $0.pathExtension.lowercased() == "bin" }.map(\.lastPathComponent))
     }
 
     func setVoiceModelActiveDuration(_ duration: VoiceModelActiveDuration) {
@@ -1579,82 +1589,10 @@ final class DictationRuntime: @unchecked Sendable {
     )
         async throws
     {
-        await speechRuntimeController.cancelPreparationAndWait()
-        try Task.checkCancellation()
-
-        let requestedModel = LocalVoiceModelCatalog.model(
-            id: options.selectedVoiceModelID,
-            includeParakeet: true
-        )
-        let isFluidAudioRuntime = requestedModel?.runtime == .fluidAudio
-        let installedNemoModelURL: URL? = {
-            guard requestedModel?.runtime == .nemoSpeech,
-                  let fileName = requestedModel?.localFileName,
-                  let modelURL = try? VoiceModelInstaller.parakeetModelURL(fileName: fileName),
-                  FileManager.default.fileExists(atPath: modelURL.path) else {
-                return nil
-            }
-            return modelURL
-        }()
-        let usesManagedRuntime = isFluidAudioRuntime || installedNemoModelURL != nil
-
-        let resolution: SpeechRuntimeConfigurationResolution
-        let modelURL: URL
-        let onPreparation: () -> Void
-
-        if usesManagedRuntime, let expectedRuntime = requestedModel?.runtime {
-            resolution = try speechRuntimeConfigurationResolver.resolveManagedModel(
-                options: options,
-                runtimeMode: runtimeMode,
-                expectedRuntime: expectedRuntime)
-            if let installedNemoModelURL {
-                modelURL = installedNemoModelURL
-                onPreparation = {}
-            } else {
-                modelURL = try speechModelArtifactLocator.resolve(
-                    for: resolution.modelDescriptor,
-                    modelFileName: resolution.modelFileName)
-                onPreparation = {
-                    self.publishStatus("Preparing speech model", forSessionID: sessionID)
-                    self.publishDiagnostic(
-                        "Preparing speech model for the Neural Engine. The first preparation can take several minutes.")
-                }
-            }
-        } else {
-            let runtime = try await prepareInstalledRuntime()
-            var availableModelFiles = try installedWhisperModelFileNames(in: runtime.modelsDirectoryURL)
-            if let parakeetModel = try? VoiceModelInstaller.parakeetModelURL(
-                fileName: "parakeet-tdt-0.6b-v3.q8_0.gguf"),
-                FileManager.default.fileExists(atPath: parakeetModel.path) {
-                availableModelFiles.insert(parakeetModel.lastPathComponent)
-            }
-            resolution = try speechRuntimeConfigurationResolver.resolve(
-                options: options,
-                runtimeMode: runtimeMode,
-                runtime: runtime,
-                availableModelFiles: availableModelFiles)
-            modelURL = try speechModelArtifactLocator.resolve(
-                for: resolution.modelDescriptor,
-                modelFileName: resolution.modelFileName,
-                whisperModelsDirectoryURL: runtime.modelsDirectoryURL)
-            onPreparation = {}
-        }
-        let didPrepare = try await prepareSpeechEngine(
-            descriptor: resolution.modelDescriptor,
-            modelURL: modelURL,
-            configuration: resolution.asrConfiguration,
-            sessionID: sessionID,
-            onPreparation: onPreparation)
-        if !didPrepare {
-            if !usesManagedRuntime {
-                publishDebug("engine.configure.reuse model=\(modelURL.lastPathComponent)")
-            }
-            return
-        }
-        guard !usesManagedRuntime else { return }
-        publishDebug(
-            "engine.configure.loaded model=\(modelURL.lastPathComponent) latency=\(resolution.asrConfiguration.latencyProfile.rawValue) threads=\(resolution.asrConfiguration.threadCount) beam=\(resolution.asrConfiguration.beamSize) chunkMs=\(resolution.asrConfiguration.chunkMilliseconds)"
-        )
+        try await speechEngineConfigurationCoordinator.configure(
+            for: options,
+            runtimeMode: runtimeMode,
+            sessionID: sessionID)
     }
 
     private func bindEngineCallbacks(forSessionID sessionID: UUID?) {
@@ -1696,38 +1634,6 @@ final class DictationRuntime: @unchecked Sendable {
             modelID: modelID,
             sessionIsActive: isRunning(state: session.state) || isStarting(state: session.state))
         bindEngineCallbacks(forSessionID: nil)
-    }
-
-    private func prepareSpeechEngine(
-        descriptor: VoiceModelDescriptor,
-        modelURL: URL,
-        configuration: ASRConfig,
-        sessionID: UUID,
-        onPreparation: () -> Void
-    ) async throws -> Bool {
-        let current = speechRuntimeController.snapshot()
-        guard current.loadedModelPath != modelURL
-                || current.loadedConfig != configuration
-                || current.runtime != descriptor.runtime
-        else {
-            speechRuntimeController.bindCallbacks(
-                sessionID: sessionID,
-                onEvent: speechRuntimeEventHandler())
-            return false
-        }
-
-        onPreparation()
-        try await speechRuntimeController.prepare(
-            modelAt: modelURL,
-            config: configuration,
-            runtime: descriptor.runtime,
-            sessionID: sessionID,
-            isSessionCurrent: { [weak self] in
-                self?.sessionState.snapshot().sessionID == sessionID
-            },
-            onEvent: speechRuntimeEventHandler())
-        try ensureStartTaskActive(sessionID: sessionID)
-        return true
     }
 
     private func applySnippetsToFinalText(_ text: String, locale: Locale) -> String {

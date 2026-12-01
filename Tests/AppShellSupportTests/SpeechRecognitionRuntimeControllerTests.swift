@@ -1,4 +1,9 @@
+import AIProcessingCore
 import ASRCore
+import AudioCore
+import CapabilityCore
+import Foundation
+import SnippetCore
 import XCTest
 @testable import AppShellSupport
 
@@ -163,6 +168,78 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
 
         XCTAssertTrue(controller.currentEngine() === foregroundEngine)
         XCTAssertEqual(controller.snapshot().loadedConfig?.modelID, "fermion.phonon2")
+    }
+
+    func testConfigurationCoordinatorPreparesAndReusesSelectedManagedModel() async throws {
+        let whisperEngine = RuntimeControllerTestEngine()
+        let fluidEngine = RuntimeControllerTestEngine()
+        let controller = SpeechRecognitionRuntimeController(
+            initialEngine: whisperEngine,
+            initialRuntime: .whisperCpp,
+            engineFactory: { runtime in
+                runtime == .fluidAudio ? fluidEngine : RuntimeControllerTestEngine()
+            })
+        let modelURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("phonon-2-model.mlmodelc")
+        let artifactLocator = SpeechModelArtifactLocator(
+            whisperModelsDirectoryProvider: { modelURL.deletingLastPathComponent() },
+            parakeetModelURLProvider: { _ in modelURL },
+            nativeModelURLProvider: { _ in modelURL })
+        let coordinator = SpeechEngineConfigurationCoordinator(
+            runtimeController: controller,
+            configurationResolver: SpeechRuntimeConfigurationResolver(
+                capabilityProfiler: CapabilityProfiler()),
+            artifactLocator: artifactLocator,
+            bundledRuntimeCoordinator: BundledWhisperCLIRuntimeCoordinator(
+                prepareOperation: { throw CancellationError() }),
+            sessionIsCurrent: { _ in true },
+            ensureStartTaskActive: { _ in },
+            eventHandlerProvider: { { _ in } },
+            publishStatus: { _, _ in },
+            publishDiagnostic: { _ in },
+            publishDebug: { _ in })
+
+        try await coordinator.configure(
+            for: makeFluidOptions(),
+            runtimeMode: .streaming,
+            sessionID: UUID())
+        try await coordinator.configure(
+            for: makeFluidOptions(),
+            runtimeMode: .streaming,
+            sessionID: UUID())
+
+        XCTAssertEqual(controller.snapshot().loadedConfig?.modelID, "fermion.phonon2")
+        XCTAssertEqual(controller.snapshot().loadedModelPath, modelURL)
+        XCTAssertEqual(fluidEngine.prepareCount, 1)
+    }
+
+    private func makeFluidOptions() -> DictationStartOptions {
+        DictationStartOptions(
+            mode: .streaming,
+            language: .english,
+            translationOutput: .original,
+            performance: .balanced,
+            selectedVoiceProviderID: VoiceProviderID.fermionPhonon.rawValue,
+            selectedVoiceModelID: "fermion.phonon2",
+            liveRewriteScope: .currentSentence,
+            snippetRules: [],
+            finalResultDeliveryMode: .insert,
+            clipboardFallbackWhenNoTarget: false,
+            simulateKeypresses: false,
+            restoreClipboardAfterPaste: true,
+            autoSendAfterPaste: false,
+            muteMusicWhileDictating: false,
+            asrInitialPrompt: nil,
+            dictionaryTerms: [],
+            liveContextText: nil,
+            finalContextText: nil,
+            aiProcessing: AIProcessingConfiguration(enabled: false, selectedModelID: nil),
+            audioProcessing: AudioProcessingConfiguration(
+                inputLevelCompensationEnabled: false,
+                silenceRemovalEnabled: false,
+                dynamicNormalizationEnabled: false,
+                noiseSuppressionLevel: 0),
+            soundFeedback: SoundFeedbackConfiguration(enabled: false, volume: 0))
     }
 
     private func makeConfig(modelID: String) -> ASRConfig {
