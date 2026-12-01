@@ -111,7 +111,8 @@ enum DictationRuntimeFactory {
             audioJournalArtifactAccess: infrastructure.audioJournalArtifactStore,
             finalizationJobAccess: infrastructure.durableJobCoordinator,
             reprocessingOperation: nil,
-            microphonePermissionOperation: nil)
+            microphonePermissionOperation: nil,
+            adapters: .live())
         return DictationRuntimeComposition(
             runtime: runtime,
             jobs: makeJobPersistenceAdapter(runtime: runtime),

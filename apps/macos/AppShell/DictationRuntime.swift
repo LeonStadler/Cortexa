@@ -23,6 +23,7 @@ final class DictationRuntime: @unchecked Sendable {
     var onPermissionInteractionFinished: (() -> Void)?
 
     private let processQueue: DispatchQueue
+    private let adapters: DictationRuntimeAdapters
     private let insertionQueue = DispatchQueue(label: "wispr.dictation.insert", qos: .userInitiated)
     private let insertionQueueKey = DispatchSpecificKey<Bool>()
     private let capabilityProfiler = CapabilityProfiler()
@@ -30,9 +31,9 @@ final class DictationRuntime: @unchecked Sendable {
         capabilityProfiler: capabilityProfiler)
     private lazy var speechEngineConfigurationCoordinator = SpeechEngineConfigurationCoordinator(
         runtimeController: SpeechRecognitionRuntimeController(
-            initialEngine: SpeechRecognitionEngineFactory.makeDefault(),
-            initialRuntime: .whisperCpp,
-            engineFactory: { try SpeechRecognitionEngineFactory.make(for: $0) }),
+            initialEngine: adapters.initialSpeechEngine,
+            initialRuntime: adapters.initialSpeechRuntime,
+            engineFactory: adapters.makeSpeechEngine),
         configurationResolver: speechRuntimeConfigurationResolver,
         artifactLocator: speechModelArtifactLocator,
         bundledRuntimeCoordinator: bundledWhisperRuntimeCoordinator,
@@ -92,7 +93,9 @@ final class DictationRuntime: @unchecked Sendable {
         abortHandler: { [weak self] reason, sessionID in
             await self?.abortSession(reason: reason, requiredActiveSession: sessionID)
         })
-    private let speechModelArtifactLocator = SpeechModelArtifactLocator()
+    private var speechModelArtifactLocator: SpeechModelArtifactLocator {
+        adapters.speechModelArtifactLocator
+    }
     private let bundledWhisperRuntimeCoordinator = BundledWhisperCLIRuntimeCoordinator()
     private let mediaPlaybackService: MediaPlaybackService
     private let finalTranscriptAcceptancePolicy = FinalTranscriptAcceptancePolicy()
@@ -225,6 +228,19 @@ final class DictationRuntime: @unchecked Sendable {
         reprocessingOperation: (@Sendable (UUID) async throws -> Void)? = nil,
         microphonePermissionOperation: (@Sendable () async -> Bool)? = nil
     ) {
+        self.init(
+            storageRootDirectory: storageRootDirectory,
+            reprocessingOperation: reprocessingOperation,
+            microphonePermissionOperation: microphonePermissionOperation,
+            adapters: .live())
+    }
+
+    convenience init(
+        storageRootDirectory: URL?,
+        reprocessingOperation: (@Sendable (UUID) async throws -> Void)?,
+        microphonePermissionOperation: (@Sendable () async -> Bool)?,
+        adapters: DictationRuntimeAdapters
+    ) {
         let infrastructure = DictationRuntimeFactory.makeInfrastructure(
             storageRootDirectory: storageRootDirectory)
         self.init(
@@ -236,7 +252,8 @@ final class DictationRuntime: @unchecked Sendable {
             audioJournalArtifactAccess: infrastructure.audioJournalArtifactStore,
             finalizationJobAccess: infrastructure.durableJobCoordinator,
             reprocessingOperation: reprocessingOperation,
-            microphonePermissionOperation: microphonePermissionOperation)
+            microphonePermissionOperation: microphonePermissionOperation,
+            adapters: adapters)
     }
 
     init(
@@ -248,8 +265,10 @@ final class DictationRuntime: @unchecked Sendable {
         audioJournalArtifactAccess: any AudioJournalArtifactAccessing,
         finalizationJobAccess: any DictationFinalizationJobAccessing,
         reprocessingOperation: (@Sendable (UUID) async throws -> Void)?,
-        microphonePermissionOperation: (@Sendable () async -> Bool)?
+        microphonePermissionOperation: (@Sendable () async -> Bool)?,
+        adapters: DictationRuntimeAdapters
     ) {
+        self.adapters = adapters
         self.reprocessingOperation = reprocessingOperation
         self.microphonePermissionOperation = microphonePermissionOperation
         self.processQueue = processQueue
@@ -261,7 +280,7 @@ final class DictationRuntime: @unchecked Sendable {
         self.audioJournalArtifactAccess = audioJournalArtifactAccess
         self.finalizationJobAccess = finalizationJobAccess
         self.audioCaptureSessionCoordinator = AudioCaptureSessionCoordinator(
-            capture: AVAudioCaptureService(),
+            capture: adapters.audioCapture,
             processingQueue: processQueue,
             maximumBufferedFrames: 32_000)
         self.mediaPlaybackService = MediaPlaybackService.forCurrentMac()
