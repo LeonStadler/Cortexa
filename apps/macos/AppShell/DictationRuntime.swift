@@ -817,16 +817,22 @@ final class DictationRuntime: @unchecked Sendable {
                     if lockedTarget == nil {
                         lockedTarget = resolveAvailableTextTarget()
                     }
-                    withSessionLock {
-                        guard self.sessionState.snapshot().sessionID == sessionID else { return }
+                    let targetBound = withSessionLock { () -> Bool in
+                        guard self.sessionState.snapshot().sessionID == sessionID else { return false }
                         self.target = lockedTarget
                         let sessionSnapshot = self.sessionState.snapshot()
                         let bindingID = lockedTarget == nil
                             ? nil : (sessionSnapshot.targetBindingID ?? UUID())
-                        _ = self.sessionState.handle(
-                            .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID))
+                        guard self.sessionState.handle(
+                            .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID)) == .applied
+                        else {
+                            self.target = nil
+                            return false
+                        }
                         self.waitingForInsertionTarget = lockedTarget == nil
+                        return true
                     }
+                    guard targetBound else { throw CancellationError() }
                     if lockedTarget == nil {
                         publishDiagnostic(
                             "Kein Textfeld aktiv. Das Diktat startet trotzdem und wartet auf ein fokussiertes Ziel."
@@ -834,13 +840,16 @@ final class DictationRuntime: @unchecked Sendable {
                         schedulePendingStreamingInsertionIfNeeded()
                     }
                 } else {
-                    withSessionLock {
-                        guard self.sessionState.snapshot().sessionID == sessionID else { return }
+                    let targetCleared = withSessionLock { () -> Bool in
+                        guard self.sessionState.snapshot().sessionID == sessionID else { return false }
+                        guard self.sessionState.handle(
+                            .targetAvailabilityChanged(sessionID: sessionID, bindingID: nil)) == .applied
+                        else { return false }
                         self.target = nil
-                        _ = self.sessionState.handle(
-                            .targetAvailabilityChanged(sessionID: sessionID, bindingID: nil))
                         self.waitingForInsertionTarget = false
+                        return true
                     }
+                    guard targetCleared else { throw CancellationError() }
                     if requiresDirectInsertion {
                         publishDiagnostic(
                             "Bedienungshilfen fehlen. Das Diktat läuft im eingeschränkten Modus ohne direktes Einfügen."

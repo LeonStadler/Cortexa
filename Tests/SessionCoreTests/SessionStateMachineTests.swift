@@ -256,6 +256,19 @@ final class SessionStateMachineTests: XCTestCase {
         XCTAssertEqual(machine.state, .cancelled)
     }
 
+    func testTargetAvailabilityIsRejectedAfterCancelWinsTheStartRace() {
+        var machine = TranscriptionSessionStateMachine()
+        let sessionID = UUID()
+        machine.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert))
+        machine.handle(.cancelRequested(sessionID: sessionID))
+
+        XCTAssertEqual(
+            machine.handle(.targetAvailabilityChanged(sessionID: sessionID, bindingID: UUID())),
+            .ignoredInvalidTransition)
+        XCTAssertEqual(machine.state, .cancelled)
+        XCTAssertNil(machine.targetBindingID)
+    }
+
     func testStartWhileActiveIsRejectedWithoutReplacingSession() {
         var machine = TranscriptionSessionStateMachine()
         let sessionID = UUID()
