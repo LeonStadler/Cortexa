@@ -117,6 +117,10 @@ Note: the current macOS implementation deliberately skips the separate final AI 
 
 ## Session State Machine
 
+Status strings exposed to the AppShell are a presentation projection with their own session and
+generation guard. `DictationSessionStatusCoordinator` owns that guard independently from the
+session state machine so stale main-queue updates cannot overwrite the current session status.
+
 States:
 
 - `idle`

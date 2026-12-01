@@ -370,9 +370,7 @@ final class DictationRuntime: @unchecked Sendable {
     private let finalTranscriptAcceptancePolicy = FinalTranscriptAcceptancePolicy()
     private var audioArtifactCleanupInProgress = false
     private let sessionCleanupGate = SessionCleanupGate()
-    private var latestSessionStatusID: UUID?
-    private var sessionStatusGeneration: UInt64 = 0
-    private var terminalSessionStatusID: UUID?
+    private let sessionStatusCoordinator = DictationSessionStatusCoordinator()
     private var activeReprocessJobID: UUID? { reprocessingCoordinator.activeJobID }
     private var activeReprocessTask: Task<Void, Error>? { reprocessingCoordinator.activeTask }
     private var abortInProgress = false
@@ -747,7 +745,7 @@ final class DictationRuntime: @unchecked Sendable {
     func prepareRuntime() {
         cancelRuntimeUnloadTask()
         publishDebug("runtime.prepare.begin")
-        let statusGeneration = withSessionLock { sessionStatusGeneration }
+        let statusGeneration = sessionStatusCoordinator.currentGeneration()
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -763,7 +761,7 @@ final class DictationRuntime: @unchecked Sendable {
     func prepareRuntimeIfModelAvailable() {
         cancelRuntimeUnloadTask()
         publishDebug("runtime.prepare.begin")
-        let statusGeneration = withSessionLock { sessionStatusGeneration }
+        let statusGeneration = sessionStatusCoordinator.currentGeneration()
         Task { [weak self] in
             guard let self else { return }
             await self.prepareRuntimeIfModelAvailable(statusGeneration: statusGeneration)
@@ -1246,9 +1244,7 @@ final class DictationRuntime: @unchecked Sendable {
                 return ("Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden.", nil)
             }
             invalidateASRCallbacks()
-            latestSessionStatusID = sessionID
-            sessionStatusGeneration &+= 1
-            terminalSessionStatusID = nil
+            sessionStatusCoordinator.begin(sessionID: sessionID)
             let reprocessTask = activeReprocessTask
             startTask = makeStartTask(
                 sessionID: sessionID,
@@ -2325,10 +2321,7 @@ final class DictationRuntime: @unchecked Sendable {
             guard sessionState.snapshot().sessionID == sessionID,
                   sessionCleanupGate.claim(sessionID: sessionID) else { return false }
             invalidateASRCallbacks()
-            if terminalSessionStatusID != sessionID {
-                sessionStatusGeneration &+= 1
-                terminalSessionStatusID = sessionID
-            }
+            sessionStatusCoordinator.markTerminal(sessionID: sessionID)
             return true
         }
         guard claimed else { return false }
@@ -2575,27 +2568,18 @@ final class DictationRuntime: @unchecked Sendable {
     private func publishStatus(_ value: String, ifSessionStatusGenerationIs generation: UInt64) {
         DispatchQueue.main.async { [weak self] in
             guard let self,
-                  self.withSessionLock({ self.sessionStatusGeneration == generation }) else { return }
+                  self.sessionStatusCoordinator.isCurrent(generation: generation) else { return }
             self.onStatus?(value)
         }
     }
 
     private func publishStatus(_ value: String, forSessionID sessionID: UUID) {
-        let generation = withSessionLock { () -> UInt64? in
-            guard latestSessionStatusID == sessionID else { return nil }
-            let isTerminal = value == "Idle" || value == "Error"
-            guard isTerminal || terminalSessionStatusID != sessionID else { return nil }
-            if isTerminal { terminalSessionStatusID = sessionID }
-            sessionStatusGeneration &+= 1
-            return sessionStatusGeneration
-        }
+        let generation = sessionStatusCoordinator.recordStatus(value, sessionID: sessionID)
         guard let generation else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self,
-                  self.withSessionLock({
-                      self.latestSessionStatusID == sessionID
-                          && self.sessionStatusGeneration == generation
-                  }) else { return }
+                  self.sessionStatusCoordinator.isCurrent(
+                      sessionID: sessionID, generation: generation) else { return }
             self.onStatus?(value)
         }
     }
