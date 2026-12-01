@@ -38,22 +38,27 @@ final class AppOperationalRefreshCoordinatorTests: XCTestCase {
         XCTAssertEqual(events.values.last, "audit:lifecycle.refresh reason=system-wake")
     }
 
-    func testRefreshSkipsWhisperPreparationForFluidAudioModel() {
-        let events = RefreshEvents()
-        let coordinator = makeCoordinator(events: events)
+    func testRefreshSkipsWhisperPreparationForManagedSpeechRuntimes() {
+        for runtime in [VoiceModelRuntime.fluidAudio, .nemoSpeech] {
+            let events = RefreshEvents()
+            let coordinator = makeCoordinator(events: events)
 
-        coordinator.refresh(
-            reason: "app-active",
-            selectedModelRuntime: .fluidAudio,
-            onboardingIsComplete: true
-        )
+            coordinator.refresh(
+                reason: "app-active",
+                selectedModelRuntime: runtime,
+                onboardingIsComplete: true
+            )
 
-        XCTAssertFalse(events.values.contains("prepare"))
-        XCTAssertFalse(events.values.contains("prepare-if-available"))
-        XCTAssertEqual(events.values, [
-            "hotkey:true", "capabilities", "ai:app-active", "permissions:app-active",
-            "updater", "audit:lifecycle.refresh reason=app-active"
-        ])
+            XCTAssertFalse(events.values.contains("prepare"), "Unexpected prepare for \\(runtime)")
+            XCTAssertFalse(
+                events.values.contains("prepare-if-available"),
+                "Unexpected warm prepare for \\(runtime)"
+            )
+            XCTAssertEqual(events.values, [
+                "hotkey:true", "capabilities", "ai:app-active", "permissions:app-active",
+                "updater", "audit:lifecycle.refresh reason=app-active"
+            ])
+        }
     }
 
     private func makeCoordinator(events: RefreshEvents) -> AppOperationalRefreshCoordinator {
