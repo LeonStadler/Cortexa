@@ -112,16 +112,13 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         let job = snapshot.job
         let sourceAttempt = snapshot.sourceAttempt
         let audioURL = audioArtifacts.audioJournalURL(jobID: jobID)
-        let temporaryWAVURL = audioArtifacts.audioJournalDirectoryURL
-            .appendingPathComponent("\(jobID.uuidString)-\(UUID().uuidString).wav", isDirectory: false)
+        let temporaryWAVURL = audioArtifacts.temporaryFinalizationWAVURL(jobID: jobID)
         defer {
-            if FileManager.default.fileExists(atPath: temporaryWAVURL.path) {
-                do {
-                    try FileManager.default.removeItem(at: temporaryWAVURL)
-                } catch {
-                    publishDiagnostic(
-                        "Temporäre Reprocessing-Datei konnte nicht entfernt werden: \(error.localizedDescription)")
-                }
+            do {
+                try audioArtifacts.removeTemporaryFinalizationWAV(at: temporaryWAVURL)
+            } catch {
+                publishDiagnostic(
+                    "Temporäre Reprocessing-Datei konnte nicht entfernt werden: \(error.localizedDescription)")
             }
         }
 
@@ -135,16 +132,8 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             : audioArtifacts.acquireAudioJournalReadLease(jobID: jobID)
         defer { audioJournalReadLease?.release() }
         try Task.checkCancellation()
-        let expectedByteCount = sourceAttempt.checkpointOffset.multipliedReportingOverflow(by: 4)
-        let hasConfirmedAudio: Bool
-        if audioJournalReadLease != nil,
-           !expectedByteCount.overflow, sourceAttempt.checkpointOffset > 0,
-           let audioAttributes = try? FileManager.default.attributesOfItem(atPath: audioURL.path),
-           let audioFileSize = audioAttributes[.size] as? NSNumber {
-            hasConfirmedAudio = audioFileSize.int64Value >= expectedByteCount.partialValue
-        } else {
-            hasConfirmedAudio = false
-        }
+        let hasConfirmedAudio = audioJournalReadLease != nil
+            && audioArtifacts.hasConfirmedAudio(jobID: jobID, sampleCount: sourceAttempt.checkpointOffset)
         if !hasConfirmedAudio { audioJournalReadLease?.release() }
         let canReprocessText = sourceAttempt.configuration.pipelineVersion > 0
             && activeTranscript != nil

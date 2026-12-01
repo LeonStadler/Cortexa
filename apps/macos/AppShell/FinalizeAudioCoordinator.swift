@@ -15,6 +15,7 @@ final class FinalizeAudioCoordinator {
     typealias DiagnosticPublisher = (String) -> Void
 
     private let jobStore: any DictationFinalizationJobAccessing
+    private let audioArtifacts: any AudioJournalArtifactAccessing
     private let engineProvider: () throws -> any SpeechRecognitionEngine
     private let transcriptionService: JournalFinalTranscriptionService
     private let asrConfigurationProvider: ASRConfigurationProvider
@@ -24,6 +25,7 @@ final class FinalizeAudioCoordinator {
 
     init(
         jobStore: any DictationFinalizationJobAccessing,
+        audioArtifacts: any AudioJournalArtifactAccessing,
         engineProvider: @escaping () throws -> any SpeechRecognitionEngine,
         transcriptionService: JournalFinalTranscriptionService,
         asrConfigurationProvider: @escaping ASRConfigurationProvider,
@@ -32,6 +34,7 @@ final class FinalizeAudioCoordinator {
         diagnosticPublisher: @escaping DiagnosticPublisher
     ) {
         self.jobStore = jobStore
+        self.audioArtifacts = audioArtifacts
         self.engineProvider = engineProvider
         self.transcriptionService = transcriptionService
         self.asrConfigurationProvider = asrConfigurationProvider
@@ -55,10 +58,16 @@ final class FinalizeAudioCoordinator {
             throw DictationRuntimeError.invalidAudioPipeline
         }
         let attempt = try jobStore.loadAttempt(id: job.attemptID)
-        let journalURL = jobStore.audioJournalURL(jobID: job.jobID)
-        let temporaryWAVURL = jobStore.audioJournalDirectoryURL
-            .appendingPathComponent("\(job.jobID.uuidString)-\(UUID().uuidString).wav", isDirectory: false)
-        defer { removeTemporaryWAVIfPresent(temporaryWAVURL) }
+        let journalURL = audioArtifacts.audioJournalURL(jobID: job.jobID)
+        let temporaryWAVURL = audioArtifacts.temporaryFinalizationWAVURL(jobID: job.jobID)
+        defer {
+            do {
+                try audioArtifacts.removeTemporaryFinalizationWAV(at: temporaryWAVURL)
+            } catch {
+                diagnosticPublisher(
+                    "Temporäre Finalisierungsdatei konnte nicht entfernt werden: \(error.localizedDescription)")
+            }
+        }
 
         let savedAudio = attempt.configuration.audioProcessing
         let final = try await transcriptionService.transcribe(
@@ -90,13 +99,4 @@ final class FinalizeAudioCoordinator {
         return languageFallbackProvider()
     }
 
-    private func removeTemporaryWAVIfPresent(_ url: URL) {
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-        do {
-            try FileManager.default.removeItem(at: url)
-        } catch {
-            diagnosticPublisher(
-                "Temporäre Finalisierungsdatei konnte nicht entfernt werden: \(error.localizedDescription)")
-        }
-    }
 }

@@ -92,6 +92,7 @@ final class FinalizeAudioCoordinatorTests: XCTestCase {
     ) -> FinalizeAudioCoordinator {
         FinalizeAudioCoordinator(
             jobStore: fixture.durableJobs,
+            audioArtifacts: fixture.durableJobs.audioJournalArtifactStore,
             engineProvider: { engine },
             transcriptionService: JournalFinalTranscriptionService(),
             asrConfigurationProvider: {

@@ -136,6 +136,7 @@ final class DictationRuntime: @unchecked Sendable {
         audioTranscriptionOperation: nil)
     private lazy var finalizeAudioCoordinator = FinalizeAudioCoordinator(
         jobStore: finalizationJobAccess,
+        audioArtifacts: audioJournalArtifactAccess,
         engineProvider: { [weak self] in
             guard let self else { throw CancellationError() }
             return self.speechEngineConfigurationCoordinator.currentEngine()

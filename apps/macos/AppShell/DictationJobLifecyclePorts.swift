@@ -42,8 +42,6 @@ protocol DictationSessionJobStoring: Sendable {
 protocol DictationAudioJournalControlling: Sendable {
     var hasActiveJobOrJournal: Bool { get }
     var isAudioJournalOpen: Bool { get }
-    var audioJournalDirectoryURL: URL { get }
-    func audioJournalURL(jobID: UUID) -> URL
     func appendAudio(sessionID: UUID, samples: [Float]) throws
     func flushAudioJournalBuffer() throws
     func clearAudioJournalBuffer()
@@ -65,13 +63,14 @@ protocol DictationJobMaintenanceStoring: Sendable {
 }
 
 protocol AudioJournalArtifactAccessing: Sendable {
-    var audioJournalDirectoryURL: URL { get }
     func ensureDirectory() throws
     func audioJournalURL(jobID: UUID) -> URL
+    func temporaryFinalizationWAVURL(jobID: UUID) -> URL
     func containsJournal(jobID: UUID) -> Bool
     func hasConfirmedAudio(jobID: UUID, sampleCount: Int64) -> Bool
     func acquireAudioJournalReadLease(jobID: UUID) -> AudioJournalReadLease
     func removeAudioJournal(jobID: UUID) throws
+    func removeTemporaryFinalizationWAV(at url: URL) throws
     func cleanupOrphanedAudioArtifacts(knownJobIDs: Set<UUID>) throws -> Int
 }
 

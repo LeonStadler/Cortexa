@@ -52,8 +52,6 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     private let repositoryProvider: any DictationJobRepositoryProviding
     private let historyFileURL: URL
     let audioJournalArtifactStore: any AudioJournalArtifactAccessing
-    var audioJournalDirectoryURL: URL { audioJournalArtifactStore.audioJournalDirectoryURL }
-
     private var activeJobValue: ActiveJob?
     private var activeRepository: (any DictationJobRepository)?
     private var audioRetentionPolicy: AudioRetentionPolicy = .immediately
@@ -439,7 +437,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         }
     }
 
-    func audioJournalURL(jobID: UUID) -> URL {
+    private func audioJournalURL(jobID: UUID) -> URL {
         audioJournalArtifactStore.audioJournalURL(jobID: jobID)
     }
 

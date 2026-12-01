@@ -24,6 +24,12 @@ final class AudioJournalArtifactStore: @unchecked Sendable {
         audioJournalDirectoryURL.appendingPathComponent("\(jobID.uuidString).f32", isDirectory: false)
     }
 
+    func temporaryFinalizationWAVURL(jobID: UUID) -> URL {
+        audioJournalDirectoryURL.appendingPathComponent(
+            "\(jobID.uuidString)-\(UUID().uuidString).wav",
+            isDirectory: false)
+    }
+
     func containsJournal(jobID: UUID) -> Bool {
         FileManager.default.fileExists(atPath: audioJournalURL(jobID: jobID).path)
     }
@@ -58,6 +64,14 @@ final class AudioJournalArtifactStore: @unchecked Sendable {
             try FileManager.default.removeItem(at: audioJournalURL(jobID: jobID))
         } catch let error as CocoaError where error.code == .fileNoSuchFile {
             // Repeated deletion is safe when startup cleanup already removed the artifact.
+        }
+    }
+
+    func removeTemporaryFinalizationWAV(at url: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            // Startup cleanup may already have removed this temporary artifact.
         }
     }
 
