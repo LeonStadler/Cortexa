@@ -47,6 +47,7 @@ Die offenen Issues #1–#28 und #37–#47 wurden am 2026-12-01 gegen den Archite
 - Die injizierten Runtime-, Jobpersistenz-, Wiederverarbeitungs-, Hotkey- und Keychain-Ports liegen in `AppShellPorts.swift`, getrennt vom `ObservableObject` und der eigentlichen Komposition.
 - Die History-/Permission-Anzeigemodelle und wiederverwendbaren Einstellungswerte liegen in `MacAppPresentationModels.swift`, statt den Präsentationszustand mit Typdefinitionen in `MacAppState.swift` aufzublähen. Persistierte Raw-Value-Schlüssel und UI-Verhalten bleiben unverändert.
 - Berechtigungs-, operativer Refresh- und App-Lifecycle-Coordinator sowie Session-Einstieg und History werden über lazy Eigenschaften komponiert. `MacAppState` hält keine implizit entpackten Controller-/Coordinator-Speicher mehr; der Konstruktor konfiguriert keine dieser Callback-Gruppen.
+- Einstellungswerte bleiben als präsentierbarer Zustand in `MacAppState`; sämtliche `UserDefaults`-Schreibvorgänge laufen nun über `MacAppPreferencesStore`. Hotkey-, Modellvalidierungs- und Dock-Nebenwirkungen verbleiben am jeweiligen Zustandsübergang. Laden und Speichern besitzen damit dieselbe Persistenzgrenze; eine spätere Aufteilung der Zustandsprojektionen bleibt Teil von #43.
 - Dies ist ein begrenzter Schritt aus #38, kein vollständiger Actor-Umbau: Aufnahmezustand und mehrere synchronen Callback-Pfade verwenden weiterhin den lock-geschützten Zustand. Die vollständige Eigentümerschaft von Session-Übergängen und die reale ASR-/Audiointegration bleiben offene Kriterien.
 
 ## Verhaltensmatrix

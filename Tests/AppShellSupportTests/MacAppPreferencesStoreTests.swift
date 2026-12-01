@@ -5,6 +5,23 @@ import XCTest
 @testable import AppShellSupport
 
 final class MacAppPreferencesStoreTests: XCTestCase {
+    func testStoreOwnsPreferenceWritesAndNilRemovesOptionalValues() {
+        let defaultsName = "MacAppPreferencesStoreTests.save.\(UUID().uuidString)"
+        let userDefaults = UserDefaults(suiteName: defaultsName)!
+        defer { userDefaults.removePersistentDomain(forName: defaultsName) }
+        let store = MacAppPreferencesStore(userDefaults: userDefaults)
+
+        store.save(false, forKey: MacAppPreferencesStore.Keys.streamingEnabled)
+        store.save("model-id", forKey: MacAppPreferencesStore.Keys.selectedAIModelID)
+
+        XCTAssertFalse(userDefaults.bool(forKey: MacAppPreferencesStore.Keys.streamingEnabled))
+        XCTAssertEqual(userDefaults.string(forKey: MacAppPreferencesStore.Keys.selectedAIModelID), "model-id")
+
+        store.save(nil, forKey: MacAppPreferencesStore.Keys.selectedAIModelID)
+
+        XCTAssertNil(userDefaults.object(forKey: MacAppPreferencesStore.Keys.selectedAIModelID))
+    }
+
     func testLoadInitialStateUsesPersistedValues() {
         let defaultsName = "MacAppPreferencesStoreTests.\(UUID().uuidString)"
         let userDefaults = UserDefaults(suiteName: defaultsName)!

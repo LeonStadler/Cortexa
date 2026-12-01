@@ -18,21 +18,21 @@ final class MacAppState: ObservableObject {
 
     @Published var streamingEnabled: Bool {
         didSet {
-            userDefaults.set(streamingEnabled, forKey: MacAppPreferencesStore.Keys.streamingEnabled)
+            preferencesStore.save(streamingEnabled, forKey: MacAppPreferencesStore.Keys.streamingEnabled)
         }
     }
 
     @Published var selectedLanguage: DictationLanguage {
         didSet {
             if oldValue != selectedLanguage { voiceSelectionRevision &+= 1 }
-            userDefaults.set(selectedLanguage.rawValue, forKey: MacAppPreferencesStore.Keys.selectedLanguage)
+            preferencesStore.save(selectedLanguage.rawValue, forKey: MacAppPreferencesStore.Keys.selectedLanguage)
             sanitizeSpeechModelSelections()
         }
     }
 
     @Published var translationOutputMode: TranslationOutputMode {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 translationOutputMode.rawValue, forKey: MacAppPreferencesStore.Keys.translationOutputMode)
             sanitizeSpeechModelSelections()
         }
@@ -40,7 +40,7 @@ final class MacAppState: ObservableObject {
 
     @Published var visibleMenuBarLanguages: [String] {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 visibleMenuBarLanguages, forKey: MacAppPreferencesStore.Keys.visibleMenuBarLanguages)
             sanitizeVisibleMenuBarLanguages()
         }
@@ -48,14 +48,14 @@ final class MacAppState: ObservableObject {
 
     @Published var performanceProfile: DictationPerformance {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 performanceProfile.rawValue, forKey: MacAppPreferencesStore.Keys.performanceProfile)
         }
     }
 
     @Published var autoResolveVoiceModelConflicts: Bool {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 autoResolveVoiceModelConflicts,
                 forKey: MacAppPreferencesStore.Keys.autoResolveVoiceModelConflicts)
         }
@@ -64,7 +64,7 @@ final class MacAppState: ObservableObject {
     @Published var selectedVoiceProviderID: String {
         didSet {
             if oldValue != selectedVoiceProviderID { voiceSelectionRevision &+= 1 }
-            userDefaults.set(
+            preferencesStore.save(
                 selectedVoiceProviderID, forKey: MacAppPreferencesStore.Keys.selectedVoiceProviderID)
             sanitizeSpeechModelSelections()
         }
@@ -73,7 +73,7 @@ final class MacAppState: ObservableObject {
     @Published var selectedVoiceModelID: String {
         didSet {
             if oldValue != selectedVoiceModelID { voiceSelectionRevision &+= 1 }
-            userDefaults.set(selectedVoiceModelID, forKey: MacAppPreferencesStore.Keys.selectedVoiceModelID)
+            preferencesStore.save(selectedVoiceModelID, forKey: MacAppPreferencesStore.Keys.selectedVoiceModelID)
             sanitizeSpeechModelSelections()
         }
     }
@@ -87,49 +87,49 @@ final class MacAppState: ObservableObject {
 
     @Published var selectedHotkey: HotkeyBinding {
         didSet {
-            userDefaults.set(selectedHotkey.rawValue, forKey: MacAppPreferencesStore.Keys.selectedHotkey)
+            preferencesStore.save(selectedHotkey.rawValue, forKey: MacAppPreferencesStore.Keys.selectedHotkey)
             registerSelectedHotkey(force: true)
         }
     }
 
     @Published var toggleShortcutEnabled: Bool {
         didSet {
-            userDefaults.set(toggleShortcutEnabled, forKey: MacAppPreferencesStore.Keys.toggleShortcutEnabled)
+            preferencesStore.save(toggleShortcutEnabled, forKey: MacAppPreferencesStore.Keys.toggleShortcutEnabled)
             registerSelectedHotkey(force: true)
         }
     }
 
     @Published var holdToDictateEnabled: Bool {
         didSet {
-            userDefaults.set(holdToDictateEnabled, forKey: MacAppPreferencesStore.Keys.holdToDictateEnabled)
+            preferencesStore.save(holdToDictateEnabled, forKey: MacAppPreferencesStore.Keys.holdToDictateEnabled)
             registerSelectedHotkey(force: true)
         }
     }
 
     @Published var holdShortcut: HotkeyBinding {
         didSet {
-            userDefaults.set(holdShortcut.rawValue, forKey: MacAppPreferencesStore.Keys.holdShortcut)
+            preferencesStore.save(holdShortcut.rawValue, forKey: MacAppPreferencesStore.Keys.holdShortcut)
             registerSelectedHotkey(force: true)
         }
     }
 
     @Published var cancelShortcutEnabled: Bool {
         didSet {
-            userDefaults.set(cancelShortcutEnabled, forKey: MacAppPreferencesStore.Keys.cancelShortcutEnabled)
+            preferencesStore.save(cancelShortcutEnabled, forKey: MacAppPreferencesStore.Keys.cancelShortcutEnabled)
             registerSelectedHotkey(force: true)
         }
     }
 
     @Published var cancelShortcut: HotkeyBinding {
         didSet {
-            userDefaults.set(cancelShortcut.rawValue, forKey: MacAppPreferencesStore.Keys.cancelShortcut)
+            preferencesStore.save(cancelShortcut.rawValue, forKey: MacAppPreferencesStore.Keys.cancelShortcut)
             registerSelectedHotkey(force: true)
         }
     }
 
     @Published var modeSwitchShortcutEnabled: Bool {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 modeSwitchShortcutEnabled, forKey: MacAppPreferencesStore.Keys.modeSwitchShortcutEnabled)
             registerSelectedHotkey(force: true)
         }
@@ -137,7 +137,7 @@ final class MacAppState: ObservableObject {
 
     @Published var modeSwitchShortcut: HotkeyBinding {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 modeSwitchShortcut.rawValue, forKey: MacAppPreferencesStore.Keys.modeSwitchShortcut)
             registerSelectedHotkey(force: true)
         }
@@ -145,14 +145,14 @@ final class MacAppState: ObservableObject {
 
     @Published var finalResultDeliveryMode: FinalResultDeliveryMode {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 finalResultDeliveryMode.rawValue, forKey: MacAppPreferencesStore.Keys.finalResultDeliveryMode)
         }
     }
 
     @Published var clipboardFallbackWhenNoTarget: Bool {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 clipboardFallbackWhenNoTarget,
                 forKey: MacAppPreferencesStore.Keys.clipboardFallbackWhenNoTarget)
         }
@@ -160,26 +160,26 @@ final class MacAppState: ObservableObject {
 
     @Published var liveRewriteScope: LiveRewriteScope {
         didSet {
-            userDefaults.set(liveRewriteScope.rawValue, forKey: MacAppPreferencesStore.Keys.liveRewriteScope)
+            preferencesStore.save(liveRewriteScope.rawValue, forKey: MacAppPreferencesStore.Keys.liveRewriteScope)
         }
     }
 
     @Published var showMenuBarShortcutHints: Bool {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 showMenuBarShortcutHints, forKey: MacAppPreferencesStore.Keys.showMenuBarShortcutHints)
         }
     }
 
     @Published var compactMenuBarDesign: Bool {
         didSet {
-            userDefaults.set(compactMenuBarDesign, forKey: MacAppPreferencesStore.Keys.compactMenuBarDesign)
+            preferencesStore.save(compactMenuBarDesign, forKey: MacAppPreferencesStore.Keys.compactMenuBarDesign)
         }
     }
 
     @Published var showInDock: Bool {
         didSet {
-            userDefaults.set(showInDock, forKey: MacAppPreferencesStore.Keys.showInDock)
+            preferencesStore.save(showInDock, forKey: MacAppPreferencesStore.Keys.showInDock)
             let policyApplied = applyActivationPolicy()
             if policyApplied {
                 scheduleSettingsReopenAfterDockPolicyChange()
@@ -189,14 +189,14 @@ final class MacAppState: ObservableObject {
 
     @Published var launchOnLoginEnabled: Bool {
         didSet {
-            userDefaults.set(launchOnLoginEnabled, forKey: MacAppPreferencesStore.Keys.launchOnLoginEnabled)
+            preferencesStore.save(launchOnLoginEnabled, forKey: MacAppPreferencesStore.Keys.launchOnLoginEnabled)
             syncLaunchOnLogin()
         }
     }
 
     @Published var automaticallyCheckForUpdates: Bool {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 automaticallyCheckForUpdates, forKey: MacAppPreferencesStore.Keys.automaticallyCheckForUpdates)
             syncAutomaticUpdateChecks()
         }
@@ -204,7 +204,7 @@ final class MacAppState: ObservableObject {
 
     @Published var debugModeEnabled: Bool {
         didSet {
-            userDefaults.set(debugModeEnabled, forKey: MacAppPreferencesStore.Keys.debugModeEnabled)
+            preferencesStore.save(debugModeEnabled, forKey: MacAppPreferencesStore.Keys.debugModeEnabled)
             if debugModeEnabled {
                 appendDebug("debug-mode.enabled")
             } else {
@@ -215,20 +215,20 @@ final class MacAppState: ObservableObject {
 
     @Published var aiProcessingEnabled: Bool {
         didSet {
-            userDefaults.set(aiProcessingEnabled, forKey: MacAppPreferencesStore.Keys.aiProcessingEnabled)
+            preferencesStore.save(aiProcessingEnabled, forKey: MacAppPreferencesStore.Keys.aiProcessingEnabled)
         }
     }
 
     @Published var selectedAIModelID: String? {
         didSet {
-            userDefaults.set(selectedAIModelID, forKey: MacAppPreferencesStore.Keys.selectedAIModelID)
+            preferencesStore.save(selectedAIModelID, forKey: MacAppPreferencesStore.Keys.selectedAIModelID)
             rebuildAIProcessingStack(reason: "model-selection")
         }
     }
 
     @Published var aiProcessingApplyDuringLiveInsertion: Bool {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 aiProcessingApplyDuringLiveInsertion,
                 forKey: MacAppPreferencesStore.Keys.aiProcessingApplyDuringLiveInsertion)
         }
@@ -236,7 +236,7 @@ final class MacAppState: ObservableObject {
 
     @Published var aiProcessingApplyToFinalResult: Bool {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 aiProcessingApplyToFinalResult,
                 forKey: MacAppPreferencesStore.Keys.aiProcessingApplyToFinalResult)
         }
@@ -244,21 +244,21 @@ final class MacAppState: ObservableObject {
 
     @Published var aiTaskCleanupEnabled: Bool {
         didSet {
-            userDefaults.set(aiTaskCleanupEnabled, forKey: MacAppPreferencesStore.Keys.aiTaskCleanupEnabled)
+            preferencesStore.save(aiTaskCleanupEnabled, forKey: MacAppPreferencesStore.Keys.aiTaskCleanupEnabled)
             sanitizeAIProcessingSelections()
         }
     }
 
     @Published var aiTaskToneEnabled: Bool {
         didSet {
-            userDefaults.set(aiTaskToneEnabled, forKey: MacAppPreferencesStore.Keys.aiTaskToneEnabled)
+            preferencesStore.save(aiTaskToneEnabled, forKey: MacAppPreferencesStore.Keys.aiTaskToneEnabled)
             sanitizeAIProcessingSelections()
         }
     }
 
     @Published var aiTaskSalutationEnabled: Bool {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 aiTaskSalutationEnabled, forKey: MacAppPreferencesStore.Keys.aiTaskSalutationEnabled)
             sanitizeAIProcessingSelections()
         }
@@ -266,20 +266,20 @@ final class MacAppState: ObservableObject {
 
     @Published var aiTaskFormatEnabled: Bool {
         didSet {
-            userDefaults.set(aiTaskFormatEnabled, forKey: MacAppPreferencesStore.Keys.aiTaskFormatEnabled)
+            preferencesStore.save(aiTaskFormatEnabled, forKey: MacAppPreferencesStore.Keys.aiTaskFormatEnabled)
             sanitizeAIProcessingSelections()
         }
     }
 
     @Published var aiRevisionGoal: AIRevisionGoal {
         didSet {
-            userDefaults.set(aiRevisionGoal.rawValue, forKey: MacAppPreferencesStore.Keys.aiRevisionGoal)
+            preferencesStore.save(aiRevisionGoal.rawValue, forKey: MacAppPreferencesStore.Keys.aiRevisionGoal)
         }
     }
 
     @Published var aiFormattingMode: AIFormattingMode {
         didSet {
-            userDefaults.set(aiFormattingMode.rawValue, forKey: MacAppPreferencesStore.Keys.aiFormattingMode)
+            preferencesStore.save(aiFormattingMode.rawValue, forKey: MacAppPreferencesStore.Keys.aiFormattingMode)
             sanitizeAIProcessingSelections()
         }
     }
@@ -290,7 +290,7 @@ final class MacAppState: ObservableObject {
                 aiWritingStyle = .none
                 return
             }
-            userDefaults.set(aiWritingStyle.rawValue, forKey: MacAppPreferencesStore.Keys.aiWritingStyle)
+            preferencesStore.save(aiWritingStyle.rawValue, forKey: MacAppPreferencesStore.Keys.aiWritingStyle)
         }
     }
 
@@ -300,7 +300,7 @@ final class MacAppState: ObservableObject {
                 aiSalutation = .none
                 return
             }
-            userDefaults.set(aiSalutation.rawValue, forKey: MacAppPreferencesStore.Keys.aiSalutation)
+            preferencesStore.save(aiSalutation.rawValue, forKey: MacAppPreferencesStore.Keys.aiSalutation)
         }
     }
 
@@ -312,13 +312,13 @@ final class MacAppState: ObservableObject {
                 aiCleanupIntensity = clamped
                 return
             }
-            userDefaults.set(aiCleanupIntensity, forKey: MacAppPreferencesStore.Keys.aiCleanupIntensity)
+            preferencesStore.save(aiCleanupIntensity, forKey: MacAppPreferencesStore.Keys.aiCleanupIntensity)
         }
     }
 
     @Published var voiceModelActiveDuration: VoiceModelActiveDuration {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 voiceModelActiveDuration.rawValue, forKey: MacAppPreferencesStore.Keys.voiceModelActiveDuration
             )
             dictationRuntime.setVoiceModelActiveDuration(voiceModelActiveDuration)
@@ -327,45 +327,45 @@ final class MacAppState: ObservableObject {
 
     @Published var automaticMicrophoneGainBoost: Bool {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 automaticMicrophoneGainBoost, forKey: MacAppPreferencesStore.Keys.automaticMicrophoneGainBoost)
         }
     }
 
     @Published var silenceRemovalEnabled: Bool {
         didSet {
-            userDefaults.set(silenceRemovalEnabled, forKey: MacAppPreferencesStore.Keys.silenceRemovalEnabled)
+            preferencesStore.save(silenceRemovalEnabled, forKey: MacAppPreferencesStore.Keys.silenceRemovalEnabled)
         }
     }
 
     @Published var dynamicNormalizationEnabled: Bool {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 dynamicNormalizationEnabled, forKey: MacAppPreferencesStore.Keys.dynamicNormalizationEnabled)
         }
     }
 
     @Published var noiseSuppressionLevel: Double {
         didSet {
-            userDefaults.set(noiseSuppressionLevel, forKey: MacAppPreferencesStore.Keys.noiseSuppressionLevel)
+            preferencesStore.save(noiseSuppressionLevel, forKey: MacAppPreferencesStore.Keys.noiseSuppressionLevel)
         }
     }
 
     @Published var soundEffectsEnabled: Bool {
         didSet {
-            userDefaults.set(soundEffectsEnabled, forKey: MacAppPreferencesStore.Keys.soundEffectsEnabled)
+            preferencesStore.save(soundEffectsEnabled, forKey: MacAppPreferencesStore.Keys.soundEffectsEnabled)
         }
     }
 
     @Published var soundEffectsVolume: Double {
         didSet {
-            userDefaults.set(soundEffectsVolume, forKey: MacAppPreferencesStore.Keys.soundEffectsVolume)
+            preferencesStore.save(soundEffectsVolume, forKey: MacAppPreferencesStore.Keys.soundEffectsVolume)
         }
     }
 
     @Published var historyRetentionPolicy: HistoryRetentionPolicy {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 historyRetentionPolicy.rawValue, forKey: MacAppPreferencesStore.Keys.historyRetentionPolicy)
             pruneHistoryIfNeeded()
         }
@@ -373,47 +373,47 @@ final class MacAppState: ObservableObject {
 
     @Published var audioRetentionPolicy: AudioRetentionPolicy {
         didSet {
-            userDefaults.set(audioRetentionPolicy.rawValue, forKey: MacAppPreferencesStore.Keys.audioRetentionPolicy)
+            preferencesStore.save(audioRetentionPolicy.rawValue, forKey: MacAppPreferencesStore.Keys.audioRetentionPolicy)
             dictationJobs.setAudioRetentionPolicy(audioRetentionPolicy)
         }
     }
 
     @Published var autoSendAfterPaste: Bool {
         didSet {
-            userDefaults.set(autoSendAfterPaste, forKey: MacAppPreferencesStore.Keys.autoSendAfterPaste)
+            preferencesStore.save(autoSendAfterPaste, forKey: MacAppPreferencesStore.Keys.autoSendAfterPaste)
         }
     }
 
     @Published var restoreClipboardAfterPaste: Bool {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 restoreClipboardAfterPaste, forKey: MacAppPreferencesStore.Keys.restoreClipboardAfterPaste)
         }
     }
 
     @Published var simulateKeypresses: Bool {
         didSet {
-            userDefaults.set(simulateKeypresses, forKey: MacAppPreferencesStore.Keys.simulateKeypresses)
+            preferencesStore.save(simulateKeypresses, forKey: MacAppPreferencesStore.Keys.simulateKeypresses)
         }
     }
 
     @Published var muteMusicWhileDictating: Bool {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 muteMusicWhileDictating, forKey: MacAppPreferencesStore.Keys.muteMusicWhileDictating)
         }
     }
 
     @Published var contextAwarenessMode: ContextAwarenessMode {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 contextAwarenessMode.rawValue, forKey: MacAppPreferencesStore.Keys.contextAwarenessMode)
         }
     }
 
     @Published var dictionaryAutoAddEnabled: Bool {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 dictionaryAutoAddEnabled, forKey: MacAppPreferencesStore.Keys.dictionaryAutoAddEnabled)
         }
     }
@@ -427,7 +427,7 @@ final class MacAppState: ObservableObject {
 
     @Published var selectedRemoteProviderID: String? {
         didSet {
-            userDefaults.set(
+            preferencesStore.save(
                 selectedRemoteProviderID, forKey: MacAppPreferencesStore.Keys.selectedRemoteProviderID)
             remoteProviderAPIKeyDraft =
                 selectedRemoteProviderID.flatMap {
@@ -465,7 +465,6 @@ final class MacAppState: ObservableObject {
     @Published var updaterFeedURLText: String = ""
     @Published var isSessionActive: Bool = false
 
-    private let userDefaults: UserDefaults
     private let preferencesStore: MacAppPreferencesStore
     private let sessionConfigurationBuilder: SessionConfigurationBuilder
     private let runtimeComposition: DictationRuntimeComposition?
@@ -902,7 +901,6 @@ final class MacAppState: ObservableObject {
         storageRootDirectory: URL? = nil,
         skipStartupSystemHooks: Bool = false
     ) {
-        self.userDefaults = userDefaults
         self.appConfiguration = configuration
         self.permissionController = permissionController
         let defaultComposition: DictationRuntimeComposition? = dictationRuntime == nil
@@ -1179,7 +1177,7 @@ final class MacAppState: ObservableObject {
         }
         if filtered != visibleMenuBarLanguages {
             visibleMenuBarLanguages = filtered
-            userDefaults.set(filtered, forKey: MacAppPreferencesStore.Keys.visibleMenuBarLanguages)
+            preferencesStore.save(filtered, forKey: MacAppPreferencesStore.Keys.visibleMenuBarLanguages)
         }
     }
 

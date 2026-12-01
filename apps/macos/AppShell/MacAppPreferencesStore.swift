@@ -161,6 +161,10 @@ struct MacAppPreferencesStore {
         userDefaults.set(data, forKey: Keys.remoteProviders)
     }
 
+    func save(_ value: Any?, forKey key: String) {
+        userDefaults.set(value, forKey: key)
+    }
+
     func saveVoiceLanguageOverrides(_ overrides: [VoiceLanguageOverride]) {
         guard let data = try? JSONEncoder().encode(overrides) else { return }
         userDefaults.set(data, forKey: Keys.voiceLanguageOverrides)
