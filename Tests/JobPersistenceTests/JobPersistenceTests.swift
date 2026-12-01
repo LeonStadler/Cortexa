@@ -376,6 +376,26 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(try repository.job(id: job.id).state, .failed)
     }
 
+    func testBeginAttemptCannotReopenJobMarkedForDeletion() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let job = makeJob()
+        try repository.createJob(job)
+        try repository.beginJobDeletion(id: job.id, updatedAt: job.updatedAt.addingTimeInterval(1))
+
+        XCTAssertThrowsError(
+            try repository.beginAttempt(makeAttempt(jobID: job.id), updatedAt: Date())
+        ) { error in
+            guard let persistenceError = error as? JobPersistenceError,
+                  case .invalidData(let message) = persistenceError else {
+                return XCTFail("Expected a deleting-job persistence error, got \(error).")
+            }
+            XCTAssertTrue(message.contains("wird gelöscht"))
+        }
+
+        XCTAssertEqual(try repository.job(id: job.id).state, .deleting)
+        XCTAssertTrue(try repository.listAttempts(jobID: job.id).isEmpty)
+    }
+
     func testCheckpointAfterInterruptionPreservesStateAndCannotMoveBackwards() throws {
         let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
         let job = makeJob()

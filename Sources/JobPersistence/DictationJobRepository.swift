@@ -153,14 +153,32 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         try withLock {
             try execute("BEGIN IMMEDIATE", operation: "begin processing attempt")
             do {
-                let updateJob = try prepare("UPDATE jobs SET updated_at = ?, state = ? WHERE id = ?")
+                let updateJob = try prepare(
+                    "UPDATE jobs SET updated_at = ?, state = ? WHERE id = ? AND state != ?")
                 defer { sqlite3_finalize(updateJob) }
                 sqlite3_bind_double(updateJob, 1, updatedAt.timeIntervalSince1970)
                 try bind(DictationJobState.processing.rawValue, at: 2, to: updateJob, operation: "mark job processing")
                 try bind(attempt.jobID.uuidString, at: 3, to: updateJob, operation: "find attempt job")
+                try bind(
+                    DictationJobState.deleting.rawValue, at: 4, to: updateJob,
+                    operation: "reject processing a deleting job")
                 try stepDone(updateJob, operation: "mark job processing")
-                guard sqlite3_changes(database) == 1 else {
-                    throw JobPersistenceError.notFound(entity: "job", id: attempt.jobID)
+                if sqlite3_changes(database) != 1 {
+                    let existing = try prepare("SELECT state FROM jobs WHERE id = ?")
+                    defer { sqlite3_finalize(existing) }
+                    try bind(attempt.jobID.uuidString, at: 1, to: existing, operation: "verify attempt job")
+                    let result = sqlite3_step(existing)
+                    if result == SQLITE_ROW,
+                       text(existing, column: 0) == DictationJobState.deleting.rawValue {
+                        throw JobPersistenceError.invalidData(
+                            "Diktat \(attempt.jobID.uuidString) wird gelöscht und kann nicht mehr verarbeitet werden.")
+                    }
+                    if result == SQLITE_DONE {
+                        throw JobPersistenceError.notFound(entity: "job", id: attempt.jobID)
+                    }
+                    if result != SQLITE_ROW { throw databaseError("verify attempt job") }
+                    throw JobPersistenceError.invalidData(
+                        "Job \(attempt.jobID.uuidString) konnte nicht zur Verarbeitung übernommen werden.")
                 }
                 try insertAttempt(attempt)
                 try execute("COMMIT", operation: "commit processing attempt")
