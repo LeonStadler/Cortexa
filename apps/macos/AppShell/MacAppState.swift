@@ -463,7 +463,6 @@ final class MacAppState: ObservableObject {
 
     private let preferencesStore: MacAppPreferencesStore
     private let sessionConfigurationBuilder: SessionConfigurationBuilder
-    private let runtimeComposition: DictationRuntimeComposition?
     private let hotkeyManager: GlobalHotkeyRegistering
     let dictationRuntime: DictationRuntimeControlling
     let dictationJobs: DictationJobPersistenceControlling
@@ -902,7 +901,6 @@ final class MacAppState: ObservableObject {
         let defaultComposition: DictationRuntimeComposition? = dictationRuntime == nil
             ? DictationRuntimeFactory.make(storageRootDirectory: storageRootDirectory)
             : nil
-        self.runtimeComposition = defaultComposition
         guard let resolvedRuntime = dictationRuntime ?? defaultComposition?.runtime else {
             preconditionFailure("MacAppState requires a dictation runtime implementation.")
         }

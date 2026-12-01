@@ -67,7 +67,6 @@ struct DictationRuntimeComposition {
     let runtime: DictationRuntimeControlling
     let jobs: DictationJobPersistenceControlling
     let reprocessor: DictationReprocessingControlling
-    let infrastructure: DictationRuntimeInfrastructure
 }
 
 struct DictationRuntimeInfrastructure {
@@ -100,7 +99,6 @@ enum DictationRuntimeFactory {
         return DictationRuntimeComposition(
             runtime: runtime,
             jobs: runtime.makeJobPersistenceAdapter(),
-            reprocessor: runtime.makeReprocessingController(),
-            infrastructure: infrastructure)
+            reprocessor: runtime.makeReprocessingController())
     }
 }
