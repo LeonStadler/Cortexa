@@ -671,13 +671,12 @@ final class DictationRuntime: @unchecked Sendable {
             publishDiagnostic("Diktatstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
         }
         do {
-            try stopAudioCapture()
+            try await stopAudioCaptureAndDrain()
         } catch {
             publishDiagnostic("Audioaufnahme konnte nicht vollständig abgeschlossen werden: \(error.localizedDescription)")
         }
-        processQueue.sync {}
         do {
-            try processQueue.sync { try flushAudioJournalBuffer() }
+            try flushAudioJournalBuffer()
         } catch {
             publishDiagnostic("Gesichertes Audio konnte nicht vollständig geschrieben werden: \(error.localizedDescription)")
         }
@@ -929,7 +928,7 @@ final class DictationRuntime: @unchecked Sendable {
         do {
             publishDebug("dictation.stop.begin")
             guard handleSessionEvent(.stopRequested(sessionID: sessionID), forSessionID: sessionID) == .applied else { return }
-            try stopAudioCapture()
+            try await stopAudioCaptureAndDrain()
             let finalizedTranscript = try await finalizeAudioCoordinator.finalize(sessionID: sessionID)
             await waitForInsertionQueue()
             await waitForLiveInsertionTasks()
@@ -1365,6 +1364,11 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func stopAudioCapture() throws {
         try audioCaptureSessionCoordinator.stop()
+        publishDebug("audio.capture.stopped")
+    }
+
+    private func stopAudioCaptureAndDrain() async throws {
+        try await audioCaptureSessionCoordinator.stopAndDrain()
         publishDebug("audio.capture.stopped")
     }
 

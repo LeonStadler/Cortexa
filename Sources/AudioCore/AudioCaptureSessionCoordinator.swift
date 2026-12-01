@@ -48,4 +48,15 @@ public final class AudioCaptureSessionCoordinator: @unchecked Sendable {
         defer { dispatcher.drain() }
         try capture.stop()
     }
+
+    /// Stops capture and asynchronously drains all chunks, including a converter tail emitted by `stop()`.
+    public func stopAndDrain() async throws {
+        do {
+            try capture.stop()
+        } catch {
+            await dispatcher.drainAsync()
+            throw error
+        }
+        await dispatcher.drainAsync()
+    }
 }

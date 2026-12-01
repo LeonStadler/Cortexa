@@ -28,6 +28,30 @@ final class AudioCaptureSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(recorder.samples, [0.25, 0.75])
     }
 
+    func testAsyncStopAndDrainWaitsForCaptureTail() async throws {
+        let queue = DispatchQueue(label: "AudioCaptureSessionCoordinatorTests.async-drain")
+        let capture = RecordingAudioCapture()
+        let coordinator = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: queue,
+            maximumBufferedFrames: 8)
+        let recorder = AudioSampleRecorder()
+
+        try coordinator.start(
+            handleChunk: { recorder.append($0.pcm16kMonoFloat[0]) },
+            onOverflow: { XCTFail("The test chunks fit the processing queue.") },
+            onInvalidChunk: { XCTFail("The test chunks are valid.") },
+            onInterruption: { _ in XCTFail("No interruption was requested.") })
+        capture.emit(chunk(sample: 0.25))
+        capture.chunkToEmitOnStop = chunk(sample: 0.75)
+
+        try await coordinator.stopAndDrain()
+
+        XCTAssertTrue(capture.didStart)
+        XCTAssertTrue(capture.didStop)
+        XCTAssertEqual(recorder.samples, [0.25, 0.75])
+    }
+
     func testInvalidCaptureChunkUsesDedicatedFailureHandler() throws {
         let capture = RecordingAudioCapture()
         let coordinator = AudioCaptureSessionCoordinator(

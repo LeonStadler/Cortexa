@@ -62,6 +62,16 @@ public final class BoundedAudioChunkDispatcher: @unchecked Sendable {
         processingQueue.sync {}
     }
 
+    /// Asynchronously waits for all chunks submitted before this call to finish.
+    /// Call only after submissions have stopped.
+    public func drainAsync() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            processingQueue.async {
+                continuation.resume()
+            }
+        }
+    }
+
     /// Reopens an overloaded dispatcher after the owning capture session has fully stopped.
     public func resetAfterDrain() {
         drain()
