@@ -50,14 +50,14 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
 
     private let lock = NSLock()
     private let audioJournalBuffer = PCMJournalAppendBuffer(batchSampleCount: 16_000)
-    private let databaseURL: URL
+    private let repositoryProvider: any DictationJobRepositoryProviding
     private let historyFileURL: URL
     private let processQueue: DispatchQueue
     let audioJournalArtifactStore: AudioJournalArtifactStore
     var audioJournalDirectoryURL: URL { audioJournalArtifactStore.audioJournalDirectoryURL }
 
-    private var repositoryValue: (any DictationJobRepository)?
     private var activeJobValue: ActiveJob?
+    private var activeRepository: (any DictationJobRepository)?
     private var audioRetentionPolicy: AudioRetentionPolicy = .immediately
     private var audioJournalWriter: PCMJournalWriter?
     private var audioJournalFailure: PCMJournalWriterError?
@@ -66,12 +66,12 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     private var journalFinishSessionID: UUID?
 
     init(
-        databaseURL: URL,
+        repositoryProvider: any DictationJobRepositoryProviding,
         audioJournalArtifactStore: AudioJournalArtifactStore,
         historyFileURL: URL,
         processQueue: DispatchQueue
     ) {
-        self.databaseURL = databaseURL
+        self.repositoryProvider = repositoryProvider
         self.audioJournalArtifactStore = audioJournalArtifactStore
         self.historyFileURL = historyFileURL
         self.processQueue = processQueue
@@ -83,21 +83,15 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         return try work()
     }
 
-    func openRepository() throws -> any DictationJobRepository {
-        if let repository = withLock({ repositoryValue }) { return repository }
-        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
-        return withLock {
-            if let existing = repositoryValue { return existing }
-            repositoryValue = repository
-            return repository
-        }
+    private func openRepository() throws -> any DictationJobRepository {
+        try repositoryProvider.openRepository()
     }
 
     var activeJob: ActiveDurableDictationJob? {
         withLock {
-            guard let activeJobValue, let repositoryValue else { return nil }
+            guard let activeJobValue, let activeRepository else { return nil }
             return ActiveDurableDictationJob(
-                repository: repositoryValue,
+                repository: activeRepository,
                 jobID: activeJobValue.jobID,
                 attemptID: activeJobValue.attemptID,
                 sessionID: activeJobValue.sessionID)
@@ -225,6 +219,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
 
         try repository.createJobAndAttempt(job: job, attempt: attempt)
         withLock {
+            activeRepository = repository
             activeJobValue = ActiveJob(jobID: jobID, attemptID: attemptID, sessionID: sessionID)
             audioJournalFailure = nil
         }
@@ -295,6 +290,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
             if activeJobValue?.jobID == job.jobID,
                activeJobValue?.sessionID == sessionID {
                 activeJobValue = nil
+                activeRepository = nil
             }
         }
         return job.jobID
@@ -452,6 +448,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
             if activeJobValue?.jobID == job.jobID,
                activeJobValue?.sessionID == sessionID {
                 activeJobValue = nil
+                activeRepository = nil
             }
         }
     }
@@ -541,6 +538,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
                         guard self.journalFinishSessionID == sessionID else { return }
                         if self.activeJobValue?.sessionID == sessionID {
                             self.activeJobValue = nil
+                            self.activeRepository = nil
                             self.audioJournalFailure = nil
                         }
                         self.journalFinishTask = nil

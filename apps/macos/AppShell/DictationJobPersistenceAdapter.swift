@@ -78,11 +78,12 @@ struct DictationRuntimeInfrastructure {
 enum DictationRuntimeFactory {
     static func makeInfrastructure(storageRootDirectory: URL?) -> DictationRuntimeInfrastructure {
         let processQueue = DispatchQueue(label: "wispr.dictation.process", qos: .userInitiated)
+        let repositoryProvider = SQLiteDictationJobRepositoryProvider(
+            databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: storageRootDirectory))
         let audioJournalArtifactStore = AudioJournalArtifactStore(
             directoryURL: AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: storageRootDirectory))
         let durableJobCoordinator = DurableDictationJobCoordinator(
-            databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(
-                rootDirectory: storageRootDirectory),
+            repositoryProvider: repositoryProvider,
             audioJournalArtifactStore: audioJournalArtifactStore,
             historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: storageRootDirectory),
             processQueue: processQueue)

@@ -108,7 +108,8 @@ final class FinalizeAudioCoordinatorTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
         let durableJobs = DurableDictationJobCoordinator(
-            databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root),
+            repositoryProvider: SQLiteDictationJobRepositoryProvider(
+                databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)),
             audioJournalArtifactStore: AudioJournalArtifactStore(directoryURL: audioDirectory),
             historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
             processQueue: DispatchQueue(label: "cortexa.test.finalize-audio"))

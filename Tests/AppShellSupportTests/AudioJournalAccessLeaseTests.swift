@@ -34,7 +34,7 @@ final class AudioJournalAccessLeaseTests: XCTestCase {
         try Data(repeating: 1, count: 4_000).write(to: unrelatedAudioURL)
 
         let coordinator = DurableDictationJobCoordinator(
-            databaseURL: databaseURL,
+            repositoryProvider: SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL),
             audioJournalArtifactStore: AudioJournalArtifactStore(directoryURL: audioDirectory),
             historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
             processQueue: DispatchQueue(label: "cortexa.test.audio-journal-lease"))

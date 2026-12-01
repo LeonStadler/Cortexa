@@ -3,6 +3,10 @@ import JobPersistence
 
 typealias DictationAudioJournalFailureHandler = (Error, UUID, UUID) -> Void
 
+protocol DictationJobRepositoryProviding: Sendable {
+    func openRepository() throws -> any DictationJobRepository
+}
+
 struct ActiveDictationJobIdentity: Sendable {
     let jobID: UUID
     let attemptID: UUID

@@ -32,7 +32,7 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
 
         let tracker = ReprocessingTracker()
         let jobStore = DurableDictationJobCoordinator(
-            databaseURL: databaseURL,
+            repositoryProvider: SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL),
             audioJournalArtifactStore: AudioJournalArtifactStore(directoryURL: audioDirectory),
             historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
             processQueue: DispatchQueue(label: "cortexa.test.reprocess-deleting-job"))
@@ -98,7 +98,7 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
 
         let tracker = ReprocessingTracker()
         let jobStore = DurableDictationJobCoordinator(
-            databaseURL: databaseURL,
+            repositoryProvider: SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL),
             audioJournalArtifactStore: AudioJournalArtifactStore(directoryURL: audioDirectory),
             historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
             processQueue: DispatchQueue(label: "cortexa.test.reprocess-checkpoint"))
