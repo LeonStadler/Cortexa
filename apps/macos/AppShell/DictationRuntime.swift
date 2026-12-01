@@ -1937,61 +1937,61 @@ final class DictationRuntime: @unchecked Sendable {
         await speechRuntimeController.cancelPreparationAndWait()
         try Task.checkCancellation()
 
-        if let selectedDescriptor = LocalVoiceModelCatalog.model(
+        let isFluidAudioRuntime = LocalVoiceModelCatalog.model(
             id: options.selectedVoiceModelID,
             includeParakeet: true
-        ), selectedDescriptor.runtime == .fluidAudio {
-            let resolution = try speechRuntimeConfigurationResolver.resolveFluidAudio(
+        )?.runtime == .fluidAudio
+
+        let resolution: SpeechRuntimeConfigurationResolution
+        let modelURL: URL
+        let onPreparation: () -> Void
+
+        if isFluidAudioRuntime {
+            resolution = try speechRuntimeConfigurationResolver.resolveFluidAudio(
                 options: options,
                 runtimeMode: runtimeMode)
-            let modelURL = try speechModelArtifactLocator.resolve(
+            modelURL = try speechModelArtifactLocator.resolve(
                 for: resolution.modelDescriptor,
                 modelFileName: resolution.modelFileName)
-            _ = try await prepareSpeechEngine(
-                descriptor: resolution.modelDescriptor,
-                modelURL: modelURL,
-                configuration: resolution.asrConfiguration,
-                sessionID: sessionID,
-                onPreparation: {
-                    self.publishStatus("Preparing speech model", forSessionID: sessionID)
-                    self.publishDiagnostic(
-                        "Preparing speech model for the Neural Engine. The first preparation can take several minutes.")
-                })
-            return
+            onPreparation = {
+                self.publishStatus("Preparing speech model", forSessionID: sessionID)
+                self.publishDiagnostic(
+                    "Preparing speech model for the Neural Engine. The first preparation can take several minutes.")
+            }
+        } else {
+            let runtime = try await prepareInstalledRuntime()
+            var availableModelFiles = try installedWhisperModelFileNames(in: runtime.modelsDirectoryURL)
+            if let parakeetModel = try? VoiceModelInstaller.parakeetModelURL(
+                fileName: "parakeet-tdt-0.6b-v3.q8_0.gguf"),
+                FileManager.default.fileExists(atPath: parakeetModel.path) {
+                availableModelFiles.insert(parakeetModel.lastPathComponent)
+            }
+            resolution = try speechRuntimeConfigurationResolver.resolve(
+                options: options,
+                runtimeMode: runtimeMode,
+                runtime: runtime,
+                availableModelFiles: availableModelFiles)
+            modelURL = try speechModelArtifactLocator.resolve(
+                for: resolution.modelDescriptor,
+                modelFileName: resolution.modelFileName,
+                whisperModelsDirectoryURL: runtime.modelsDirectoryURL)
+            onPreparation = {}
         }
-        let runtime = try await prepareInstalledRuntime()
-        var availableModelFiles = try installedWhisperModelFileNames(in: runtime.modelsDirectoryURL)
-        if let parakeetModel = try? VoiceModelInstaller.parakeetModelURL(
-            fileName: "parakeet-tdt-0.6b-v3.q8_0.gguf"),
-            FileManager.default.fileExists(atPath: parakeetModel.path) {
-            availableModelFiles.insert(parakeetModel.lastPathComponent)
-        }
-        let resolution = try speechRuntimeConfigurationResolver.resolve(
-            options: options,
-            runtimeMode: runtimeMode,
-            runtime: runtime,
-            availableModelFiles: availableModelFiles)
-        let modelDescriptor = resolution.modelDescriptor
-        let modelFile = resolution.modelFileName
-        let modelURL = try speechModelArtifactLocator.resolve(
-            for: modelDescriptor,
-            modelFileName: modelFile,
-            whisperModelsDirectoryURL: runtime.modelsDirectoryURL)
-
-        let config = resolution.asrConfiguration
-
         let didPrepare = try await prepareSpeechEngine(
-            descriptor: modelDescriptor,
+            descriptor: resolution.modelDescriptor,
             modelURL: modelURL,
-            configuration: config,
+            configuration: resolution.asrConfiguration,
             sessionID: sessionID,
-            onPreparation: {})
+            onPreparation: onPreparation)
         if !didPrepare {
-            publishDebug("engine.configure.reuse model=\(modelURL.lastPathComponent)")
+            if !isFluidAudioRuntime {
+                publishDebug("engine.configure.reuse model=\(modelURL.lastPathComponent)")
+            }
             return
         }
+        guard !isFluidAudioRuntime else { return }
         publishDebug(
-            "engine.configure.loaded model=\(modelURL.lastPathComponent) latency=\(config.latencyProfile.rawValue) threads=\(config.threadCount) beam=\(config.beamSize) chunkMs=\(config.chunkMilliseconds)"
+            "engine.configure.loaded model=\(modelURL.lastPathComponent) latency=\(resolution.asrConfiguration.latencyProfile.rawValue) threads=\(resolution.asrConfiguration.threadCount) beam=\(resolution.asrConfiguration.beamSize) chunkMs=\(resolution.asrConfiguration.chunkMilliseconds)"
         )
     }
 
