@@ -51,6 +51,7 @@ private final class JournalFinalTranscriptionTestEngine: SpeechRecognitionEngine
 
     func prepare(modelAt path: URL, config: ASRConfig) async throws {}
     func startStreaming() throws {}
+    func startStreamingForFileTranscription() throws {}
     func pushAudioPCM16kMono(_ buffer: UnsafePointer<Float>, frameCount: Int) throws {}
     func finishStreamingForFileTranscription() async throws { didFinishStreaming = true }
     func stopStreaming() async throws -> FinalTranscript { FinalTranscript(text: "unused", segments: [], language: nil) }

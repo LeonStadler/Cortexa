@@ -64,7 +64,7 @@ Cortexa is an offline-first dictation/transcription product for Apple platforms.
 8. `AppShell`
 
 - macOS menu bar app + settings
-- `SpeechRecognitionRuntimeController` owns the current ASR engine, prepare generation, loaded-model state, callback binding, warmup cancellation and release; `DictationRuntime` retains session policy, warmup eligibility, and synchronously ordered audio delivery
+- `SpeechRecognitionRuntimeController` owns the current ASR engine, prepare generation, loaded-model state, callback binding, warmup cancellation and release; `DictationRuntime` retains session policy, warmup eligibility, and synchronously ordered audio delivery. Every engine must explicitly implement file-backed streaming start, and that path must not retain a complete recording in memory.
 - `FinalizeAudioCoordinator` closes the durable audio journal, records the `audio-ready` transition, runs final ASR, and persists the raw transcript checkpoint before `FinalTextPipeline` starts
 - Cortexa-owned persisted checkpoint names use `DictationProcessingCheckpointStage`; SQLite retains the string column so older and future stage values remain readable
 - iOS host app + keyboard extension shell

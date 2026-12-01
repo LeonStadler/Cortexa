@@ -10,7 +10,8 @@ public protocol SpeechRecognitionEngine: AnyObject {
     func prepare(modelAt path: URL, config: ASRConfig) async throws
     func startStreaming() throws
     /// Starts live recognition when the caller owns the complete final audio artifact.
-    /// The session must be ended with `finishStreamingForFileTranscription()`.
+    /// Implementations must not retain the full recording in memory. The session must be
+    /// ended with `finishStreamingForFileTranscription()` before the caller transcribes its artifact.
     func startStreamingForFileTranscription() throws
     func pushAudioPCM16kMono(_ buffer: UnsafePointer<Float>, frameCount: Int) throws
     /// Stops live capture and joins pending partial inference. The caller performs the final
@@ -26,10 +27,6 @@ public protocol SpeechRecognitionEngine: AnyObject {
     var onDiagnostic: ((String) -> Void)? { get set }
     var onPartial: ((PartialTranscript) -> Void)? { get set }
     var onFinalSegment: ((FinalSegment) -> Void)? { get set }
-}
-
-public extension SpeechRecognitionEngine {
-    func startStreamingForFileTranscription() throws { try startStreaming() }
 }
 
 public protocol AudioCapture: AnyObject {

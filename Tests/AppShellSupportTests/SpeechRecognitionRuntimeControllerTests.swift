@@ -212,6 +212,7 @@ private final class RuntimeControllerTestEngine: SpeechRecognitionEngine, @unche
     }
 
     func startStreaming() throws {}
+    func startStreamingForFileTranscription() throws {}
     func pushAudioPCM16kMono(_ buffer: UnsafePointer<Float>, frameCount: Int) throws {}
     func finishStreamingForFileTranscription() async throws {}
     func stopStreaming() async throws -> FinalTranscript {
