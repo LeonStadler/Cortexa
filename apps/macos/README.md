@@ -10,7 +10,7 @@ Planned Xcode target composition:
 - `SettingsViewShell` (sidebar + search + detail shell for settings)
 - `MacAppState` (published UI state and composition root; feature actions delegate to focused controllers and persistence/recovery ports)
 - `MacAppPreferencesStore`, `SessionConfigurationBuilder`, `PermissionCoordinator`, `AppLifecycleCoordinator`, `SessionEntryController`, `TranscriptHistoryController` (internal app-state support services)
-- `AIProviderController`, `SpeechModelController`, `SnippetController`, `DiagnosticsController` (feature clusters behind the published surface; diagnostics, snippets, and AI-provider controllers are initialized on first use rather than during the large state initializer)
+- `AIProviderController`, `SpeechModelController`, `SnippetController`, `DiagnosticsController` (feature clusters behind the published surface; all four are initialized on first use rather than during the large state initializer)
 - `DictationRuntimeServices` (permission, focused-target, streaming insertion, final delivery helpers behind `DictationRuntime`)
 - `SettingsSearchPresentation`, `SettingsFormPages`, `SearchResultsSettingsPage` (settings search/presentation and page composition helpers)
 - links to Swift packages from `/Sources/*`

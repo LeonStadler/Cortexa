@@ -873,7 +873,60 @@ final class MacAppState: ObservableObject {
             self?.appendAudit(line)
         }
     )
-    var speechModelController: SpeechModelController!
+    lazy var speechModelController = SpeechModelController(
+        voiceModelInstaller: voiceModelInstaller,
+        currentSelectedLanguage: { [weak self] in
+            self?.selectedLanguage ?? .german
+        },
+        setSelectedLanguage: { [weak self] language in
+            self?.selectedLanguage = language
+        },
+        currentSelectedVoiceProviderID: { [weak self] in
+            self?.selectedVoiceProviderID ?? LocalVoiceModelCatalog.defaultProviderID
+        },
+        setSelectedVoiceProviderID: { [weak self] providerID in
+            self?.selectedVoiceProviderID = providerID
+        },
+        currentSelectedVoiceModelID: { [weak self] in
+            self?.selectedVoiceModelID ?? LocalVoiceModelCatalog.defaultModelID
+        },
+        setSelectedVoiceModelID: { [weak self] modelID in
+            self?.selectedVoiceModelID = modelID
+        },
+        currentVoiceLanguageOverrides: { [weak self] in
+            self?.voiceLanguageOverrides ?? []
+        },
+        setVoiceLanguageOverrides: { [weak self] overrides in
+            self?.voiceLanguageOverrides = overrides
+        },
+        currentVoiceProviders: { [weak self] in
+            self?.voiceProviders ?? []
+        },
+        setVoiceProviders: { [weak self] providers in
+            self?.voiceProviders = providers
+        },
+        currentVoiceModels: { [weak self] in
+            self?.voiceModels ?? []
+        },
+        setVoiceModels: { [weak self] models in
+            self?.voiceModels = models
+        },
+        currentInstalledVoiceModelFileNames: { [weak self] in
+            self?.installedVoiceModelFileNames ?? []
+        },
+        setInstalledVoiceModelFileNames: { [weak self] fileNames in
+            self?.installedVoiceModelFileNames = fileNames
+        },
+        currentVoiceModelOperationStates: { [weak self] in
+            self?.voiceModelOperationStore.states ?? [:]
+        },
+        setVoiceModelOperationStates: { [weak self] states in
+            self?.voiceModelOperationStore.replaceStates(states)
+        },
+        appendDiagnostic: { [weak self] line in
+            self?.appendDiagnostic(line)
+        }
+    )
     private var dockPolicySettingsReopenWorkItem: DispatchWorkItem?
     var checkForUpdatesHandler: (() -> Void)?
     var openSettingsHandler: (() -> Void)?
@@ -1253,61 +1306,6 @@ final class MacAppState: ObservableObject {
             },
             appendAudit: { [weak self] line in
                 self?.appendAudit(line)
-            }
-        )
-
-        self.speechModelController = SpeechModelController(
-            voiceModelInstaller: self.voiceModelInstaller,
-            currentSelectedLanguage: { [weak self] in
-                self?.selectedLanguage ?? .german
-            },
-            setSelectedLanguage: { [weak self] language in
-                self?.selectedLanguage = language
-            },
-            currentSelectedVoiceProviderID: { [weak self] in
-                self?.selectedVoiceProviderID ?? LocalVoiceModelCatalog.defaultProviderID
-            },
-            setSelectedVoiceProviderID: { [weak self] providerID in
-                self?.selectedVoiceProviderID = providerID
-            },
-            currentSelectedVoiceModelID: { [weak self] in
-                self?.selectedVoiceModelID ?? LocalVoiceModelCatalog.defaultModelID
-            },
-            setSelectedVoiceModelID: { [weak self] modelID in
-                self?.selectedVoiceModelID = modelID
-            },
-            currentVoiceLanguageOverrides: { [weak self] in
-                self?.voiceLanguageOverrides ?? []
-            },
-            setVoiceLanguageOverrides: { [weak self] overrides in
-                self?.voiceLanguageOverrides = overrides
-            },
-            currentVoiceProviders: { [weak self] in
-                self?.voiceProviders ?? []
-            },
-            setVoiceProviders: { [weak self] providers in
-                self?.voiceProviders = providers
-            },
-            currentVoiceModels: { [weak self] in
-                self?.voiceModels ?? []
-            },
-            setVoiceModels: { [weak self] models in
-                self?.voiceModels = models
-            },
-            currentInstalledVoiceModelFileNames: { [weak self] in
-                self?.installedVoiceModelFileNames ?? []
-            },
-            setInstalledVoiceModelFileNames: { [weak self] fileNames in
-                self?.installedVoiceModelFileNames = fileNames
-            },
-            currentVoiceModelOperationStates: { [weak self] in
-                self?.voiceModelOperationStore.states ?? [:]
-            },
-            setVoiceModelOperationStates: { [weak self] states in
-                self?.voiceModelOperationStore.replaceStates(states)
-            },
-            appendDiagnostic: { [weak self] line in
-                self?.appendDiagnostic(line)
             }
         )
 
