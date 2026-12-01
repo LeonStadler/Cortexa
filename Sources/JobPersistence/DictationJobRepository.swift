@@ -746,6 +746,10 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     private func migrate() throws {
         try withLock {
+            try verifyDatabaseIntegrity()
+            try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
+            try verifyForeignKeyIntegrity()
+
             var version = try { () throws -> Int in
                 let statement = try prepare("PRAGMA user_version")
                 defer { sqlite3_finalize(statement) }
@@ -773,7 +777,6 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                     throw backupError
                 }
             }
-            try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
             try execute("PRAGMA journal_mode = WAL", operation: "enable WAL")
             try execute("PRAGMA synchronous = FULL", operation: "set synchronous mode")
 
@@ -879,6 +882,54 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                     """, operation: "migrate jobs v5")
                 version = 5
             }
+        }
+    }
+
+    private func verifyDatabaseIntegrity() throws {
+        let statement = try prepare("PRAGMA integrity_check")
+        defer { sqlite3_finalize(statement) }
+
+        var failures: [String] = []
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { break }
+            guard result == SQLITE_ROW else { throw databaseError("verify database integrity") }
+            guard let value = sqlite3_column_text(statement, 0) else {
+                failures.append("integrity_check returned an empty result")
+                continue
+            }
+            let message = String(cString: value)
+            if message != "ok" { failures.append(message) }
+        }
+
+        guard failures.isEmpty else {
+            throw JobPersistenceError.invalidData(
+                "SQLite database integrity check failed: \(failures.prefix(8).joined(separator: "; "))")
+        }
+    }
+
+    private func verifyForeignKeyIntegrity() throws {
+        let statement = try prepare("PRAGMA foreign_key_check")
+        defer { sqlite3_finalize(statement) }
+
+        var violations: [String] = []
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { break }
+            guard result == SQLITE_ROW else { throw databaseError("verify foreign key integrity") }
+
+            let table = sqlite3_column_text(statement, 0).map { String(cString: $0) } ?? "unknown table"
+            let row = sqlite3_column_type(statement, 1) == SQLITE_NULL
+                ? "without rowid"
+                : String(sqlite3_column_int64(statement, 1))
+            let parent = sqlite3_column_text(statement, 2).map { String(cString: $0) } ?? "unknown parent"
+            let constraint = sqlite3_column_int(statement, 3)
+            violations.append("\(table) row \(row) references missing \(parent) (constraint \(constraint))")
+        }
+
+        guard violations.isEmpty else {
+            throw JobPersistenceError.invalidData(
+                "SQLite foreign key check failed: \(violations.prefix(8).joined(separator: "; "))")
         }
     }
 

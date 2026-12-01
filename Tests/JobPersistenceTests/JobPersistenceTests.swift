@@ -211,6 +211,41 @@ final class JobPersistenceTests: XCTestCase {
         sqlite3_finalize(statement)
         XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
     }
+
+    func testOpeningDatabaseWithForeignKeyViolationFailsBeforeMutation() throws {
+        let url = try temporaryDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        let fixtureSQL = """
+            PRAGMA foreign_keys = OFF;
+            CREATE TABLE jobs (id TEXT PRIMARY KEY NOT NULL);
+            CREATE TABLE attempts (
+                id TEXT PRIMARY KEY NOT NULL,
+                job_id TEXT NOT NULL REFERENCES jobs(id)
+            );
+            INSERT INTO attempts (id, job_id) VALUES ('attempt-1', 'missing-job');
+            PRAGMA user_version = 1;
+            """
+        XCTAssertEqual(sqlite3_exec(database, fixtureSQL, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+        let originalDatabase = try Data(contentsOf: url)
+
+        XCTAssertThrowsError(try SQLiteDictationJobRepository(databaseURL: url)) { error in
+            guard case JobPersistenceError.invalidData(let message) = error else {
+                return XCTFail("Expected invalid database data error, got: \(error)")
+            }
+            XCTAssertTrue(message.contains("foreign key check failed"))
+            XCTAssertTrue(message.contains("attempts"))
+        }
+
+        XCTAssertEqual(try Data(contentsOf: url), originalDatabase)
+        let backupDirectory = url.deletingLastPathComponent().appendingPathComponent("sqlite-schema-backups")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backupDirectory.path))
+    }
+
     func testHistoryProjectionReturnsOnlyActiveResultAndExcludesDeletingJobs() throws {
         let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
         let job = makeJob()

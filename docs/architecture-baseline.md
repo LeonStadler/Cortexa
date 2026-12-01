@@ -37,6 +37,12 @@ Die offenen Issues #1–#28 und #37–#47 wurden am 2026-12-01 gegen den Archite
 - Die XcodeGen-Spezifikation deklariert Bundle-Ressourcen über `sources` mit `buildPhase: resources`; `changelog.md` wird damit in die App kopiert und vom Runtime-Bundle-Validator geprüft.
 - macOS-Projektcheck, verifizierter `changelog.md`-Bundle-Eintrag und nativer arm64-Debug-App-Build bestehen für den aktuellen Architekturbranch. Das ist kein Launch-, DMG-Installations- oder Berechtigungs-Smoke; diese Nachweise bleiben in #5/#46 offen.
 
+## SQLite-Startvalidierung
+
+- `SQLiteDictationJobRepository` prüft beim Öffnen zuerst `PRAGMA integrity_check` und anschließend `PRAGMA foreign_key_check`, bevor es WAL aktiviert, Sicherungen für Migrationen erzeugt oder Schemaänderungen ausführt. Eine strukturell beschädigte oder referenziell inkonsistente Datenbank wird mit einem Diagnosefehler abgewiesen; dadurch beginnt keine Migration auf einem ungültigen Quellbestand.
+- `JobPersistenceTests.testOpeningDatabaseWithForeignKeyViolationFailsBeforeMutation` erzeugt einen Bestand mit verwaistem Attempt, bestätigt den konkreten Fehler, byte-identische Quelldaten und das Ausbleiben einer Schema-Sicherung. Der Test und alle 32 `JobPersistenceTests` bestehen am aktuellen Arbeitsstand.
+- Die Kosten beider Prüfungen bei großen realen History-Datenbanken sind noch nicht gemessen und gehören in den Startzeit-/Datenbankgrößen-Performancevergleich aus #44.
+
 ## Runtime-Task-Ownership (Zwischenstand)
 
 - Start-, Toggle- und Cancel-Kommandos sind asynchron; die Runtime hält weiterhin die Session-State-Machine als einzige fachliche Zustandsquelle.
