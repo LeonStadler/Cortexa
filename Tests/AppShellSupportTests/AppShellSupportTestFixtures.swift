@@ -21,7 +21,7 @@ final class AppShellTestPermissionController: PermissionControlling {
     }
 }
 
-final class AppShellTestDictationRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling {
+final class AppShellTestDictationRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling {
     var onStatus: ((String) -> Void)?
     var onDiagnostic: ((String) -> Void)?
     var onDebugEvent: ((String) -> Void)?
@@ -105,7 +105,6 @@ final class AppShellTestDictationRuntime: DictationRuntimeControlling, Dictation
 final class AppShellTestDictationJobPersistence: DictationJobPersistenceControlling {
     var recoverableDictations: [RecoverableDictationSummary] = []
     private(set) var deleteCalls: [UUID] = []
-    private(set) var reprocessCalls: [UUID] = []
     private(set) var loadRecoverableCallCount = 0
 
     func deleteHistoryJob(id: UUID) throws {
@@ -124,6 +123,11 @@ final class AppShellTestDictationJobPersistence: DictationJobPersistenceControll
     func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {}
     func cleanupPendingJobDeletions() throws -> [UUID] { [] }
     func cleanupOrphanedAudioArtifacts() throws -> Int { 0 }
+
+}
+
+final class AppShellTestDictationReprocessor: DictationReprocessingControlling {
+    private(set) var reprocessCalls: [UUID] = []
 
     func reprocessDictation(jobID: UUID) async throws {
         reprocessCalls.append(jobID)

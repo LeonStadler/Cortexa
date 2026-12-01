@@ -95,6 +95,9 @@ protocol DictationJobPersistenceControlling: AnyObject {
     func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy)
     func cleanupPendingJobDeletions() throws -> [UUID]
     func cleanupOrphanedAudioArtifacts() throws -> Int
+}
+
+protocol DictationReprocessingControlling: AnyObject {
     func reprocessDictation(jobID: UUID) async throws
 }
 
@@ -751,6 +754,7 @@ final class MacAppState: ObservableObject {
     private let hotkeyManager: GlobalHotkeyRegistering
     let dictationRuntime: DictationRuntimeControlling
     let dictationJobs: DictationJobPersistenceControlling
+    let dictationReprocessor: DictationReprocessingControlling
     private let snippetStore: SnippetStore
     private let dictionaryStore: PersonalDictionaryStoring
     private let historyStore: TranscriptHistoryStoring
@@ -843,6 +847,7 @@ final class MacAppState: ObservableObject {
         permissionController: PermissionControlling = PermissionController(),
         dictationRuntime: DictationRuntimeControlling? = nil,
         dictationJobs: DictationJobPersistenceControlling? = nil,
+        dictationReprocessor: DictationReprocessingControlling? = nil,
         runtimeEventBridge: DictationRuntimeEventBridging = DictationRuntimeEventBridge(),
         hotkeyManager: GlobalHotkeyRegistering = GlobalHotkeyManager(),
         historyStore: TranscriptHistoryStoring? = nil,
@@ -860,6 +865,11 @@ final class MacAppState: ObservableObject {
             preconditionFailure("MacAppState requires a dictation job persistence implementation.")
         }
         self.dictationJobs = resolvedJobs
+        guard let resolvedReprocessor = dictationReprocessor
+                ?? resolvedRuntime as? DictationReprocessingControlling else {
+            preconditionFailure("MacAppState requires a dictation reprocessing implementation.")
+        }
+        self.dictationReprocessor = resolvedReprocessor
         self.runtimeEventBridge = runtimeEventBridge
         self.hotkeyManager = hotkeyManager
         self.aiRemoteProviderSecretStore = aiRemoteProviderSecretStore
@@ -1675,6 +1685,7 @@ final class MacAppState: ObservableObject {
 
 extension DictationRuntime: DictationRuntimeControlling {}
 extension DictationRuntime: DictationJobPersistenceControlling {}
+extension DictationRuntime: DictationReprocessingControlling {}
 
 extension GlobalHotkeyManager: GlobalHotkeyRegistering {}
 

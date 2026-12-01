@@ -51,9 +51,10 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertTrue(state.diagnosticsText.contains("1 unterbrochene Diktate sind für eine manuelle Wiederaufnahme gesichert."))
     }
 
-    func testRecoveryProjectionUsesSeparateJobPersistencePort() {
+    func testRecoveryProjectionAndReprocessingUseSeparatePorts() async {
         let runtime = StubDictationRuntime()
         let jobs = AppShellTestDictationJobPersistence()
+        let reprocessor = AppShellTestDictationReprocessor()
         let dictation = RecoverableDictationSummary(
             id: UUID(),
             createdAt: Date(timeIntervalSince1970: 1),
@@ -67,11 +68,17 @@ final class AppShellCharacterizationTests: XCTestCase {
             failureMessage: nil
         )
         jobs.recoverableDictations = [dictation]
-        let state = makeState(runtime: runtime, jobs: jobs)
+        let state = makeState(runtime: runtime, jobs: jobs, reprocessor: reprocessor)
 
         XCTAssertEqual(state.recoverableDictations.map(\.id), [dictation.id])
         XCTAssertEqual(jobs.loadRecoverableCallCount, 1)
         XCTAssertEqual(runtime.loadRecoverableDictationsCallCount, 0)
+
+        state.reprocessDictation(dictation.id)
+        let didReprocess = await eventually {
+            reprocessor.reprocessCalls == [dictation.id]
+        }
+        XCTAssertTrue(didReprocess)
     }
 
     func testRequestAccessibilityAccessPromptsWithoutOpeningSettingsWhenDenied() async throws {
@@ -454,6 +461,7 @@ final class AppShellCharacterizationTests: XCTestCase {
         permissionController: StubPermissionController = StubPermissionController(),
         runtime: StubDictationRuntime = StubDictationRuntime(),
         jobs: DictationJobPersistenceControlling? = nil,
+        reprocessor: DictationReprocessingControlling? = nil,
         hotkeyManager: GlobalHotkeyRegistering = StubGlobalHotkeyManager(),
         historyStore: MemoryHistoryStore = MemoryHistoryStore(loadResult: []),
         secretStore: StubSecretStore = StubSecretStore(),
@@ -479,6 +487,7 @@ final class AppShellCharacterizationTests: XCTestCase {
             permissionController: permissionController,
             dictationRuntime: runtime,
             dictationJobs: jobs,
+            dictationReprocessor: reprocessor,
             runtimeEventBridge: runtimeEventBridge,
             hotkeyManager: hotkeyManager,
             historyStore: historyStore,
@@ -525,7 +534,7 @@ private final class StubPermissionController: PermissionControlling {
     }
 }
 
-private final class StubDictationRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling {
+private final class StubDictationRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling {
     var onStatus: ((String) -> Void)?
     var onDiagnostic: ((String) -> Void)?
     var onDebugEvent: ((String) -> Void)?

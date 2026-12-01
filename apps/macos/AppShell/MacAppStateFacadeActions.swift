@@ -68,7 +68,7 @@ extension MacAppState {
             guard let self else { return }
             defer { self.setReprocessingDictationID(nil) }
             do {
-                try await self.dictationJobs.reprocessDictation(jobID: jobID)
+                try await self.dictationReprocessor.reprocessDictation(jobID: jobID)
                 self.refreshRecoverableDictations()
                 self.reloadTranscriptHistory()
             } catch is CancellationError {

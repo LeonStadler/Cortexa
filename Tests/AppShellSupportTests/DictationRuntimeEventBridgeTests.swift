@@ -135,7 +135,7 @@ final class DictationRuntimeEventBridgeTests: XCTestCase {
     }
 }
 
-private final class BridgeTestRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling {
+private final class BridgeTestRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling {
     var onStatus: ((String) -> Void)?
     var onDiagnostic: ((String) -> Void)?
     var onDebugEvent: ((String) -> Void)?
