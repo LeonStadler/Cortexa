@@ -42,6 +42,7 @@ Die offenen Issues #1–#28 und #37–#47 wurden am 2026-12-01 gegen den Archite
 - `DictationStartTaskCoordinator` (`apps/macos/AppShell/DictationStartTaskCoordinator.swift`) besitzt Start-Tasks je Session-ID und bietet Abbruch sowie Warten an. Runtime und UI ziehen die Task-Handles nicht mehr heraus; der Runtime-Lock hält sie ebenfalls nicht.
 - `BundledWhisperCLIRuntimeCoordinator` (`apps/macos/AppShell/BundledWhisperCLIRuntimeCoordinator.swift`) besitzt die gebündelte CLI-Bereitstellung samt zusammengeführtem Prepare-Task und Generationsprüfung. Dadurch liegen Whisper-CLI-Installation und Modellinferenz weiterhin getrennt. `BundledWhisperCLIRuntimeCoordinatorTests` prüfen paralleles Prepare und Cache-Verhalten.
 - `SessionEntryController` reiht UI-Kommandos in derselben Reihenfolge ein, in der sie empfangen wurden. Das verhindert, dass parallel erzeugte Swift-Tasks Start/Stop-Ereignisse vertauschen.
+- `DictationContracts.swift` enthält Startkonfiguration, Sprach-/Moduswahl, Ergebnis- und Recovery-Projektionen sowie Runtime-Fehler getrennt von `DictationRuntime.swift`; die Runtime-Datei sank damit von 2.583 auf 2.259 Zeilen, ohne Modul- oder API-Grenzen zu ändern.
 - Dies ist ein begrenzter Schritt aus #38, kein vollständiger Actor-Umbau: Aufnahmezustand und mehrere synchronen Callback-Pfade verwenden weiterhin den lock-geschützten Zustand. Die vollständige Eigentümerschaft von Session-Übergängen und die reale ASR-/Audiointegration bleiben offene Kriterien.
 
 ## Verhaltensmatrix

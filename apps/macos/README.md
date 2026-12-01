@@ -9,6 +9,7 @@ Planned Xcode target composition:
 - `MenuBarContentView` (menu bar composition and quick settings surface)
 - `SettingsViewShell` (sidebar + search + detail shell for settings)
 - `MacAppState` (published UI state and composition root; feature actions delegate to focused controllers and persistence/recovery ports)
+- `DictationContracts` (stable dictation configuration, result, recovery, and error types kept separate from runtime implementation)
 - `MacAppPreferencesStore`, `SessionConfigurationBuilder`, `PermissionCoordinator`, `AppLifecycleCoordinator`, `SessionEntryController`, `TranscriptHistoryController` (internal app-state support services)
 - `AIProviderController`, `SpeechModelController`, `SnippetController`, `DiagnosticsController` (feature clusters behind the published surface; all four are initialized on first use rather than during the large state initializer)
 - `DictationRuntimeServices` (permission, focused-target, streaming insertion, final delivery helpers behind `DictationRuntime`)
