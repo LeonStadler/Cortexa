@@ -366,6 +366,7 @@ final class DictationRuntime: @unchecked Sendable {
     private let durableJobCoordinator: DurableDictationJobCoordinator
     private let audioCaptureSessionCoordinator: AudioCaptureSessionCoordinator
     private let speechModelArtifactLocator = SpeechModelArtifactLocator()
+    private let bundledWhisperRuntimeCoordinator = BundledWhisperCLIRuntimeCoordinator()
     private let mediaPlaybackService: MediaPlaybackService
     private let finalTranscriptAcceptancePolicy = FinalTranscriptAcceptancePolicy()
     private var audioArtifactCleanupInProgress = false
@@ -402,9 +403,6 @@ final class DictationRuntime: @unchecked Sendable {
     }
     private let startTaskCoordinator = DictationStartTaskCoordinator()
     private var runtimePrepared: Bool { speechRuntimeController.snapshot().loadedModelPath != nil }
-    private var installedRuntime: InstalledWhisperRuntime?
-    private var installedRuntimePreparationTask: Task<InstalledWhisperRuntime, Error>?
-    private var installedRuntimePreparationGeneration: UUID?
     private var latestInsertedPreview = ""
     private var stableCommitter = StreamingCommitStabilizer(stabilityThreshold: 2)
     private let textProcessor = DictationTextProcessor()
@@ -822,62 +820,9 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func prepareInstalledRuntime() async throws -> InstalledWhisperRuntime {
-        let preparation = withSessionLock {
-            () -> (
-                runtime: InstalledWhisperRuntime?,
-                task: Task<InstalledWhisperRuntime, Error>?,
-                generation: UUID?
-            ) in
-            if let installedRuntime {
-                return (installedRuntime, nil, nil)
-            }
-            if let task = installedRuntimePreparationTask,
-               let generation = installedRuntimePreparationGeneration {
-                return (nil, task, generation)
-            }
-            let generation = UUID()
-            let task = Task.detached(priority: .utility) {
-                try Self.prepareInstalledRuntimeOnBackgroundExecutor()
-            }
-            installedRuntimePreparationTask = task
-            installedRuntimePreparationGeneration = generation
-            return (nil, task, generation)
-        }
-        if let runtime = preparation.runtime { return runtime }
-        guard let task = preparation.task, let generation = preparation.generation else {
-            throw DictationRuntimeError.invalidAudioPipeline
-        }
-
-        do {
-            let runtime = try await task.value
-            withSessionLock {
-                guard installedRuntimePreparationGeneration == generation else { return }
-                installedRuntime = runtime
-                installedRuntimePreparationTask = nil
-                installedRuntimePreparationGeneration = nil
-            }
-            publishDiagnostic("ASR CLI runtime ready.")
-            publishDebug("runtime.prepare.cli_synced")
-            return runtime
-        } catch {
-            withSessionLock {
-                guard installedRuntimePreparationGeneration == generation else { return }
-                installedRuntimePreparationTask = nil
-                installedRuntimePreparationGeneration = nil
-            }
-            throw error
-        }
-    }
-
-    private static func prepareInstalledRuntimeOnBackgroundExecutor() throws -> InstalledWhisperRuntime {
-        let runtime = try BundledWhisperRuntimeInstaller.syncRuntimeCLIOnly(
-            bundle: .main,
-            appName: "WisprLocal"
-        )
-        try BundledWhisperRuntimeInstaller.validateRuntimeCLI(
-            at: runtime.cliURL,
-            timeout: 5
-        )
+        let runtime = try await bundledWhisperRuntimeCoordinator.prepare()
+        publishDiagnostic("ASR CLI runtime ready.")
+        publishDebug("runtime.prepare.cli_synced")
         return runtime
     }
 
