@@ -1855,16 +1855,6 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    private func streamingPreservedPrefixLength(
-        previousText: String, newText: String, maximumMutableCharacterCount: Int
-    ) -> Int {
-        guard !previousText.isEmpty, !newText.isEmpty else { return 0 }
-
-        let commonPrefixLength = previousText.commonPrefixLength(with: newText)
-        let hardFloor = max(0, previousText.count - max(0, maximumMutableCharacterCount))
-        return min(newText.count, max(commonPrefixLength, hardFloor))
-    }
-
     private func pasteIntoFallbackTarget(_ target: LockedTextTarget, text: String) throws -> Bool {
         try streamingTextInsertionService.pasteIntoFallbackTarget(
             target,
@@ -2198,7 +2188,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
         let preservePrefixLength = self.target == nil
             ? 0
-            : streamingPreservedPrefixLength(
+            : streamingTextInsertionService.streamingPreservedPrefixLength(
                 previousText: latestInsertedPreview,
                 newText: patchText,
                 maximumMutableCharacterCount: maximumMutableCharacterCount
@@ -2644,25 +2634,5 @@ final class DictationRuntime: @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in
             self?.onSessionActivityChanged?(isActive)
         }
-    }
-}
-
-extension String {
-    fileprivate func commonPrefixLength(with other: String) -> Int {
-        var lhsIndex = startIndex
-        let rhs = other
-        var rhsIndex = rhs.startIndex
-        var length = 0
-
-        while lhsIndex < endIndex,
-            rhsIndex < rhs.endIndex,
-            self[lhsIndex] == rhs[rhsIndex]
-        {
-            length += 1
-            formIndex(after: &lhsIndex)
-            rhs.formIndex(after: &rhsIndex)
-        }
-
-        return length
     }
 }
