@@ -7,6 +7,66 @@ import XCTest
 @testable import AppShellSupport
 
 final class DictationReprocessingCheckpointTests: XCTestCase {
+    func testReprocessingRejectsJobAlreadyMarkedForDeletion() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("reprocess-deleting-job-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let jobID = UUID()
+        let createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let attempt = DictationProcessingAttempt(
+            id: UUID(), jobID: jobID, pipeline: .finalize, state: .succeeded,
+            configuration: makeSnapshot(), createdAt: createdAt, updatedAt: createdAt,
+            checkpointStage: DictationProcessingCheckpointStage.complete.rawValue,
+            checkpointOffset: 0, failureMessage: nil)
+        try repository.createJobAndAttempt(
+            job: DictationJob(
+                id: jobID, createdAt: createdAt, updatedAt: createdAt,
+                state: .completed, activeResultRevisionID: nil),
+            attempt: attempt)
+        try repository.beginJobDeletion(id: jobID, updatedAt: createdAt.addingTimeInterval(1))
+
+        let tracker = ReprocessingTracker()
+        let coordinator = DictationReprocessingCoordinator(
+            durableJobCoordinator: DurableDictationJobCoordinator(
+                databaseURL: databaseURL,
+                audioJournalDirectoryURL: audioDirectory,
+                historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
+                processQueue: DispatchQueue(label: "cortexa.test.reprocess-deleting-job")),
+            speechModelArtifactLocator: SpeechModelArtifactLocator(),
+            textProcessor: DictationTextProcessor(),
+            aiServiceProvider: { AIProcessingService() },
+            publishFinalTranscript: { event in tracker.recordPublishedTranscript(event.text) },
+            publishDiagnostic: { _ in },
+            publishProcessingOutcome: { _ in },
+            injectedOperation: nil,
+            audioTranscriptionOperation: { _, _ in
+                tracker.recordTranscription()
+                return FinalTranscript(text: "unexpected", segments: [], language: nil)
+            })
+
+        let task = try XCTUnwrap(coordinator.start(jobID: jobID))
+        do {
+            try await coordinator.waitForCompletion(of: task)
+            XCTFail("A deleting job must not be reprocessed.")
+        } catch let error as JobPersistenceError {
+            guard case .invalidData(let message) = error else {
+                return XCTFail("Unexpected persistence error: \(error)")
+            }
+            XCTAssertTrue(message.contains("wird gelöscht"))
+        }
+
+        XCTAssertEqual(try repository.job(id: jobID).state, .deleting)
+        XCTAssertEqual(try repository.listAttempts(jobID: jobID).count, 1)
+        XCTAssertEqual(try repository.resultRevisions(jobID: jobID).count, 0)
+        XCTAssertEqual(tracker.transcriptionCount, 0)
+        XCTAssertNil(tracker.publishedTranscript)
+    }
+
     func testAudioReprocessingPersistsASRCheckpointAndRetrySkipsRecognition() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("reprocess-asr-checkpoint-\(UUID().uuidString)", isDirectory: true)

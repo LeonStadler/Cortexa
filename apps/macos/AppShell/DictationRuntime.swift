@@ -44,9 +44,7 @@ final class DictationRuntime: @unchecked Sendable {
     func makeJobPersistenceAdapter() -> DictationJobPersistenceAdapter {
         DictationJobPersistenceAdapter(
             deleteHistoryJob: { id in
-                try self.durableJobCoordinator.deleteHistoryJob(
-                    id: id,
-                    activeReprocessJobID: self.withSessionLock { self.activeReprocessJobID })
+                try self.deleteHistoryJob(id: id)
             },
             markOrphanedJobsInterrupted: {
                 try self.durableJobCoordinator.markOrphanedJobsInterrupted()
@@ -78,6 +76,7 @@ final class DictationRuntime: @unchecked Sendable {
     private var audioArtifactCleanupInProgress = false
     private let sessionCleanupGate = SessionCleanupGate()
     private let sessionStatusCoordinator = DictationSessionStatusCoordinator()
+    private var jobDeletionReservations: Set<UUID> = []
     private var activeReprocessJobID: UUID? { reprocessingCoordinator.activeJobID }
     private var activeReprocessTask: Task<Void, Error>? { reprocessingCoordinator.activeTask }
     private var abortInProgress = false
@@ -325,6 +324,25 @@ final class DictationRuntime: @unchecked Sendable {
         return try durableJobCoordinator.cleanupOrphanedAudioArtifacts()
     }
 
+    private func deleteHistoryJob(id: UUID) throws {
+        let reservationGranted = withSessionLock { () -> Bool in
+            guard activeJobID != id,
+                  activeReprocessJobID != id,
+                  !jobDeletionReservations.contains(id)
+            else {
+                return false
+            }
+            jobDeletionReservations.insert(id)
+            return true
+        }
+        guard reservationGranted else {
+            throw JobPersistenceError.invalidData(
+                "Das Diktat wird gerade verarbeitet oder gelöscht und kann deshalb nicht gelöscht werden.")
+        }
+        defer { withSessionLock { jobDeletionReservations.remove(id) } }
+        try durableJobCoordinator.deleteHistoryJob(id: id, activeReprocessJobID: nil)
+    }
+
     func makeReprocessingController() -> DictationReprocessingController {
         DictationReprocessingController(
             coordinator: reprocessingCoordinator,
@@ -337,6 +355,7 @@ final class DictationRuntime: @unchecked Sendable {
         let task = withSessionLock { () -> Task<Void, Error>? in
             let session = sessionState.snapshot()
             guard !audioArtifactCleanupInProgress,
+                  !jobDeletionReservations.contains(jobID),
                   activeReprocessJobID == nil, activeJobID == nil,
                   !isStarting(state: session.state), !isRunning(state: session.state)
             else {

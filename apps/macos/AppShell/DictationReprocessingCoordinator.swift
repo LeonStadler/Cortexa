@@ -107,6 +107,10 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         try Task.checkCancellation()
         let repository = try durableJobCoordinator.openRepository()
         let job = try repository.job(id: jobID)
+        guard job.state != .deleting else {
+            throw JobPersistenceError.invalidData(
+                "Dieses Diktat wird gelöscht und kann nicht mehr verarbeitet werden.")
+        }
         let sourceAttempts = try repository.listAttempts(jobID: jobID)
         guard let sourceAttempt = sourceAttempts.max(by: { $0.updatedAt < $1.updatedAt }) else {
             throw JobPersistenceError.invalidData("Für dieses Diktat gibt es keinen Verarbeitungssnapshot.")
