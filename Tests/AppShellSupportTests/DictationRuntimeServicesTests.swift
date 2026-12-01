@@ -10,6 +10,35 @@ import XCTest
 
 @MainActor
 final class DictationRuntimeServicesTests: XCTestCase {
+    func testAudioProcessingCoordinatorOwnsActivityAndPreprocessingLifecycle() {
+        let coordinator = DictationAudioProcessingCoordinator()
+        let configuration = AudioProcessingConfiguration(
+            inputLevelCompensationEnabled: false,
+            silenceRemovalEnabled: true,
+            dynamicNormalizationEnabled: true,
+            noiseSuppressionLevel: 1
+        )
+        let speechSamples = Array(repeating: Float(0.1), count: 160)
+
+        let firstResult = coordinator.process(speechSamples, configuration: configuration)
+        let secondResult = coordinator.process(speechSamples, configuration: configuration)
+
+        XCTAssertEqual(firstResult?.wasSilenceSuppressed, false)
+        XCTAssertEqual(secondResult?.wasSilenceSuppressed, false)
+        XCTAssertLessThan(firstResult?.appliedGain ?? 1, 1)
+        XCTAssertTrue(coordinator.activitySnapshot().isSpeechDetected)
+        XCTAssertGreaterThan(coordinator.activitySnapshot().maximumRMS, 0)
+
+        coordinator.reset()
+
+        XCTAssertFalse(coordinator.activitySnapshot().isSpeechDetected)
+        XCTAssertEqual(coordinator.activitySnapshot().maximumRMS, 0)
+        XCTAssertEqual(
+            coordinator.process(speechSamples, configuration: configuration)?.appliedGain,
+            firstResult?.appliedGain
+        )
+    }
+
     func testStreamingPreservedPrefixLengthUsesCommonPrefixWithinMutableWindow() {
         let service = StreamingTextInsertionService()
 

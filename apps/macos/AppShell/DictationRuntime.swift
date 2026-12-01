@@ -108,7 +108,7 @@ final class DictationRuntime: @unchecked Sendable {
     private var activeJobID: UUID? { durableJobCoordinator.activeJob?.jobID }
     private var activeAttemptID: UUID? { durableJobCoordinator.activeJob?.attemptID }
 
-    private var audioPreprocessor = AudioPreprocessor()
+    private let audioProcessingCoordinator = DictationAudioProcessingCoordinator()
     private let sessionState = SynchronizedSessionState()
     private var runningLocale: Locale = Locale(identifier: "de_DE")
     private var target: LockedTextTarget?
@@ -188,7 +188,6 @@ final class DictationRuntime: @unchecked Sendable {
     private var pendingStreamingInsertionTask: Task<Void, Never>?
     /// A single worker consumes the newest pending update; it never blocks audio callbacks.
     private var runtimeUnloadTask: Task<Void, Never>?
-    private var speechActivityDetector = SpeechActivityDetector()
     private var lastRecoverableInsertDiagnosticAt: Date?
     private var liveAIProcessingCooldownUntil: Date?
     private var liveInsertionGeneration: UInt64 = 0
@@ -819,8 +818,7 @@ final class DictationRuntime: @unchecked Sendable {
                     self.currentOptions = options
                     self.mediaPlaybackService.resetPausedPlayers()
                     self.latestInsertedPreview = ""
-                    self.speechActivityDetector.reset()
-                    self.audioPreprocessor.reset()
+                    self.audioProcessingCoordinator.reset()
                     self.stableCommitter = self.speechRuntimeConfigurationResolver
                         .makeStreamingCommitStabilizer(for: options, runtimeMode: effectiveMode)
                     self.snippetMatcher = DefaultSnippetMatcher(rules: options.snippetRules)
@@ -1105,7 +1103,7 @@ final class DictationRuntime: @unchecked Sendable {
             else { return nil }
             return (
                 generation: liveInsertionGeneration,
-                speechActivityDetected: speechActivityDetector.snapshot().isSpeechDetected,
+                speechActivityDetected: audioProcessingCoordinator.activitySnapshot().isSpeechDetected,
                 hasLockedTarget: target != nil)
         }
         guard let runtimeSnapshot else { return }
@@ -1405,12 +1403,11 @@ final class DictationRuntime: @unchecked Sendable {
         }
         guard isCurrentlyRunning else { return }
 
-        updateSpeechActivityState(samples: audioSamples)
         let audioConfiguration = withSessionLock {
             currentOptions?.audioProcessing ?? AudioProcessingConfiguration()
         }
         guard
-            let processed = audioPreprocessor.process(
+            let processed = audioProcessingCoordinator.process(
                 audioSamples, configuration: audioConfiguration)
         else {
             return
@@ -1431,12 +1428,6 @@ final class DictationRuntime: @unchecked Sendable {
                     reason: "Audio push failed: \(error.localizedDescription)",
                     requiredActiveSession: sessionSnapshot.sessionID)
             }
-        }
-    }
-
-    private func updateSpeechActivityState(samples: [Float]) {
-        withSessionLock {
-            speechActivityDetector.observe(samples: samples)
         }
     }
 
@@ -1486,7 +1477,7 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func shouldDiscardTranscript(_ text: String) -> Bool {
         let speechSnapshot = withSessionLock {
-            speechActivityDetector.snapshot()
+            audioProcessingCoordinator.activitySnapshot()
         }
         return finalTranscriptAcceptancePolicy.shouldDiscard(text, speechActivity: speechSnapshot)
     }
@@ -1948,7 +1939,7 @@ final class DictationRuntime: @unchecked Sendable {
             self.pendingStreamingInsertionTask = nil
             self.liveInsertionGeneration += 1
             self.latestLiveInsertionVersion = nil
-            self.speechActivityDetector.reset()
+            self.audioProcessingCoordinator.reset()
             self.lastRecoverableInsertDiagnosticAt = nil
             self.accessibilityPermissionGranted = false
             return (pendingTask, liveInsertionGeneration)
@@ -1960,7 +1951,6 @@ final class DictationRuntime: @unchecked Sendable {
         Task { _ = await startTaskCoordinator.cancelTask(for: sessionID) }
         tasksToCancel.0?.cancel()
         notifyLiveCoordinatorOfInvalidation(before: tasksToCancel.1)
-        audioPreprocessor.reset()
         speechEngineConfigurationCoordinator.currentEngine().resetStreaming()
         mediaPlaybackService.resumePlaybackPausedByCortexa(
             publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
