@@ -45,7 +45,7 @@ private final class AudioJournalAccessGate {
 }
 
 final class DurableDictationJobCoordinator: @unchecked Sendable {
-    typealias AudioJournalFailureHandler = (PCMJournalWriterError, UUID, UUID) -> Void
+    typealias AudioJournalFailureHandler = DictationAudioJournalFailureHandler
 
     private struct ActiveJob {
         let jobID: UUID

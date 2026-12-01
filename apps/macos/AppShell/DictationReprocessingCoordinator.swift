@@ -16,7 +16,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
     ) async throws -> FinalTranscript
 
     private let lock = NSLock()
-    private let durableJobCoordinator: DurableDictationJobCoordinator
+    private let jobStore: any DictationReprocessingJobAccessing
     private let speechModelArtifactLocator: SpeechModelArtifactLocator
     private let textProcessor: DictationTextProcessor
     private let aiServiceProvider: AIServiceProvider
@@ -29,7 +29,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
     private var activeTaskValue: Task<Void, Error>?
 
     init(
-        durableJobCoordinator: DurableDictationJobCoordinator,
+        jobStore: any DictationReprocessingJobAccessing,
         speechModelArtifactLocator: SpeechModelArtifactLocator,
         textProcessor: DictationTextProcessor,
         aiServiceProvider: @escaping AIServiceProvider,
@@ -39,7 +39,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         injectedOperation: Operation?,
         audioTranscriptionOperation: AudioTranscriptionOperation?
     ) {
-        self.durableJobCoordinator = durableJobCoordinator
+        self.jobStore = jobStore
         self.speechModelArtifactLocator = speechModelArtifactLocator
         self.textProcessor = textProcessor
         self.aiServiceProvider = aiServiceProvider
@@ -105,7 +105,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
 
     private func performReprocessing(jobID: UUID) async throws {
         try Task.checkCancellation()
-        let repository = try durableJobCoordinator.openRepository()
+        let repository = try jobStore.openRepository()
         let job = try repository.job(id: jobID)
         guard job.state != .deleting else {
             throw JobPersistenceError.invalidData(
@@ -115,8 +115,8 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         guard let sourceAttempt = sourceAttempts.max(by: { $0.updatedAt < $1.updatedAt }) else {
             throw JobPersistenceError.invalidData("Für dieses Diktat gibt es keinen Verarbeitungssnapshot.")
         }
-        let audioURL = durableJobCoordinator.audioJournalURL(jobID: jobID)
-        let temporaryWAVURL = durableJobCoordinator.audioJournalDirectoryURL
+        let audioURL = jobStore.audioJournalURL(jobID: jobID)
+        let temporaryWAVURL = jobStore.audioJournalDirectoryURL
             .appendingPathComponent("\(jobID.uuidString)-\(UUID().uuidString).wav", isDirectory: false)
         defer {
             if FileManager.default.fileExists(atPath: temporaryWAVURL.path) {
@@ -136,7 +136,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         let canResumeTextProcessing = savedASRTranscript?.isEmpty == false
         let audioJournalReadLease = canResumeTextProcessing
             ? nil
-            : durableJobCoordinator.acquireAudioJournalReadLease(jobID: jobID)
+            : jobStore.acquireAudioJournalReadLease(jobID: jobID)
         defer { audioJournalReadLease?.release() }
         try Task.checkCancellation()
         let expectedByteCount = sourceAttempt.checkpointOffset.multipliedReportingOverflow(by: 4)
@@ -265,7 +265,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                 attemptID: attempt.id,
                 transcript: transcript,
                 createdAt: Date())
-            durableJobCoordinator.applyAudioRetention(jobID: jobID) { [publishDiagnostic] error in
+            jobStore.applyAudioRetention(jobID: jobID) { [publishDiagnostic] error in
                 publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
             }
             publishFinalTranscript(

@@ -91,7 +91,7 @@ final class FinalizeAudioCoordinatorTests: XCTestCase {
         sessionValidator: @escaping FinalizeAudioCoordinator.SessionValidator
     ) -> FinalizeAudioCoordinator {
         FinalizeAudioCoordinator(
-            durableJobCoordinator: fixture.durableJobs,
+            jobStore: fixture.durableJobs,
             engineProvider: { engine },
             transcriptionService: JournalFinalTranscriptionService(),
             asrConfigurationProvider: {

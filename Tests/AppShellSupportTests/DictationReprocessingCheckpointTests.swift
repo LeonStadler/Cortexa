@@ -32,7 +32,7 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
 
         let tracker = ReprocessingTracker()
         let coordinator = DictationReprocessingCoordinator(
-            durableJobCoordinator: DurableDictationJobCoordinator(
+            jobStore: DurableDictationJobCoordinator(
                 databaseURL: databaseURL,
                 audioJournalDirectoryURL: audioDirectory,
                 historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
@@ -96,7 +96,7 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
 
         let tracker = ReprocessingTracker()
         let coordinator = DictationReprocessingCoordinator(
-            durableJobCoordinator: DurableDictationJobCoordinator(
+            jobStore: DurableDictationJobCoordinator(
                 databaseURL: databaseURL,
                 audioJournalDirectoryURL: audioDirectory,
                 historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),

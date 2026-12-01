@@ -93,7 +93,11 @@ enum DictationRuntimeFactory {
         let infrastructure = makeInfrastructure(storageRootDirectory: storageRootDirectory)
         let runtime = DictationRuntime(
             processQueue: infrastructure.processQueue,
-            durableJobCoordinator: infrastructure.durableJobCoordinator,
+            sessionJobStore: infrastructure.durableJobCoordinator,
+            audioJournalStore: infrastructure.durableJobCoordinator,
+            jobMaintenanceStore: infrastructure.durableJobCoordinator,
+            reprocessingJobAccess: infrastructure.durableJobCoordinator,
+            finalizationJobAccess: infrastructure.durableJobCoordinator,
             reprocessingOperation: nil,
             microphonePermissionOperation: nil)
         return DictationRuntimeComposition(
@@ -103,28 +107,28 @@ enum DictationRuntimeFactory {
     }
 
     static func makeJobPersistenceAdapter(runtime: DictationRuntime) -> DictationJobPersistenceAdapter {
-        let coordinator = runtime.durableJobCoordinator
+        let jobStore = runtime.jobMaintenanceStore
         return DictationJobPersistenceAdapter(
             deleteHistoryJob: { id in
                 try runtime.deleteHistoryJob(id: id)
             },
             markOrphanedJobsInterrupted: {
-                try coordinator.markOrphanedJobsInterrupted()
+                try jobStore.markOrphanedJobsInterrupted()
             },
             loadRecoverableDictations: {
-                try coordinator.loadRecoverableDictations()
+                try jobStore.loadRecoverableDictations()
             },
             loadCompletedHistoryEntries: {
-                try coordinator.loadCompletedHistoryEntries()
+                try jobStore.loadCompletedHistoryEntries()
             },
             importLegacyHistoryEntries: { entries in
-                try coordinator.importLegacyHistoryEntries(entries)
+                try jobStore.importLegacyHistoryEntries(entries)
             },
             setAudioRetentionPolicy: { policy in
                 runtime.applyAudioRetentionPolicy(policy)
             },
             cleanupPendingJobDeletions: {
-                try coordinator.cleanupPendingJobDeletions()
+                try jobStore.cleanupPendingJobDeletions()
             },
             cleanupOrphanedAudioArtifacts: {
                 try runtime.cleanupOrphanedAudioArtifacts()

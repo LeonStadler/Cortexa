@@ -63,7 +63,11 @@ final class DictationRuntime: @unchecked Sendable {
     private let focusedTextTargetService = FocusedTextTargetService()
     private let streamingTextInsertionService = StreamingTextInsertionService()
     private let finalTranscriptDeliveryService = FinalTranscriptDeliveryService()
-    let durableJobCoordinator: DurableDictationJobCoordinator
+    private let sessionJobStore: any DictationSessionJobStoring
+    private let audioJournalStore: any DictationAudioJournalControlling
+    let jobMaintenanceStore: any DictationJobMaintenanceStoring
+    private let reprocessingJobAccess: any DictationReprocessingJobAccessing
+    private let finalizationJobAccess: any DictationFinalizationJobAccessing
     private let audioCaptureSessionCoordinator: AudioCaptureSessionCoordinator
     private let speechModelArtifactLocator = SpeechModelArtifactLocator()
     private let bundledWhisperRuntimeCoordinator = BundledWhisperCLIRuntimeCoordinator()
@@ -77,8 +81,8 @@ final class DictationRuntime: @unchecked Sendable {
     private var activeReprocessTask: Task<Void, Error>? { reprocessingCoordinator.activeTask }
     private var abortInProgress = false
 
-    private var activeJobID: UUID? { durableJobCoordinator.activeJob?.jobID }
-    private var activeAttemptID: UUID? { durableJobCoordinator.activeJob?.attemptID }
+    private var activeJobID: UUID? { sessionJobStore.activeJob?.jobID }
+    private var activeAttemptID: UUID? { sessionJobStore.activeJob?.attemptID }
 
     private let audioProcessingCoordinator = DictationAudioProcessingCoordinator()
     private let sessionState = SynchronizedSessionState()
@@ -110,7 +114,7 @@ final class DictationRuntime: @unchecked Sendable {
     private var stableCommitter = StreamingCommitStabilizer(stabilityThreshold: 2)
     private let textProcessor = DictationTextProcessor()
     private lazy var reprocessingCoordinator = DictationReprocessingCoordinator(
-        durableJobCoordinator: durableJobCoordinator,
+        jobStore: reprocessingJobAccess,
         speechModelArtifactLocator: speechModelArtifactLocator,
         textProcessor: textProcessor,
         aiServiceProvider: { [weak self] in
@@ -129,7 +133,7 @@ final class DictationRuntime: @unchecked Sendable {
         injectedOperation: reprocessingOperation,
         audioTranscriptionOperation: nil)
     private lazy var finalizeAudioCoordinator = FinalizeAudioCoordinator(
-        durableJobCoordinator: durableJobCoordinator,
+        jobStore: finalizationJobAccess,
         engineProvider: { [weak self] in
             guard let self else { throw CancellationError() }
             return self.speechEngineConfigurationCoordinator.currentEngine()
@@ -197,14 +201,22 @@ final class DictationRuntime: @unchecked Sendable {
             storageRootDirectory: storageRootDirectory)
         self.init(
             processQueue: infrastructure.processQueue,
-            durableJobCoordinator: infrastructure.durableJobCoordinator,
+            sessionJobStore: infrastructure.durableJobCoordinator,
+            audioJournalStore: infrastructure.durableJobCoordinator,
+            jobMaintenanceStore: infrastructure.durableJobCoordinator,
+            reprocessingJobAccess: infrastructure.durableJobCoordinator,
+            finalizationJobAccess: infrastructure.durableJobCoordinator,
             reprocessingOperation: reprocessingOperation,
             microphonePermissionOperation: microphonePermissionOperation)
     }
 
     init(
         processQueue: DispatchQueue,
-        durableJobCoordinator: DurableDictationJobCoordinator,
+        sessionJobStore: any DictationSessionJobStoring,
+        audioJournalStore: any DictationAudioJournalControlling,
+        jobMaintenanceStore: any DictationJobMaintenanceStoring,
+        reprocessingJobAccess: any DictationReprocessingJobAccessing,
+        finalizationJobAccess: any DictationFinalizationJobAccessing,
         reprocessingOperation: (@Sendable (UUID) async throws -> Void)?,
         microphonePermissionOperation: (@Sendable () async -> Bool)?
     ) {
@@ -212,7 +224,11 @@ final class DictationRuntime: @unchecked Sendable {
         self.microphonePermissionOperation = microphonePermissionOperation
         self.processQueue = processQueue
         insertionQueue.setSpecific(key: insertionQueueKey, value: true)
-        self.durableJobCoordinator = durableJobCoordinator
+        self.sessionJobStore = sessionJobStore
+        self.audioJournalStore = audioJournalStore
+        self.jobMaintenanceStore = jobMaintenanceStore
+        self.reprocessingJobAccess = reprocessingJobAccess
+        self.finalizationJobAccess = finalizationJobAccess
         self.audioCaptureSessionCoordinator = AudioCaptureSessionCoordinator(
             capture: AVAudioCaptureService(),
             processingQueue: processQueue,
@@ -239,7 +255,7 @@ final class DictationRuntime: @unchecked Sendable {
             guard sessionState.snapshot().sessionID == sessionID,
                   !sessionCleanupGate.isActive,
                   !abortInProgress else { throw CancellationError() }
-            return try durableJobCoordinator.begin(
+            return try sessionJobStore.begin(
                 configuration: configuration,
                 runtimeMode: runtimeMode,
                 sessionID: sessionID,
@@ -289,7 +305,7 @@ final class DictationRuntime: @unchecked Sendable {
         checkpointStage: String? = nil,
         failureMessage: String?
     ) throws {
-        try durableJobCoordinator.transition(
+        try sessionJobStore.transition(
             sessionID: sessionID,
             jobState: jobState,
             attemptState: attemptState,
@@ -298,7 +314,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func persistFinalResult(_ transcript: String, sessionID: UUID) throws -> UUID? {
-        try durableJobCoordinator.persistFinalResult(transcript, sessionID: sessionID) { [weak self] error in
+        try sessionJobStore.persistFinalResult(transcript, sessionID: sessionID) { [weak self] error in
             self?.publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
         }
     }
@@ -318,7 +334,7 @@ final class DictationRuntime: @unchecked Sendable {
                 "Audioartefakte können während eines aktiven Diktats nicht bereinigt werden.")
         }
         defer { withSessionLock { audioArtifactCleanupInProgress = false } }
-        return try durableJobCoordinator.cleanupOrphanedAudioArtifacts()
+        return try jobMaintenanceStore.cleanupOrphanedAudioArtifacts()
     }
 
     func deleteHistoryJob(id: UUID) throws {
@@ -337,7 +353,7 @@ final class DictationRuntime: @unchecked Sendable {
                 "Das Diktat wird gerade verarbeitet oder gelöscht und kann deshalb nicht gelöscht werden.")
         }
         defer { _ = withSessionLock { jobDeletionReservations.remove(id) } }
-        try durableJobCoordinator.deleteHistoryJob(id: id, activeReprocessJobID: nil)
+        try jobMaintenanceStore.deleteHistoryJob(id: id, activeReprocessJobID: nil)
     }
 
     func makeReprocessingController() -> DictationReprocessingController {
@@ -364,7 +380,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func applyAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {
-        durableJobCoordinator.setAudioRetentionPolicy(policy)
+        jobMaintenanceStore.setAudioRetentionPolicy(policy)
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -376,17 +392,17 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func cleanupCompletedAudioJournals(policy: AudioRetentionPolicy, now: Date) throws {
-        try durableJobCoordinator.cleanupCompletedAudioJournals(policy: policy, now: now)
+        try jobMaintenanceStore.cleanupCompletedAudioJournals(policy: policy, now: now)
     }
 
     private func discardDurableJob(sessionID: UUID) throws {
-        try durableJobCoordinator.discardActiveJob(sessionID: sessionID) { [weak self] error in
+        try sessionJobStore.discardActiveJob(sessionID: sessionID) { [weak self] error in
             self?.publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
         }
     }
 
     private func handleAudioJournalFailure(
-        _ error: PCMJournalWriterError, jobID: UUID, sessionID: UUID
+        _ error: Error, jobID: UUID, sessionID: UUID
     ) {
         publishDiagnostic("Audiojournal fehlgeschlagen: \(error.localizedDescription)")
         Task { [weak self] in
@@ -397,15 +413,15 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func flushAudioJournalBuffer() throws {
-        try durableJobCoordinator.flushAudioJournalBuffer()
+        try audioJournalStore.flushAudioJournalBuffer()
     }
 
     private func appendToAudioJournal(_ samples: [Float], sessionID: UUID) throws {
-        try durableJobCoordinator.appendAudio(sessionID: sessionID, samples: samples)
+        try audioJournalStore.appendAudio(sessionID: sessionID, samples: samples)
     }
 
     private func finishJournalAndClearSession(sessionID: UUID) {
-        durableJobCoordinator.finishAndClearSession(sessionID: sessionID) { [weak self] error in
+        audioJournalStore.finishAndClearSession(sessionID: sessionID) { [weak self] error in
             self?.publishDiagnostic("Audiojournal konnte nicht geschlossen werden: \(error.localizedDescription)")
         }
     }
@@ -419,7 +435,7 @@ final class DictationRuntime: @unchecked Sendable {
 
     /// The hotkey cancellation path stays synchronous; app termination must await an async drain entry point.
     private func waitForJournalFinish() async {
-        await durableJobCoordinator.waitForJournalFinish()
+        await audioJournalStore.waitForJournalFinish()
     }
 
     @discardableResult
@@ -818,7 +834,7 @@ final class DictationRuntime: @unchecked Sendable {
                 try speechEngineConfigurationCoordinator.currentEngine().startStreamingForFileTranscription()
                 try ensureStartTaskActive(sessionID: sessionID)
                 await waitForProcessingQueue()
-                durableJobCoordinator.clearAudioJournalBuffer()
+                audioJournalStore.clearAudioJournalBuffer()
                 if options.muteMusicWhileDictating {
                     mediaPlaybackService.pausePlaybackForActivePlayers(
                         publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
@@ -1377,7 +1393,7 @@ final class DictationRuntime: @unchecked Sendable {
         guard sessionSnapshot.sessionID == sessionID else { return }
         let isCurrentlyRunning = isRunning(state: sessionSnapshot.state)
         guard !audioSamples.isEmpty else { return }
-        if durableJobCoordinator.isAudioJournalOpen {
+        if audioJournalStore.isAudioJournalOpen {
             do {
                 try appendToAudioJournal(audioSamples, sessionID: sessionID)
             } catch {
@@ -2052,7 +2068,7 @@ final class DictationRuntime: @unchecked Sendable {
             }
             guard isStarting(state: session.state) || isRunning(state: session.state)
                 || activeJobID != nil || activeAttemptID != nil
-                || durableJobCoordinator.hasActiveJobOrJournal
+                || audioJournalStore.hasActiveJobOrJournal
             else { return nil }
             guard let sessionID = session.sessionID else { return nil }
             abortInProgress = true

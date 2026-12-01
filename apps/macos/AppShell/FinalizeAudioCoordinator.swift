@@ -14,7 +14,7 @@ final class FinalizeAudioCoordinator {
     typealias LanguageFallbackProvider = () -> String
     typealias DiagnosticPublisher = (String) -> Void
 
-    private let durableJobCoordinator: DurableDictationJobCoordinator
+    private let jobStore: any DictationFinalizationJobAccessing
     private let engineProvider: () throws -> any SpeechRecognitionEngine
     private let transcriptionService: JournalFinalTranscriptionService
     private let asrConfigurationProvider: ASRConfigurationProvider
@@ -23,7 +23,7 @@ final class FinalizeAudioCoordinator {
     private let diagnosticPublisher: DiagnosticPublisher
 
     init(
-        durableJobCoordinator: DurableDictationJobCoordinator,
+        jobStore: any DictationFinalizationJobAccessing,
         engineProvider: @escaping () throws -> any SpeechRecognitionEngine,
         transcriptionService: JournalFinalTranscriptionService,
         asrConfigurationProvider: @escaping ASRConfigurationProvider,
@@ -31,7 +31,7 @@ final class FinalizeAudioCoordinator {
         sessionValidator: @escaping SessionValidator,
         diagnosticPublisher: @escaping DiagnosticPublisher
     ) {
-        self.durableJobCoordinator = durableJobCoordinator
+        self.jobStore = jobStore
         self.engineProvider = engineProvider
         self.transcriptionService = transcriptionService
         self.asrConfigurationProvider = asrConfigurationProvider
@@ -41,22 +41,22 @@ final class FinalizeAudioCoordinator {
     }
 
     func finalize(sessionID: UUID) async throws -> FinalizedDictationTranscript {
-        try await durableJobCoordinator.finishAudioJournal()
+        try await jobStore.finishAudioJournal()
         try sessionValidator(sessionID)
-        try durableJobCoordinator.transition(
+        try jobStore.transition(
             sessionID: sessionID,
             jobState: .processing,
             attemptState: .running,
             checkpointStage: DictationProcessingCheckpointStage.audioReady.rawValue,
             failureMessage: nil)
 
-        guard let job = durableJobCoordinator.activeJob,
+        guard let job = jobStore.activeJob,
               let asrConfiguration = asrConfigurationProvider() else {
             throw DictationRuntimeError.invalidAudioPipeline
         }
         let attempt = try job.repository.attempt(id: job.attemptID)
-        let journalURL = durableJobCoordinator.audioJournalURL(jobID: job.jobID)
-        let temporaryWAVURL = durableJobCoordinator.audioJournalDirectoryURL
+        let journalURL = jobStore.audioJournalURL(jobID: job.jobID)
+        let temporaryWAVURL = jobStore.audioJournalDirectoryURL
             .appendingPathComponent("\(job.jobID.uuidString)-\(UUID().uuidString).wav", isDirectory: false)
         defer { removeTemporaryWAVIfPresent(temporaryWAVURL) }
 
@@ -75,7 +75,7 @@ final class FinalizeAudioCoordinator {
 
         try sessionValidator(sessionID)
         let detectedLanguageCode = resolvedLanguageCode(from: final)
-        try durableJobCoordinator.persistASRCheckpoint(
+        try jobStore.persistASRCheckpoint(
             sessionID: sessionID,
             transcript: final.text,
             recognizedLanguageCode: detectedLanguageCode)
