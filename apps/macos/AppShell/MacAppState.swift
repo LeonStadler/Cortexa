@@ -706,9 +706,71 @@ final class MacAppState: ObservableObject {
     private var aiProcessingService = AIProcessingService()
     private let appConfiguration: MacAppConfiguration
 
-    private var permissionCoordinator: PermissionCoordinator!
-    private var appLifecycleCoordinator: AppLifecycleCoordinator!
-    private var operationalRefreshCoordinator: AppOperationalRefreshCoordinator!
+    private lazy var permissionCoordinator = PermissionCoordinator(
+        permissionController: permissionController,
+        dictationRuntime: dictationRuntime,
+        currentMicrophonePermissionStatus: { [weak self] in
+            self?.microphonePermissionStatus ?? .notDetermined
+        },
+        setMicrophonePermissionStatus: { [weak self] status in
+            self?.microphonePermissionStatus = status
+        },
+        currentAccessibilityPermissionStatus: { [weak self] in
+            self?.accessibilityPermissionStatus ?? .notDetermined
+        },
+        setAccessibilityPermissionStatus: { [weak self] status in
+            self?.accessibilityPermissionStatus = status
+        },
+        registerSelectedHotkey: { [weak self] force in
+            self?.registerSelectedHotkey(force: force)
+        },
+        appendDiagnostic: { [weak self] line in
+            self?.appendDiagnostic(line)
+        },
+        appendDebug: { [weak self] line in
+            self?.appendDebug(line)
+        },
+        isDebugModeEnabled: { [weak self] in
+            self?.debugModeEnabled ?? false
+        }
+    )
+    private lazy var operationalRefreshCoordinator = AppOperationalRefreshCoordinator(
+        registerSelectedHotkey: { [weak self] force in
+            self?.registerSelectedHotkey(force: force)
+        },
+        updateCapabilitySummary: { [weak self] in
+            self?.updateCapabilitySummary()
+        },
+        rebuildAIProcessingStack: { [weak self] reason in
+            self?.rebuildAIProcessingStack(reason: reason)
+        },
+        refreshPermissionsAfterExternalEvent: { [weak self] reason in
+            self?.permissionCoordinator.refreshPermissionsAfterExternalEvent(reason: reason)
+        },
+        prepareRuntime: { [weak self] in
+            self?.dictationRuntime.prepareRuntime()
+        },
+        prepareRuntimeIfModelAvailable: { [weak self] in
+            self?.dictationRuntime.prepareRuntimeIfModelAvailable()
+        },
+        updateUpdaterState: { [weak self] in
+            self?.updateUpdaterState()
+        },
+        appendAudit: { [weak self] entry in
+            self?.appendAudit(entry)
+        }
+    )
+    private lazy var appLifecycleCoordinator = AppLifecycleCoordinator(
+        onRefreshPermissionStates: { [weak self] in
+            self?.refreshPermissionStates()
+        },
+        onRefreshPermissionsAfterExternalEvent: { [weak self] reason in
+            self?.permissionCoordinator.refreshPermissionsAfterExternalEvent(reason: reason)
+        },
+        onRefreshOperationalState: { [weak self] reason in
+            self?.refreshOperationalState(reason: reason)
+        }
+    )
     lazy var sessionEntryController = SessionEntryController(
         dictationRuntime: dictationRuntime,
         currentStartOptions: { [weak self] in
@@ -1171,75 +1233,6 @@ final class MacAppState: ObservableObject {
                 aiRemoteProviderSecretStore.loadAPIKey(providerID: $0)
             } ?? ""
 
-        self.permissionCoordinator = PermissionCoordinator(
-            permissionController: permissionController,
-            dictationRuntime: self.dictationRuntime,
-            currentMicrophonePermissionStatus: { [weak self] in
-                self?.microphonePermissionStatus ?? .notDetermined
-            },
-            setMicrophonePermissionStatus: { [weak self] status in
-                self?.microphonePermissionStatus = status
-            },
-            currentAccessibilityPermissionStatus: { [weak self] in
-                self?.accessibilityPermissionStatus ?? .notDetermined
-            },
-            setAccessibilityPermissionStatus: { [weak self] status in
-                self?.accessibilityPermissionStatus = status
-            },
-            registerSelectedHotkey: { [weak self] force in
-                self?.registerSelectedHotkey(force: force)
-            },
-            appendDiagnostic: { [weak self] line in
-                self?.appendDiagnostic(line)
-            },
-            appendDebug: { [weak self] line in
-                self?.appendDebug(line)
-            },
-            isDebugModeEnabled: { [weak self] in
-                self?.debugModeEnabled ?? false
-            }
-        )
-
-        self.operationalRefreshCoordinator = AppOperationalRefreshCoordinator(
-            registerSelectedHotkey: { [weak self] force in
-                self?.registerSelectedHotkey(force: force)
-            },
-            updateCapabilitySummary: { [weak self] in
-                self?.updateCapabilitySummary()
-            },
-            rebuildAIProcessingStack: { [weak self] reason in
-                self?.rebuildAIProcessingStack(reason: reason)
-            },
-            refreshPermissionsAfterExternalEvent: { [weak self] reason in
-                self?.permissionCoordinator.refreshPermissionsAfterExternalEvent(reason: reason)
-            },
-            prepareRuntime: { [weak self] in
-                self?.dictationRuntime.prepareRuntime()
-            },
-            prepareRuntimeIfModelAvailable: { [weak self] in
-                self?.dictationRuntime.prepareRuntimeIfModelAvailable()
-            },
-            updateUpdaterState: { [weak self] in
-                self?.updateUpdaterState()
-            },
-            appendAudit: { [weak self] entry in
-                self?.appendAudit(entry)
-            }
-        )
-
-        let lifecycleCoordinator = AppLifecycleCoordinator(
-            onRefreshPermissionStates: { [weak self] in
-                self?.refreshPermissionStates()
-            },
-            onRefreshPermissionsAfterExternalEvent: { [weak self] reason in
-                self?.permissionCoordinator.refreshPermissionsAfterExternalEvent(reason: reason)
-            },
-            onRefreshOperationalState: { [weak self] reason in
-                self?.refreshOperationalState(reason: reason)
-            }
-        )
-        self.appLifecycleCoordinator = lifecycleCoordinator
-
         refreshVoiceModelCatalog()
         if skipStartupSystemHooks {
             onboardingStore.markComplete()
@@ -1345,7 +1338,7 @@ final class MacAppState: ObservableObject {
             }
             applyActivationPolicy()
             syncLaunchOnLogin()
-            lifecycleCoordinator.start()
+            appLifecycleCoordinator.start()
         }
     }
 
