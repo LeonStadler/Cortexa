@@ -35,6 +35,7 @@ final class SpeechRecognitionRuntimeController: @unchecked Sendable {
             candidate: any SpeechRecognitionEngine,
             previous: any SpeechRecognitionEngine
         )
+        case draining(task: Task<Void, Error>, generation: UUID)
         case start(
             task: Task<Void, Error>,
             generation: UUID,
@@ -86,9 +87,12 @@ final class SpeechRecognitionRuntimeController: @unchecked Sendable {
                 return
             case let .pending(task, generation, pendingRequest, _, _):
                 guard pendingRequest == request else {
-                    task.cancel()
-                    _ = try? await task.value
-                    clearFailedPreparation(generation: generation, request: pendingRequest)
+                    guard let pending = invalidatePendingPreparation(
+                        generation: generation,
+                        request: pendingRequest) else { continue }
+                    pending.task.cancel()
+                    _ = await pending.task.result
+                    clearDrainedPreparation(generation: pending.generation)
                     await Task.yield()
                     continue
                 }
@@ -100,6 +104,11 @@ final class SpeechRecognitionRuntimeController: @unchecked Sendable {
                     isSessionCurrent: isSessionCurrent,
                     onEvent: onEvent)
                 return
+            case let .draining(task, generation):
+                task.cancel()
+                _ = await task.result
+                clearDrainedPreparation(generation: generation)
+                continue
             case let .start(task, generation, _, _, _):
                 try await completePreparation(
                     task: task,
@@ -129,17 +138,12 @@ final class SpeechRecognitionRuntimeController: @unchecked Sendable {
     }
 
     func cancelPreparationAndWait() async {
-        let pending: (task: Task<Void, Error>, generation: UUID, request: PrepareRequest)? = withLock {
-            guard let task = prepareTask,
-                  let generation = prepareGeneration,
-                  let request = pendingRequest else { return nil }
-            return (task: task, generation: generation, request: request)
-        }
+        let pending = invalidatePendingPreparation()
         guard let pending else { return }
         pending.task.cancel()
         // The warmup caller observes and reports any non-cancellation preparation failure.
         _ = await pending.task.result
-        clearFailedPreparation(generation: pending.generation, request: pending.request)
+        clearDrainedPreparation(generation: pending.generation)
     }
 
     func loadedModelID() -> String? {
@@ -237,8 +241,10 @@ final class SpeechRecognitionRuntimeController: @unchecked Sendable {
         }
         if let task = prepareTask,
            let generation = prepareGeneration,
-           let pendingRequest,
            let pendingEngine {
+            guard let pendingRequest else {
+                return .draining(task: task, generation: generation)
+            }
             return .pending(
                 task: task,
                 generation: generation,
@@ -325,6 +331,49 @@ final class SpeechRecognitionRuntimeController: @unchecked Sendable {
             return candidate
         }
         engineToRelease?.releaseResources()
+    }
+
+    private func invalidatePendingPreparation(
+        generation expectedGeneration: UUID? = nil,
+        request expectedRequest: PrepareRequest? = nil
+    ) -> (task: Task<Void, Error>, generation: UUID)? {
+        withLock {
+            guard let task = prepareTask,
+                  let generation = prepareGeneration,
+                  pendingEngine != nil
+            else { return nil }
+
+            guard let request = pendingRequest else {
+                guard expectedGeneration == nil, expectedRequest == nil else { return nil }
+                return (task: task, generation: generation)
+            }
+            guard expectedGeneration.map({ $0 == generation }) ?? true,
+                  expectedRequest.map({ $0 == request }) ?? true else { return nil }
+
+            let drainingGeneration = UUID()
+            prepareGeneration = drainingGeneration
+            pendingRequest = nil
+            return (task: task, generation: drainingGeneration)
+        }
+    }
+
+    private func clearDrainedPreparation(generation: UUID) {
+        let candidate = withLock { () -> (any SpeechRecognitionEngine)? in
+            guard prepareGeneration == generation,
+                  pendingRequest == nil,
+                  let candidate = pendingEngine?.candidate else { return nil }
+
+            prepareTask = nil
+            prepareGeneration = nil
+            pendingRequest = nil
+            pendingEngine = nil
+            if candidate === engine {
+                loadedModelPath = nil
+                loadedConfig = nil
+            }
+            return candidate
+        }
+        candidate?.releaseResources()
     }
 
     private func withLock<T>(_ work: () throws -> T) rethrows -> T {
