@@ -282,6 +282,49 @@ final class DictationRuntime: @unchecked Sendable {
     private lazy var finalTextUseCase = DictationFinalTextUseCase(
         sessionState: sessionState,
         textPipeline: FinalTextPipeline())
+    private lazy var sessionFinalizationCoordinator = DictationSessionFinalizationCoordinator(
+        operations: DictationSessionFinalizationOperations(
+            drainAudioCapture: { [weak self] in
+                guard let self else { throw CancellationError() }
+                try await self.stopAudioCaptureAndDrain()
+            },
+            finalizeAudio: { [weak self] sessionID in
+                guard let self else { throw CancellationError() }
+                return try await self.finalizeAudioCoordinator.finalize(sessionID: sessionID)
+            },
+            waitForLiveInsertion: { [weak self] in
+                guard let self else { return }
+                await self.waitForInsertionQueue()
+                await self.waitForLiveInsertionTasks()
+            },
+            ensureSessionActive: { [weak self] sessionID in
+                guard let self else { throw CancellationError() }
+                try self.ensureSessionActive(sessionID)
+            },
+            makeFinalTextRequest: { [weak self] sessionID in
+                guard let self else { throw CancellationError() }
+                return try self.withSessionLock { () throws -> DictationFinalTextRequest in
+                    guard let options = self.currentOptions,
+                          let service = self.aiProcessingServiceSessionStore.service(forSessionID: sessionID) else {
+                        throw DictationRuntimeError.invalidAudioPipeline
+                    }
+                    return DictationFinalTextRequest(
+                        fallbackLocale: self.runningLocale,
+                        snippetMatcher: self.snippetMatcher,
+                        aiService: service,
+                        configuration: options.aiProcessing,
+                        context: options.finalContextText,
+                        dictionaryTerms: options.dictionaryTerms,
+                        aiDisabledReason: "Final AI processing is skipped while live insertion is active.")
+                }
+            },
+            processFinalText: { [weak self] sessionID, transcript, request in
+                guard let self else { throw CancellationError() }
+                return try await self.finalTextUseCase.process(
+                    sessionID: sessionID,
+                    transcript: transcript,
+                    request: request)
+            }))
     private var snippetMatcher: DefaultSnippetMatcher?
     private var loadedConfig: ASRConfig? {
         speechEngineConfigurationCoordinator.snapshot().loadedConfig
@@ -1062,29 +1105,7 @@ final class DictationRuntime: @unchecked Sendable {
         do {
             publishDebug("dictation.stop.begin")
             guard handleSessionEvent(.stopRequested(sessionID: sessionID), forSessionID: sessionID) == .applied else { return }
-            try await stopAudioCaptureAndDrain()
-            let finalizedTranscript = try await finalizeAudioCoordinator.finalize(sessionID: sessionID)
-            await waitForInsertionQueue()
-            await waitForLiveInsertionTasks()
-            try ensureSessionActive(sessionID)
-            let finalTextRequest = try withSessionLock { () throws -> DictationFinalTextRequest in
-                guard let options = currentOptions,
-                      let service = aiProcessingServiceSessionStore.service(forSessionID: sessionID) else {
-                    throw DictationRuntimeError.invalidAudioPipeline
-                }
-                return DictationFinalTextRequest(
-                    fallbackLocale: runningLocale,
-                    snippetMatcher: snippetMatcher,
-                    aiService: service,
-                    configuration: options.aiProcessing,
-                    context: options.finalContextText,
-                    dictionaryTerms: options.dictionaryTerms,
-                    aiDisabledReason: "Final AI processing is skipped while live insertion is active.")
-            }
-            let finalProcessing = try await finalTextUseCase.process(
-                sessionID: sessionID,
-                transcript: finalizedTranscript,
-                request: finalTextRequest)
+            let finalProcessing = try await sessionFinalizationCoordinator.finalize(sessionID: sessionID)
             let finalText = finalProcessing.transcript
 
             if shouldDiscardTranscript(finalText) {
