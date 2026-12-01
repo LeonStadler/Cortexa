@@ -1,5 +1,4 @@
 import ASRCore
-import AppKit
 import SwiftUI
 
 extension MacAppState {
@@ -104,73 +103,37 @@ extension MacAppState {
             return
         }
 
-        let alert = NSAlert()
-        alert.messageText = capabilityText("Modell und Einstellungen anpassen", "Adjust model settings")
-        alert.informativeText = modelSelectionMessage(
-            model: model,
-            originalLanguage: selectedLanguage,
-            language: suggestedLanguage
-        )
-        let languagePopup: NSPopUpButton?
-        if languages.contains(selectedLanguage) {
-            languagePopup = nil
-        } else {
-            languagePopup = languageSelectionPopup(
-                languages: languages,
-                selected: suggestedLanguage
-            )
-        }
-        let alternatives = languagePopup == nil
+        let alternatives = languages.contains(selectedLanguage)
             ? suggestedModelsPreservingCurrentCapabilities(from: model, language: suggestedLanguage)
             : []
-        let alternativePopup = alternatives.isEmpty ? nil : modelSelectionPopup(alternatives, for: nil)
-        if !conflicts.isEmpty || languagePopup != nil || alternativePopup != nil {
-            alert.accessoryView = modelSelectionAccessory(
-                conflicts: conflicts,
-                languagePopup: languagePopup,
-                alternativePopup: alternativePopup,
-                alternativeModelsAreInstalled: alternatives.first.map(isVoiceModelInstalled) ?? false
-            )
-        }
-        configureAutoResolveSuppression(on: alert)
-        if alternativePopup != nil {
-            let alternativesInstalled = alternatives.first.map(isVoiceModelInstalled) ?? false
-            alert.addButton(withTitle: capabilityText(
-                isInstalled ? "Auswahl übernehmen" : "Herunterladen und übernehmen",
-                isInstalled ? "Use selected model" : "Download and use selected model"
-            ))
-            alert.addButton(withTitle: capabilityText(
-                alternativesInstalled ? "Kompatibles Modell übernehmen" : "Kompatibles Modell herunterladen",
-                alternativesInstalled ? "Use compatible model" : "Download compatible model"
-            ))
-        } else {
-            alert.addButton(withTitle: capabilityText(
-                isInstalled ? "Auswahl übernehmen" : "Herunterladen und übernehmen",
-                isInstalled ? "Use selected model" : "Download and use selected model"
-            ))
-        }
-        alert.addButton(withTitle: capabilityText("Abbrechen", "Cancel"))
-        NSApplication.shared.activate(ignoringOtherApps: true)
-        let response = alert.runModal()
         guard voiceSelectionRevision == revision else { return }
-        let shouldAutoResolve = alert.suppressionButton?.state == .on
-        let chosenModel: VoiceModelDescriptor?
-        if let alternativePopup, response == .alertSecondButtonReturn {
-            chosenModel = selectedModel(from: alternativePopup, options: alternatives)
-        } else if response == .alertFirstButtonReturn {
-            chosenModel = model
-        } else {
-            chosenModel = nil
-        }
-        guard let chosenModel else { return }
+        let presenter = VoiceModelCapabilityPromptPresenter()
+        let response = presenter.presentModelSelection(VoiceModelSelectionPromptRequest(
+            selectedModel: promptOption(for: model, language: suggestedLanguage),
+            originalLanguage: selectedLanguage,
+            suggestedLanguage: suggestedLanguage,
+            languages: languages,
+            conflicts: conflicts,
+            alternatives: alternatives.map { promptOption(for: $0, language: suggestedLanguage) },
+            language: capabilityAppLanguage))
+        guard voiceSelectionRevision == revision else { return }
+        let chosenModel: VoiceModelDescriptor
         let language: DictationLanguage
-        if chosenModel.id == model.id {
-            guard let selected = selectedLanguage(
-                from: languagePopup, options: languages, fallback: suggestedLanguage
-            ) else { return }
-            language = selected
-        } else {
+        let shouldAutoResolve: Bool
+        switch response {
+        case .useSelectedModel(let modelID, let languageCode, let shouldResolve):
+            guard modelID == model.id,
+                  let selectedLanguage = languages.first(where: { $0.rawValue == languageCode }) else { return }
+            chosenModel = model
+            language = selectedLanguage
+            shouldAutoResolve = shouldResolve
+        case .useAlternative(let modelID, let shouldResolve):
+            guard let selectedModel = alternatives.first(where: { $0.id == modelID }) else { return }
+            chosenModel = selectedModel
             language = suggestedLanguage
+            shouldAutoResolve = shouldResolve
+        case .cancel:
+            return
         }
         applyOrInstallVoiceModelSelection(
             chosenModel,
@@ -241,36 +204,28 @@ extension MacAppState {
 
         let installedSuggestions = suggestions.filter(isVoiceModelInstalled)
         let modelOptions = installedSuggestions.isEmpty ? suggestions : installedSuggestions
-        let alert = NSAlert()
-        alert.messageText = capabilityText("Modellwechsel erforderlich", "Change speech model")
-        alert.informativeText = capabilityText(
-            isVoiceModelInstalled(modelOptions[0])
-                ? "Vorschlag: Wähle ein installiertes Modell, das diese Auswahl unterstützt."
-                : "Kein installiertes Modell passt. Die aufgeführten Modelle müssen nach deiner Bestätigung heruntergeladen werden.",
-            isVoiceModelInstalled(modelOptions[0])
-                ? "Suggested: choose an installed model that supports this option."
-                : "No installed model matches. The listed models will download only after you confirm."
-        )
-        let modelPopup = modelSelectionPopup(modelOptions, for: choice)
-        alert.accessoryView = accessoryStack(
-            label: capabilityText(
-                isVoiceModelInstalled(modelOptions[0]) ? "Installiertes Modell" : "Modell zum Herunterladen",
-                isVoiceModelInstalled(modelOptions[0]) ? "Installed model" : "Model to download"
-            ),
-            control: modelPopup
-        )
-        configureAutoResolveSuppression(on: alert)
-        alert.addButton(withTitle: capabilityText(
-            isVoiceModelInstalled(modelOptions[0]) ? "Modell übernehmen" : "Herunterladen und übernehmen",
-            isVoiceModelInstalled(modelOptions[0]) ? "Use model" : "Download and use model"
-        ))
-        alert.addButton(withTitle: capabilityText("Abbrechen", "Cancel"))
-        NSApplication.shared.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn,
-            voiceSelectionRevision == revision,
-            let selectedModel = selectedModel(from: modelPopup, options: modelOptions)
-        else { return }
-        let shouldAutoResolve = alert.suppressionButton?.state == .on
+        let presenter = VoiceModelCapabilityPromptPresenter()
+        let response = presenter.presentCapabilityChange(VoiceCapabilityChangePromptRequest(
+            options: modelOptions.map { model in
+                VoiceModelPromptOption(
+                    model: model,
+                    isInstalled: isVoiceModelInstalled(model),
+                    pausedCapabilities: incompatibleActiveCapabilities(
+                        model: model,
+                        language: choice.requiredLanguage(current: selectedLanguage)))
+            },
+            language: capabilityAppLanguage))
+        guard voiceSelectionRevision == revision else { return }
+        let selectedModelID: String
+        let shouldAutoResolve: Bool
+        switch response {
+        case .apply(let modelID, let shouldResolve):
+            selectedModelID = modelID
+            shouldAutoResolve = shouldResolve
+        case .cancel:
+            return
+        }
+        guard let selectedModel = modelOptions.first(where: { $0.id == selectedModelID }) else { return }
         applyOrInstallCapabilityChoice(
             choice,
             model: selectedModel,
@@ -376,149 +331,8 @@ extension MacAppState {
         return installed.isEmpty ? suggestions : installed
     }
 
-    private func modelSelectionMessage(
-        model: VoiceModelDescriptor,
-        originalLanguage: DictationLanguage,
-        language: DictationLanguage
-    ) -> String {
-        let languageName = language.localizedDisplayName(
-            interfaceLanguageCode: capabilityAppLanguage.embeddedInterfaceCode
-        )
-        let languageChange = originalLanguage == language
-            ? ""
-            : capabilityText(
-                "\nDie Eingabesprache wechselt von \(originalLanguage.localizedDisplayName(interfaceLanguageCode: capabilityAppLanguage.embeddedInterfaceCode)) zu \(languageName).",
-                "\nThe input language changes from \(originalLanguage.localizedDisplayName(interfaceLanguageCode: capabilityAppLanguage.embeddedInterfaceCode)) to \(languageName)."
-            )
-        return capabilityText(
-            "\(model.displayName) unterstützt \(languageName).\(languageChange)",
-            "\(model.displayName) supports \(languageName).\(languageChange)"
-        )
-    }
-
-    private func modelSelectionPopup(
-        _ models: [VoiceModelDescriptor],
-        for choice: VoiceModelCapabilityChoice?
-    ) -> NSPopUpButton {
-        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
-        popup.setAccessibilityLabel(capabilityText("Kompatibles Sprachmodell", "Compatible speech model"))
-        for model in models {
-            let state = isVoiceModelInstalled(model)
-                ? capabilityText("installiert", "installed")
-                : capabilityText("Download", "download")
-            let language = choice?.requiredLanguage(current: selectedLanguage) ?? selectedLanguage
-            let paused = incompatibleActiveCapabilities(model: model, language: language)
-            let pauseDescription = paused.isEmpty
-                ? ""
-                : capabilityText(" · pausiert: \(paused.joined(separator: ", "))", " · pauses: \(paused.joined(separator: ", "))")
-            popup.addItem(withTitle: "\(model.displayName) · \(state)\(pauseDescription)")
-            popup.lastItem?.representedObject = model.id
-        }
-        return popup
-    }
-
-    private func modelSelectionAccessory(
-        conflicts: [String],
-        languagePopup: NSPopUpButton?,
-        alternativePopup: NSPopUpButton?,
-        alternativeModelsAreInstalled: Bool
-    ) -> NSView {
-        var views: [NSView] = []
-        if !conflicts.isEmpty {
-            let title = NSTextField(labelWithString: capabilityText(
-                "Wird pausiert (Einstellung bleibt gespeichert)",
-                "Paused (preference stays saved)"
-            ))
-            title.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
-            views.append(title)
-            views.append(contentsOf: conflicts.map {
-                NSTextField(wrappingLabelWithString: "• \($0)")
-            })
-        }
-        if let languagePopup {
-            views.append(accessoryStack(
-                label: capabilityText("Diktatsprache", "Dictation language"),
-                control: languagePopup
-            ))
-        }
-        if let alternativePopup {
-            views.append(accessoryStack(
-                label: capabilityText(
-                    alternativeModelsAreInstalled
-                        ? "Vorschlag: kompatibles installiertes Modell"
-                        : "Vorschlag: kompatibles Modell zum Download",
-                    alternativeModelsAreInstalled
-                        ? "Suggestion: compatible installed model"
-                        : "Suggestion: compatible model to download"
-                ),
-                control: alternativePopup
-            ))
-        }
-        let stack = NSStackView(views: views)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 6
-        let contentHeight = views.reduce(CGFloat(0)) { $0 + max($1.frame.height, 20) }
-        let spacingHeight = CGFloat(max(views.count - 1, 0)) * stack.spacing
-        stack.frame = NSRect(x: 0, y: 0, width: 380, height: contentHeight + spacingHeight)
-        return stack
-    }
-
-    private func languageSelectionPopup(
-        languages: [DictationLanguage],
-        selected: DictationLanguage
-    ) -> NSPopUpButton {
-        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
-        popup.setAccessibilityLabel(capabilityText("Diktatsprache", "Dictation language"))
-        for language in languages {
-            popup.addItem(withTitle: language.localizedDisplayName(
-                interfaceLanguageCode: capabilityAppLanguage.embeddedInterfaceCode
-            ))
-            popup.lastItem?.representedObject = language.rawValue
-        }
-        if let index = languages.firstIndex(of: selected) { popup.selectItem(at: index) }
-        return popup
-    }
-
-    private func accessoryStack(label: String, control: NSView) -> NSView {
-        let title = NSTextField(labelWithString: label)
-        title.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        let stack = NSStackView(views: [title, control])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 6
-        stack.frame = NSRect(x: 0, y: 0, width: 380, height: 54)
-        return stack
-    }
-
-    private func configureAutoResolveSuppression(on alert: NSAlert) {
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = capabilityText(
-            "Nicht mehr fragen (Auswahl automatisch anpassen)",
-            "Don't ask again (automatically adjust selection)"
-        )
-    }
-
     private func saveAutoResolveChoice(_ shouldAutoResolve: Bool) {
         if shouldAutoResolve { autoResolveVoiceModelConflicts = true }
-    }
-
-    private func selectedModel(
-        from popup: NSPopUpButton,
-        options: [VoiceModelDescriptor]
-    ) -> VoiceModelDescriptor? {
-        guard let id = popup.selectedItem?.representedObject as? String else { return nil }
-        return options.first { $0.id == id }
-    }
-
-    private func selectedLanguage(
-        from popup: NSPopUpButton?,
-        options: [DictationLanguage],
-        fallback: DictationLanguage
-    ) -> DictationLanguage? {
-        guard let popup else { return fallback }
-        guard let rawValue = popup.selectedItem?.representedObject as? String else { return nil }
-        return options.first { $0.rawValue == rawValue }
     }
 
     private func applyVoiceCapability(
@@ -561,18 +375,20 @@ extension MacAppState {
     }
 
     private func showCapabilityModelManagementAlert() {
-        let alert = NSAlert()
-        alert.messageText = capabilityText("Kein passendes Modell", "No compatible model")
-        alert.informativeText = capabilityText(
-            "Für diese Auswahl ist derzeit kein kompatibles Sprachmodell verfügbar.",
-            "No compatible speech model is currently available for this option.")
-        alert.addButton(withTitle: capabilityText("Modellverwaltung öffnen", "Open model management"))
-        alert.addButton(withTitle: capabilityText("Abbrechen", "Cancel"))
-        NSApplication.shared.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertFirstButtonReturn {
+        if VoiceModelCapabilityPromptPresenter().presentModelManagement(language: capabilityAppLanguage) {
             selectedSettingsTab = .speech
             openSettingsWindow()
         }
+    }
+
+    private func promptOption(
+        for model: VoiceModelDescriptor,
+        language: DictationLanguage
+    ) -> VoiceModelPromptOption {
+        VoiceModelPromptOption(
+            model: model,
+            isInstalled: isVoiceModelInstalled(model),
+            pausedCapabilities: incompatibleActiveCapabilities(model: model, language: language))
     }
 
     private func capabilityText(_ german: String, _ english: String) -> String {
