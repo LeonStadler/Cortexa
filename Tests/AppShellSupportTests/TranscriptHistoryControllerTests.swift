@@ -171,7 +171,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         let sqliteOnly = TranscriptHistoryEntry(
             id: UUID(), createdAt: original.createdAt.addingTimeInterval(1),
             text: "Nur SQLite", languageCode: "de", mode: "finalize")
-        _ = try runtime.makeJobPersistenceAdapter().importLegacyHistoryEntries([original, sqliteOnly])
+        _ = try makeJobPersistenceAdapter(for: runtime).importLegacyHistoryEntries([original, sqliteOnly])
         let changed = TranscriptHistoryEntry(
             id: id, createdAt: original.createdAt,
             text: "Änderung der alten App", languageCode: "de", mode: "finalize")
@@ -186,18 +186,18 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             historyStore: TranscriptHistoryStore(fileURL: sourceURL),
             currentTranscriptHistory: { history },
             setTranscriptHistory: { history = $0 },
-            loadPersistentHistory: { try runtime.makeJobPersistenceAdapter().loadCompletedHistoryEntries() },
-            importLegacyHistory: { try runtime.makeJobPersistenceAdapter().importLegacyHistoryEntries($0) },
+            loadPersistentHistory: { try makeJobPersistenceAdapter(for: runtime).loadCompletedHistoryEntries() },
+            importLegacyHistory: { try makeJobPersistenceAdapter(for: runtime).importLegacyHistoryEntries($0) },
             appendDiagnostic: { diagnostics.append($0) })
 
         controller.loadHistory()
 
         XCTAssertEqual(try Data(contentsOf: sourceURL), sourceData)
         XCTAssertEqual(history, [legacyOnly, sqliteOnly, changed])
-        XCTAssertEqual(Set(try runtime.makeJobPersistenceAdapter().loadCompletedHistoryEntries().map(\.text)), ["Original", "Nur SQLite"])
+        XCTAssertEqual(Set(try makeJobPersistenceAdapter(for: runtime).loadCompletedHistoryEntries().map(\.text)), ["Original", "Nur SQLite"])
         XCTAssertTrue(diagnostics.contains { $0.contains("Abgleich ist erforderlich") })
         XCTAssertTrue(diagnostics.contains { $0.contains("gespeicherte Version in SQLite") })
-        XCTAssertThrowsError(try runtime.makeJobPersistenceAdapter().deleteHistoryJob(id: sqliteOnly.id))
+        XCTAssertThrowsError(try makeJobPersistenceAdapter(for: runtime).deleteHistoryJob(id: sqliteOnly.id))
     }
 
     func testLoadHistoryReconcilesCompletedJobResultsAndUsesPersistentTextAsCanonical() {
@@ -422,7 +422,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let runtime = DictationRuntime(storageRootDirectory: root)
-        XCTAssertNoThrow(try runtime.makeJobPersistenceAdapter().deleteHistoryJob(id: jobID))
+        XCTAssertNoThrow(try makeJobPersistenceAdapter(for: runtime).deleteHistoryJob(id: jobID))
         XCTAssertFalse(FileManager.default.fileExists(atPath: journalURL.path))
     }
 
@@ -443,7 +443,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
                 activeResultRevisionID: nil))
         let runtime = DictationRuntime(storageRootDirectory: root)
 
-        XCTAssertEqual(try runtime.makeJobPersistenceAdapter().markOrphanedJobsInterrupted(), [jobID])
+        XCTAssertEqual(try makeJobPersistenceAdapter(for: runtime).markOrphanedJobsInterrupted(), [jobID])
         XCTAssertEqual(try repository.job(id: jobID).state, .interrupted)
     }
 
@@ -472,7 +472,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertEqual(sqlite3_exec(database, sql, nil, nil, nil), SQLITE_OK)
         XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
 
-        let recoverable = try DictationRuntime(storageRootDirectory: root).makeJobPersistenceAdapter().loadRecoverableDictations()
+        let recoverable = try makeJobPersistenceAdapter(for: DictationRuntime(storageRootDirectory: root)).loadRecoverableDictations()
         XCTAssertEqual(recoverable.map(\.id), [oldID])
         XCTAssertEqual(recoverable.first?.state, .interrupted)
     }
@@ -501,7 +501,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         try Data(repeating: 0, count: 8).write(to: audioDirectory.appendingPathComponent("\(completeID.uuidString).f32"))
         try Data(repeating: 0, count: 4).write(to: audioDirectory.appendingPathComponent("\(shortID.uuidString).f32"))
 
-        let entries = try DictationRuntime(storageRootDirectory: root).makeJobPersistenceAdapter().loadRecoverableDictations()
+        let entries = try makeJobPersistenceAdapter(for: DictationRuntime(storageRootDirectory: root)).loadRecoverableDictations()
         XCTAssertEqual(Set(entries.map(\.id)), Set([completeID, interruptedID]))
         XCTAssertEqual(entries.first(where: { $0.id == completeID })?.hasConfirmedAudio, true)
         XCTAssertEqual(entries.first(where: { $0.id == interruptedID })?.hasConfirmedAudio, false)
@@ -529,7 +529,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertEqual(sqlite3_exec(database, sql, nil, nil, nil), SQLITE_OK)
         XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
 
-        let history = try DictationRuntime(storageRootDirectory: root).makeJobPersistenceAdapter().loadCompletedHistoryEntries()
+        let history = try makeJobPersistenceAdapter(for: DictationRuntime(storageRootDirectory: root)).loadCompletedHistoryEntries()
         XCTAssertEqual(history.map(\.id), [oldID])
         XCTAssertEqual(history.first?.text, "saved")
     }
@@ -557,15 +557,15 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         try repository.beginAttempt(reprocessAttempt, updatedAt: now)
 
         let runtime = DictationRuntime(storageRootDirectory: root)
-        XCTAssertEqual(try runtime.makeJobPersistenceAdapter().loadCompletedHistoryEntries().map(\.text), ["Erhaltenes Ergebnis"])
-        XCTAssertEqual(try runtime.makeJobPersistenceAdapter().markOrphanedJobsInterrupted(), [jobID])
+        XCTAssertEqual(try makeJobPersistenceAdapter(for: runtime).loadCompletedHistoryEntries().map(\.text), ["Erhaltenes Ergebnis"])
+        XCTAssertEqual(try makeJobPersistenceAdapter(for: runtime).markOrphanedJobsInterrupted(), [jobID])
         XCTAssertEqual(try repository.attempt(id: reprocessAttempt.id).state, .interrupted)
-        XCTAssertEqual(try runtime.makeJobPersistenceAdapter().loadCompletedHistoryEntries().map(\.text), ["Erhaltenes Ergebnis"])
-        XCTAssertEqual(try runtime.makeJobPersistenceAdapter().loadRecoverableDictations().first?.state, .interrupted)
-        XCTAssertTrue(try runtime.makeJobPersistenceAdapter().markOrphanedJobsInterrupted().isEmpty)
+        XCTAssertEqual(try makeJobPersistenceAdapter(for: runtime).loadCompletedHistoryEntries().map(\.text), ["Erhaltenes Ergebnis"])
+        XCTAssertEqual(try makeJobPersistenceAdapter(for: runtime).loadRecoverableDictations().first?.state, .interrupted)
+        XCTAssertTrue(try makeJobPersistenceAdapter(for: runtime).markOrphanedJobsInterrupted().isEmpty)
 
         try repository.beginJobDeletion(id: jobID, updatedAt: Date())
-        XCTAssertTrue(try runtime.makeJobPersistenceAdapter().loadCompletedHistoryEntries().isEmpty)
+        XCTAssertTrue(try makeJobPersistenceAdapter(for: runtime).loadCompletedHistoryEntries().isEmpty)
     }
 
     func testRuntimeRemovesOnlyOrphanJournalsAndRecognizedTemporaryWAVs() throws {
@@ -598,7 +598,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
 
         let runtime = DictationRuntime(storageRootDirectory: root)
 
-        XCTAssertEqual(try runtime.makeJobPersistenceAdapter().cleanupOrphanedAudioArtifacts(), 2)
+        XCTAssertEqual(try makeJobPersistenceAdapter(for: runtime).cleanupOrphanedAudioArtifacts(), 2)
         XCTAssertTrue(FileManager.default.fileExists(atPath: retainedJournal.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: orphanJournal.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: temporaryWAV.path))
@@ -692,7 +692,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         try Data([1, 2, 3, 4]).write(to: audioURL)
 
         XCTAssertEqual(
-            try DictationRuntime(storageRootDirectory: root).makeJobPersistenceAdapter().cleanupPendingJobDeletions(),
+            try makeJobPersistenceAdapter(for: DictationRuntime(storageRootDirectory: root)).cleanupPendingJobDeletions(),
             [jobID]
         )
         XCTAssertFalse(FileManager.default.fileExists(atPath: audioURL.path))
@@ -722,7 +722,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         let audioURL = audioDirectory.appendingPathComponent("\(jobID.uuidString).f32")
         try Data([1, 2, 3, 4]).write(to: audioURL)
 
-        try DictationRuntime(storageRootDirectory: root).makeJobPersistenceAdapter().deleteHistoryJob(id: jobID)
+        try makeJobPersistenceAdapter(for: DictationRuntime(storageRootDirectory: root)).deleteHistoryJob(id: jobID)
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: audioURL.path))
         XCTAssertThrowsError(try repository.job(id: jobID))

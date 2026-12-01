@@ -98,7 +98,36 @@ enum DictationRuntimeFactory {
             microphonePermissionOperation: nil)
         return DictationRuntimeComposition(
             runtime: runtime,
-            jobs: runtime.makeJobPersistenceAdapter(),
+            jobs: makeJobPersistenceAdapter(runtime: runtime),
             reprocessor: runtime.makeReprocessingController())
+    }
+
+    static func makeJobPersistenceAdapter(runtime: DictationRuntime) -> DictationJobPersistenceAdapter {
+        let coordinator = runtime.durableJobCoordinator
+        return DictationJobPersistenceAdapter(
+            deleteHistoryJob: { id in
+                try runtime.deleteHistoryJob(id: id)
+            },
+            markOrphanedJobsInterrupted: {
+                try coordinator.markOrphanedJobsInterrupted()
+            },
+            loadRecoverableDictations: {
+                try coordinator.loadRecoverableDictations()
+            },
+            loadCompletedHistoryEntries: {
+                try coordinator.loadCompletedHistoryEntries()
+            },
+            importLegacyHistoryEntries: { entries in
+                try coordinator.importLegacyHistoryEntries(entries)
+            },
+            setAudioRetentionPolicy: { policy in
+                runtime.applyAudioRetentionPolicy(policy)
+            },
+            cleanupPendingJobDeletions: {
+                try coordinator.cleanupPendingJobDeletions()
+            },
+            cleanupOrphanedAudioArtifacts: {
+                try runtime.cleanupOrphanedAudioArtifacts()
+            })
     }
 }

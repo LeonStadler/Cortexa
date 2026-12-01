@@ -63,35 +63,7 @@ final class DictationRuntime: @unchecked Sendable {
     private let focusedTextTargetService = FocusedTextTargetService()
     private let streamingTextInsertionService = StreamingTextInsertionService()
     private let finalTranscriptDeliveryService = FinalTranscriptDeliveryService()
-    private let durableJobCoordinator: DurableDictationJobCoordinator
-
-    func makeJobPersistenceAdapter() -> DictationJobPersistenceAdapter {
-        DictationJobPersistenceAdapter(
-            deleteHistoryJob: { id in
-                try self.deleteHistoryJob(id: id)
-            },
-            markOrphanedJobsInterrupted: {
-                try self.durableJobCoordinator.markOrphanedJobsInterrupted()
-            },
-            loadRecoverableDictations: {
-                try self.durableJobCoordinator.loadRecoverableDictations()
-            },
-            loadCompletedHistoryEntries: {
-                try self.durableJobCoordinator.loadCompletedHistoryEntries()
-            },
-            importLegacyHistoryEntries: { entries in
-                try self.durableJobCoordinator.importLegacyHistoryEntries(entries)
-            },
-            setAudioRetentionPolicy: { policy in
-                self.applyAudioRetentionPolicy(policy)
-            },
-            cleanupPendingJobDeletions: {
-                try self.durableJobCoordinator.cleanupPendingJobDeletions()
-            },
-            cleanupOrphanedAudioArtifacts: {
-                try self.cleanupOrphanedAudioArtifacts()
-            })
-    }
+    let durableJobCoordinator: DurableDictationJobCoordinator
     private let audioCaptureSessionCoordinator: AudioCaptureSessionCoordinator
     private let speechModelArtifactLocator = SpeechModelArtifactLocator()
     private let bundledWhisperRuntimeCoordinator = BundledWhisperCLIRuntimeCoordinator()
@@ -331,7 +303,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    private func cleanupOrphanedAudioArtifacts() throws -> Int {
+    func cleanupOrphanedAudioArtifacts() throws -> Int {
         let cleanupStarted = withSessionLock { () -> Bool in
             let session = sessionState.snapshot()
             guard !isRunning(state: session.state), !isStarting(state: session.state),
@@ -349,7 +321,7 @@ final class DictationRuntime: @unchecked Sendable {
         return try durableJobCoordinator.cleanupOrphanedAudioArtifacts()
     }
 
-    private func deleteHistoryJob(id: UUID) throws {
+    func deleteHistoryJob(id: UUID) throws {
         let reservationGranted = withSessionLock { () -> Bool in
             guard activeJobID != id,
                   activeReprocessJobID != id,
@@ -391,7 +363,7 @@ final class DictationRuntime: @unchecked Sendable {
         return task
     }
 
-    private func applyAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {
+    func applyAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {
         durableJobCoordinator.setAudioRetentionPolicy(policy)
         Task { [weak self] in
             guard let self else { return }

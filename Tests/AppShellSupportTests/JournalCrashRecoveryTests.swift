@@ -58,7 +58,7 @@ final class JournalCrashRecoveryTests: XCTestCase {
             XCTAssertEqual(event.deliveryOutcome, .historyOnlyNoTarget)
             recoveredTranscript.fulfill()
         }
-        let recoverable = try runtime.makeJobPersistenceAdapter().loadRecoverableDictations()
+        let recoverable = try makeJobPersistenceAdapter(for: runtime).loadRecoverableDictations()
 
         XCTAssertEqual(recoverable.map(\.id), [jobID])
         XCTAssertFalse(try XCTUnwrap(recoverable.first).hasConfirmedAudio)
@@ -136,7 +136,7 @@ final class JournalCrashRecoveryTests: XCTestCase {
             publishedResult.fulfill()
         }
 
-        let recoverable = try XCTUnwrap(runtime.makeJobPersistenceAdapter().loadRecoverableDictations().first)
+        let recoverable = try XCTUnwrap(makeJobPersistenceAdapter(for: runtime).loadRecoverableDictations().first)
         XCTAssertEqual(recoverable.id, jobID)
         XCTAssertFalse(recoverable.hasConfirmedAudio)
         XCTAssertTrue(recoverable.canResumeTextProcessing)
@@ -223,11 +223,11 @@ final class JournalCrashRecoveryTests: XCTestCase {
                 let expectedBits = expectedSamples.map { $0.bitPattern.littleEndian }
                 XCTAssertEqual(try Data(contentsOf: audioURL), expectedBits.withUnsafeBytes { Data($0) })
             }
-            XCTAssertEqual(try runtime.makeJobPersistenceAdapter().markOrphanedJobsInterrupted(), [jobID])
+            XCTAssertEqual(try makeJobPersistenceAdapter(for: runtime).markOrphanedJobsInterrupted(), [jobID])
             XCTAssertEqual(try repository.attempt(id: attemptID).state, .interrupted)
-            XCTAssertEqual(try runtime.makeJobPersistenceAdapter().loadCompletedHistoryEntries().map(\.text), ["saved result"])
+            XCTAssertEqual(try makeJobPersistenceAdapter(for: runtime).loadCompletedHistoryEntries().map(\.text), ["saved result"])
             if boundary == "asr" {
-                XCTAssertTrue(try XCTUnwrap(runtime.makeJobPersistenceAdapter().loadRecoverableDictations().first).canResumeTextProcessing)
+                XCTAssertTrue(try XCTUnwrap(makeJobPersistenceAdapter(for: runtime).loadRecoverableDictations().first).canResumeTextProcessing)
             }
         }
     }
