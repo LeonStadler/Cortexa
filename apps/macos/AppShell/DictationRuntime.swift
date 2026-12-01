@@ -192,7 +192,7 @@ final class DictationRuntime: @unchecked Sendable {
     private var currentOptions: DictationStartOptions?
     private var voiceModelActiveDuration: VoiceModelActiveDuration = .oneMinute
     private var waitingForInsertionTarget = false
-    private var pendingStreamingInsertionTask: Task<Void, Never>?
+    private let pendingStreamingInsertionCoordinator = PendingStreamingInsertionCoordinator()
     /// A single worker consumes the newest pending update; it never blocks audio callbacks.
     private var runtimeUnloadTask: Task<Void, Never>?
     private var lastRecoverableInsertDiagnosticAt: Date?
@@ -1328,82 +1328,81 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func schedulePendingStreamingInsertionIfNeeded() {
-        let shouldSchedule = withSessionLock { () -> Bool in
+        let sessionID = withSessionLock { () -> UUID? in
             let session = sessionState.snapshot()
-            guard pendingStreamingInsertionTask == nil,
-                  runningMode(session.mode) == .streaming
+            guard isRunning(state: session.state),
+                  waitingForInsertionTarget,
+                  runningMode(session.mode) == .streaming,
+                  let sessionID = session.sessionID
             else {
-                return false
+                return nil
             }
-            return true
+            return sessionID
         }
-        guard shouldSchedule else { return }
-
-        let task = Task { [weak self] in
-            defer {
-                self?.withSessionLock {
-                    self?.pendingStreamingInsertionTask = nil
+        guard let sessionID else { return }
+        pendingStreamingInsertionCoordinator.schedule(
+            sessionID: sessionID,
+            pollNanoseconds: pendingInsertionPollNanoseconds,
+            shouldContinue: { [weak self] expectedSessionID in
+                guard let self else { return false }
+                return self.withSessionLock {
+                    let session = self.sessionState.snapshot()
+                    return session.sessionID == expectedSessionID
+                        && self.isRunning(state: session.state)
+                        && self.waitingForInsertionTarget
+                        && self.runningMode(session.mode) == .streaming
                 }
-            }
+            },
+            retry: { [weak self] expectedSessionID in
+                await self?.retryPendingStreamingInsertion(sessionID: expectedSessionID)
+            })
+    }
 
-            while let self {
-                let loopSnapshot = self.withSessionLock {
+    private func retryPendingStreamingInsertion(sessionID: UUID) async {
+        await withCheckedContinuation { continuation in
+            insertionQueue.async { [weak self] in
+                guard let self else {
+                    continuation.resume()
+                    return
+                }
+                let insertionSnapshot = self.withSessionLock {
                     let session = self.sessionState.snapshot()
                     return (
                         sessionID: session.sessionID,
                         isRunning: self.isRunning(state: session.state),
                         waitingForInsertionTarget: self.waitingForInsertionTarget,
-                        runningMode: self.runningMode(session.mode)
+                        latestInsertedPreview: self.latestInsertedPreview
                     )
                 }
-                guard loopSnapshot.isRunning,
-                    loopSnapshot.waitingForInsertionTarget,
-                    loopSnapshot.runningMode == .streaming
+                guard insertionSnapshot.isRunning,
+                      insertionSnapshot.waitingForInsertionTarget,
+                      insertionSnapshot.sessionID == sessionID,
+                      !insertionSnapshot.latestInsertedPreview.isEmpty,
+                      let resolvedTarget = self.resolveAvailableTextTarget()
                 else {
-                    break
+                    continuation.resume()
+                    return
                 }
-                try? await Task.sleep(nanoseconds: pendingInsertionPollNanoseconds)
 
-                self.insertionQueue.async { [weak self] in
-                    guard let self else { return }
-                    let insertionSnapshot = self.withSessionLock {
-                        let session = self.sessionState.snapshot()
-                        return (
-                            sessionID: session.sessionID,
-                            isRunning: self.isRunning(state: session.state),
-                            waitingForInsertionTarget: self.waitingForInsertionTarget,
-                            latestInsertedPreview: self.latestInsertedPreview
-                        )
+                do {
+                    var activeTarget = resolvedTarget
+                    // Wie `deliverFinalText`: Cmd+V-Fallback für Ziele, die kein zuverlässiges AX-Set liefern
+                    _ = try self.replaceInsertedText(
+                        insertionSnapshot.latestInsertedPreview, in: activeTarget,
+                        allowFallbackPaste: true)
+                    activeTarget.insertedLength = insertionSnapshot.latestInsertedPreview.count
+                    self.withSessionLock {
+                        self.target = activeTarget
+                        self.waitingForInsertionTarget = false
                     }
-                    guard insertionSnapshot.isRunning,
-                          insertionSnapshot.waitingForInsertionTarget,
-                          insertionSnapshot.sessionID == loopSnapshot.sessionID
-                    else { return }
-                    guard !insertionSnapshot.latestInsertedPreview.isEmpty else { return }
-                    guard let resolvedTarget = self.resolveAvailableTextTarget() else { return }
-
-                    do {
-                        var activeTarget = resolvedTarget
-                        // Wie `deliverFinalText`: Cmd+V-Fallback für Ziele, die kein zuverlässiges AX-Set liefern
-                        _ = try self.replaceInsertedText(
-                            insertionSnapshot.latestInsertedPreview, in: activeTarget,
-                            allowFallbackPaste: true)
-                        activeTarget.insertedLength = insertionSnapshot.latestInsertedPreview.count
-                        self.withSessionLock {
-                            self.target = activeTarget
-                            self.waitingForInsertionTarget = false
-                        }
-                        self.updateTargetAvailability(activeTarget)
-                        self.publishDiagnostic(
-                            "Textziel erkannt. Der aktuelle Streaming-Text wird jetzt eingefügt.")
-                    } catch {
-                        // Keep waiting; the target may have changed again.
-                    }
+                    self.updateTargetAvailability(activeTarget)
+                    self.publishDiagnostic(
+                        "Textziel erkannt. Der aktuelle Streaming-Text wird jetzt eingefügt.")
+                } catch {
+                    // Keep waiting; the target may have changed again.
                 }
+                continuation.resume()
             }
-        }
-        withSessionLock {
-            pendingStreamingInsertionTask = task
         }
     }
 
@@ -1896,24 +1895,22 @@ final class DictationRuntime: @unchecked Sendable {
         _ = sessionCleanupGate.registerJournalFinish(sessionID: sessionID) {
             finishJournalAndClearSession(sessionID: sessionID)
         }
-        let tasksToCancel = withSessionLock { () -> (Task<Void, Never>?, UInt64)? in
+        let generationToInvalidate = withSessionLock { () -> UInt64? in
             guard sessionState.snapshot().sessionID == sessionID else { return nil }
-            let pendingTask = self.pendingStreamingInsertionTask
             self.sessionState.reset()
             self.currentOptions = nil
             self.target = nil
             self.latestInsertedPreview = ""
             self.snippetMatcher = nil
             self.waitingForInsertionTarget = false
-            self.pendingStreamingInsertionTask = nil
             self.liveInsertionGeneration += 1
             self.latestLiveInsertionVersion = nil
             self.audioProcessingCoordinator.reset()
             self.lastRecoverableInsertDiagnosticAt = nil
             self.accessibilityPermissionGranted = false
-            return (pendingTask, liveInsertionGeneration)
+            return liveInsertionGeneration
         }
-        guard let tasksToCancel else {
+        guard let generationToInvalidate else {
             _ = aiProcessingServiceSessionStore.endSession(id: sessionID)
             _ = sessionCleanupGate.release(sessionID: sessionID)
             return false
@@ -1921,8 +1918,8 @@ final class DictationRuntime: @unchecked Sendable {
         _ = aiProcessingServiceSessionStore.endSession(id: sessionID)
         liveAIResilienceCoordinator.reset()
         Task { _ = await startTaskCoordinator.cancelTask(for: sessionID) }
-        tasksToCancel.0?.cancel()
-        notifyLiveCoordinatorOfInvalidation(before: tasksToCancel.1)
+        pendingStreamingInsertionCoordinator.cancel()
+        notifyLiveCoordinatorOfInvalidation(before: generationToInvalidate)
         speechEngineConfigurationCoordinator.currentEngine().resetStreaming()
         mediaPlaybackService.resumePlaybackPausedByCortexa(
             publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
