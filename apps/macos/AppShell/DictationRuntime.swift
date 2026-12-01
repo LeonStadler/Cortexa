@@ -339,7 +339,7 @@ final class DictationRuntime: @unchecked Sendable {
             throw JobPersistenceError.invalidData(
                 "Das Diktat wird gerade verarbeitet oder gelöscht und kann deshalb nicht gelöscht werden.")
         }
-        defer { withSessionLock { jobDeletionReservations.remove(id) } }
+        defer { _ = withSessionLock { jobDeletionReservations.remove(id) } }
         try durableJobCoordinator.deleteHistoryJob(id: id, activeReprocessJobID: nil)
     }
 
