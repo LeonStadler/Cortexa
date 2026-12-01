@@ -55,12 +55,16 @@ final class PCMJournalRecordingStore: @unchecked Sendable {
     }
 
     func append(sessionID: UUID, samples: [Float]) throws {
+        try append(sessionID: sessionID, samples: samples, sampleBudget: nil)
+    }
+
+    func append(sessionID: UUID, samples: [Float], sampleBudget: PCMJournalSampleBudget?) throws {
         let currentWriter = withLock { () -> PCMJournalWriter? in
             guard activeSessionID == sessionID else { return nil }
             return writer
         }
         guard let currentWriter else { throw PCMJournalWriterError.writerClosed }
-        try appendBuffer.append(samples, to: currentWriter)
+        try appendBuffer.append(samples, to: currentWriter, sampleBudget: sampleBudget)
     }
 
     func flush() throws {

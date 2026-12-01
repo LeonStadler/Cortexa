@@ -10,16 +10,28 @@ public final class AudioCaptureSessionCoordinator: @unchecked Sendable {
 
     private let capture: AudioCapture
     private let dispatcher: BoundedAudioChunkDispatcher
+    private let initialSampleBudget: PCMJournalSampleBudget?
+
+    public convenience init(capture: AudioCapture, processingQueue: DispatchQueue, maximumBufferedFrames: Int) {
+        self.init(
+            capture: capture,
+            processingQueue: processingQueue,
+            maximumBufferedFrames: maximumBufferedFrames,
+            sampleBudget: nil)
+    }
 
     public init(
         capture: AudioCapture,
         processingQueue: DispatchQueue,
-        maximumBufferedFrames: Int
+        maximumBufferedFrames: Int,
+        sampleBudget: PCMJournalSampleBudget?
     ) {
         self.capture = capture
+        self.initialSampleBudget = sampleBudget
         self.dispatcher = BoundedAudioChunkDispatcher(
             processingQueue: processingQueue,
-            maximumBufferedFrames: maximumBufferedFrames)
+            maximumBufferedFrames: maximumBufferedFrames,
+            sampleBudget: sampleBudget)
     }
 
     public func start(
@@ -29,6 +41,36 @@ public final class AudioCaptureSessionCoordinator: @unchecked Sendable {
         onInterruption: @escaping InterruptionHandler
     ) throws {
         dispatcher.resetAfterDrain()
+        dispatcher.replaceSampleBudgetAfterDrain(initialSampleBudget)
+        try startCapture(
+            handleChunk: handleChunk,
+            onOverflow: onOverflow,
+            onInvalidChunk: onInvalidChunk,
+            onInterruption: onInterruption)
+    }
+
+    public func start(
+        sampleBudget: PCMJournalSampleBudget,
+        handleChunk: @escaping ChunkHandler,
+        onOverflow: @escaping EventHandler,
+        onInvalidChunk: @escaping EventHandler,
+        onInterruption: @escaping InterruptionHandler
+    ) throws {
+        dispatcher.resetAfterDrain()
+        dispatcher.replaceSampleBudgetAfterDrain(sampleBudget)
+        try startCapture(
+            handleChunk: handleChunk,
+            onOverflow: onOverflow,
+            onInvalidChunk: onInvalidChunk,
+            onInterruption: onInterruption)
+    }
+
+    private func startCapture(
+        handleChunk: @escaping ChunkHandler,
+        onOverflow: @escaping EventHandler,
+        onInvalidChunk: @escaping EventHandler,
+        onInterruption: @escaping InterruptionHandler
+    ) throws {
         capture.onChunk = { [weak self] chunk in
             guard let self else { return }
             let result = self.dispatcher.submit(

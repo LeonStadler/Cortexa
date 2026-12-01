@@ -1,8 +1,94 @@
 import Foundation
 import XCTest
+import ASRCore
 @testable import AudioCore
 
 final class PCMJournalWriterTests: XCTestCase {
+    func testCaptureAndCheckpointShareOneAggregateSampleBudget() async throws {
+        let fileURL = try temporaryFileURL()
+        let checkpointEntered = expectation(description: "first checkpoint stalls")
+        let checkpointGate = DispatchSemaphore(value: 0)
+        let checkpointCount = LockedCounter()
+        let budget = PCMJournalSampleBudget(maximumSamples: 16_000)
+        let writer = try PCMJournalWriter(
+            fileURL: fileURL,
+            confirmedSampleOffset: 0,
+            maximumPendingSamples: 32_000,
+            checkpointHandler: { _ in
+                if checkpointCount.increment() == 1 {
+                    checkpointEntered.fulfill()
+                    checkpointGate.wait()
+                }
+            },
+            failureHandler: { _ in XCTFail("Unexpected journal failure") })
+        let dispatcher = BoundedAudioChunkDispatcher(
+            processingQueue: DispatchQueue(label: "PCMJournalWriterTests.shared-budget"),
+            maximumBufferedFrames: 32_000,
+            sampleBudget: budget)
+
+        let first = makeChunk(sampleCount: 9_000)
+        XCTAssertEqual(dispatcher.submit(first, handle: { chunk in
+            do {
+                try writer.enqueue(samples: chunk.pcm16kMonoFloat, confirmedBy: budget)
+            } catch {
+                XCTFail("Unexpected enqueue failure: \(error)")
+            }
+        }, onOverflow: { XCTFail("Unexpected budget overflow") }), .enqueued)
+        await fulfillment(of: [checkpointEntered], timeout: 2)
+
+        XCTAssertEqual(dispatcher.submit(makeChunk(sampleCount: 7_000), handle: { chunk in
+            do {
+                try writer.enqueue(samples: chunk.pcm16kMonoFloat, confirmedBy: budget)
+            } catch {
+                XCTFail("Unexpected enqueue failure: \(error)")
+            }
+        }, onOverflow: { XCTFail("Unexpected budget overflow") }), .enqueued)
+        XCTAssertEqual(budget.outstandingSamples, 16_000)
+        let overflow = expectation(description: "aggregate cap stops capture")
+        XCTAssertEqual(dispatcher.submit(makeChunk(sampleCount: 1), handle: { _ in }, onOverflow: {
+            overflow.fulfill()
+        }), .overloaded)
+        XCTAssertEqual(budget.outstandingSamples, 16_000)
+        await fulfillment(of: [overflow], timeout: 2)
+
+        checkpointGate.signal()
+        dispatcher.drain()
+        try await writer.finish()
+        XCTAssertEqual(budget.outstandingSamples, 0)
+        XCTAssertTrue(budget.reserve(16_000))
+        budget.confirm(16_000)
+        XCTAssertEqual(budget.outstandingSamples, 0)
+    }
+
+    func testFailedCheckpointKeepsReservationAndRequiresFreshSessionBudget() async throws {
+        let fileURL = try temporaryFileURL()
+        let failedCheckpoint = expectation(description: "failed checkpoint is surfaced")
+        let failedBudget = PCMJournalSampleBudget(maximumSamples: 16_000)
+        let writer = try PCMJournalWriter(
+            fileURL: fileURL,
+            confirmedSampleOffset: 0,
+            maximumPendingSamples: 16_000,
+            checkpointHandler: { _ in throw CheckpointError.persistFailed },
+            failureHandler: { _ in failedCheckpoint.fulfill() })
+        XCTAssertTrue(failedBudget.reserve(4))
+        try writer.enqueue(samples: [0.1, 0.2, 0.3, 0.4], confirmedBy: failedBudget)
+        await fulfillment(of: [failedCheckpoint], timeout: 2)
+        XCTAssertEqual(failedBudget.outstandingSamples, 4)
+        XCTAssertFalse(failedBudget.reserve(1))
+
+        let nextSessionBudget = PCMJournalSampleBudget(maximumSamples: 16_000)
+        XCTAssertEqual(nextSessionBudget.outstandingSamples, 0)
+        XCTAssertTrue(nextSessionBudget.reserve(1))
+        nextSessionBudget.confirm(1)
+        do {
+            try await writer.finish()
+            XCTFail("finish must retain the checkpoint failure")
+        } catch {
+            XCTAssertEqual(error as? PCMJournalWriterError,
+                           .checkpointPersistenceFailed("Checkpoint persistence failed."))
+        }
+    }
+
     func testWritesDurableFloatSamplesAndReopensAtConfirmedOffset() async throws {
         let fileURL = try temporaryFileURL()
         let callbacks = CallbackRecorder()
@@ -226,6 +312,27 @@ final class PCMJournalWriterTests: XCTestCase {
         UInt32(littleEndian: data.withUnsafeBytes {
             $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
         })
+    }
+
+    private func makeChunk(sampleCount: Int) -> AudioChunk {
+        let samples = [Float](repeating: 0.25, count: sampleCount)
+        return AudioChunk(
+            pcm16kMonoFloat: samples,
+            sampleRate: 16_000,
+            channelCount: 1,
+            frameCount: sampleCount)
+    }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    func increment() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        value += 1
+        return value
     }
 }
 

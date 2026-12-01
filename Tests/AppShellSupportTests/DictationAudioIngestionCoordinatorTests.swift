@@ -227,6 +227,11 @@ private final class RecordingAudioJournalStore: DictationAudioJournalControlling
         storedChunks.append(samples)
     }
 
+    func appendAudio(sessionID: UUID, samples: [Float], sampleBudget: PCMJournalSampleBudget) throws {
+        try appendAudio(sessionID: sessionID, samples: samples)
+        sampleBudget.confirm(samples.count)
+    }
+
     func flushAudioJournalBuffer() throws {}
     func clearAudioJournalBuffer() {}
     func finishAudioJournal() async throws {}

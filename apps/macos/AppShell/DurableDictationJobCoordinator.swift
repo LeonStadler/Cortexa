@@ -300,6 +300,10 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         try audioJournalRecordingStore.append(sessionID: sessionID, samples: samples)
     }
 
+    func appendAudio(sessionID: UUID, samples: [Float], sampleBudget: PCMJournalSampleBudget) throws {
+        try audioJournalRecordingStore.append(sessionID: sessionID, samples: samples, sampleBudget: sampleBudget)
+    }
+
     func flushAudioJournalBuffer() throws {
         try audioJournalRecordingStore.flush()
     }

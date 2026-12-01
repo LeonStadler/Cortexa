@@ -1,3 +1,4 @@
+import AudioCore
 import Foundation
 import JobPersistence
 
@@ -43,6 +44,7 @@ protocol DictationAudioJournalControlling: Sendable {
     var hasActiveJobOrJournal: Bool { get }
     var isAudioJournalOpen: Bool { get }
     func appendAudio(sessionID: UUID, samples: [Float]) throws
+    func appendAudio(sessionID: UUID, samples: [Float], sampleBudget: PCMJournalSampleBudget) throws
     func flushAudioJournalBuffer() throws
     func clearAudioJournalBuffer()
     func finishAudioJournal() async throws

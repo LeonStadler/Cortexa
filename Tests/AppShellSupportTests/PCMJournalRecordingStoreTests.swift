@@ -1,8 +1,71 @@
+import ASRCore
+import AudioCore
 import Foundation
 import XCTest
 @testable import AppShellSupport
 
 final class PCMJournalRecordingStoreTests: XCTestCase {
+    func testCaptureReservationStaysChargedThroughStoreBatchAndStalledCheckpoint() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcm-journal-budget-store-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let checkpointEntered = expectation(description: "journal checkpoint stalls")
+        let checkpointGate = DispatchSemaphore(value: 0)
+        let checkpointCounter = JournalCheckpointCounter()
+        let budget = PCMJournalSampleBudget(maximumSamples: 16_000)
+        let capture = BudgetTestCapture()
+        let processQueue = DispatchQueue(label: "pcm-journal-budget-process")
+        let captureCoordinator = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: processQueue,
+            maximumBufferedFrames: 32_000)
+        let store = PCMJournalRecordingStore(processQueue: processQueue)
+        let jobID = UUID()
+        let sessionID = UUID()
+        try store.start(
+            jobID: jobID,
+            attemptID: UUID(),
+            sessionID: sessionID,
+            journalURL: root.appendingPathComponent("recording.pcm"),
+            checkpointHandler: { _ in
+                if checkpointCounter.increment() == 1 {
+                    checkpointEntered.fulfill()
+                    checkpointGate.wait()
+                }
+            },
+            failureHandler: { _, _, _ in XCTFail("Unexpected audio journal failure") })
+        let overflow = expectation(description: "capture rejects the next sample at the aggregate cap")
+
+        try captureCoordinator.start(
+            sampleBudget: budget,
+            handleChunk: { chunk in
+                do {
+                    try store.append(sessionID: sessionID, samples: chunk.pcm16kMonoFloat, sampleBudget: budget)
+                } catch {
+                    XCTFail("Unexpected append failure: \(error)")
+                }
+            },
+            onOverflow: { overflow.fulfill() },
+            onInvalidChunk: { XCTFail("Unexpected invalid capture chunk") },
+            onInterruption: { _ in XCTFail("Unexpected capture interruption") })
+
+        capture.emit(makeChunk(sampleCount: 8_000))
+        capture.emit(makeChunk(sampleCount: 8_000))
+        await fulfillment(of: [checkpointEntered], timeout: 2)
+        XCTAssertEqual(budget.outstandingSamples, 16_000)
+
+        capture.emit(makeChunk(sampleCount: 1))
+        XCTAssertEqual(budget.outstandingSamples, 16_000)
+        await fulfillment(of: [overflow], timeout: 2)
+
+        checkpointGate.signal()
+        try await captureCoordinator.stopAndDrain()
+        try await store.finish()
+        XCTAssertEqual(budget.outstandingSamples, 0)
+    }
+
     func testFinishFlushesBufferedAudioAndClearsFinishedSession() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("pcm-journal-recording-store-\(UUID().uuidString)", isDirectory: true)
@@ -46,5 +109,39 @@ final class PCMJournalRecordingStoreTests: XCTestCase {
             withUnsafeBytes(of: &bits) { data.append(contentsOf: $0) }
         }
         return data
+    }
+
+    private func makeChunk(sampleCount: Int) -> AudioChunk {
+        let samples = [Float](repeating: 0.125, count: sampleCount)
+        return AudioChunk(
+            pcm16kMonoFloat: samples,
+            sampleRate: 16_000,
+            channelCount: 1,
+            frameCount: sampleCount)
+    }
+}
+
+private final class BudgetTestCapture: AudioCapture {
+    var onChunk: ((AudioChunk) -> Void)?
+    var onInterruption: ((AudioInterruptionEvent) -> Void)?
+
+    func requestPermissions() async -> Bool { true }
+    func start() throws {}
+    func stop() throws {}
+
+    func emit(_ chunk: AudioChunk) {
+        onChunk?(chunk)
+    }
+}
+
+private final class JournalCheckpointCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    func increment() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        value += 1
+        return value
     }
 }

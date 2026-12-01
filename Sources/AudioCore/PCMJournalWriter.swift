@@ -125,6 +125,13 @@ public final class PCMJournalWriter: @unchecked Sendable {
     /// Adds one normalized mono chunk. Overflow is returned synchronously so capture
     /// can stop rather than silently dropping data. This method never waits for disk I/O.
     public func enqueue(samples: [Float]) throws {
+        try enqueue(samples: samples, confirmedBy: nil)
+    }
+
+    /// Enqueues samples reserved by `sampleBudget` at capture time. When a budget is
+    /// supplied, its reservation must cover this exact batch; it is released only
+    /// after file sync and checkpoint persistence both succeed.
+    public func enqueue(samples: [Float], confirmedBy sampleBudget: PCMJournalSampleBudget?) throws {
         guard !samples.isEmpty else {
             throw PCMJournalWriterError.invalidConfiguration("Audio chunks cannot be empty.")
         }
@@ -135,7 +142,7 @@ public final class PCMJournalWriter: @unchecked Sendable {
         let littleEndianSamples = samples.map { $0.bitPattern.littleEndian }
         let bytes = littleEndianSamples.withUnsafeBytes { Data($0) }
         writerQueue.async { [self] in
-            write(bytes, sampleCount: samples.count)
+            write(bytes, sampleCount: samples.count, sampleBudget: sampleBudget)
         }
     }
 
@@ -205,7 +212,11 @@ public final class PCMJournalWriter: @unchecked Sendable {
         }
     }
 
-    private func write(_ bytes: Data, sampleCount: Int) {
+    private func write(
+        _ bytes: Data,
+        sampleCount: Int,
+        sampleBudget: PCMJournalSampleBudget?
+    ) {
         defer { state.release(samples: sampleCount) }
         guard let nextOffset = state.offset(afterWriting: sampleCount) else {
             return
@@ -221,14 +232,17 @@ public final class PCMJournalWriter: @unchecked Sendable {
                 throw PCMJournalWriterError.checkpointPersistenceFailed(error.localizedDescription)
             }
             state.markConfirmed(sampleOffset: nextOffset)
+            sampleBudget?.confirm(sampleCount)
         } catch let error as PCMJournalWriterError {
             state.markFailed(error)
+            sampleBudget?.fail()
             failureHandler(error)
         } catch {
             let failure = PCMJournalWriterError.fileOperation(
                 operation: "write or sync",
                 message: error.localizedDescription)
             state.markFailed(failure)
+            sampleBudget?.fail()
             failureHandler(failure)
         }
     }

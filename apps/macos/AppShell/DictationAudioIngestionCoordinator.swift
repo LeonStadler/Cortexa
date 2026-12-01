@@ -40,11 +40,16 @@ final class DictationAudioIngestionCoordinator: @unchecked Sendable {
     }
 
     func start(sessionID: UUID) throws {
+        let sampleBudget = PCMJournalSampleBudget(maximumSamples: 16_000)
         try captureCoordinator.start(
+            sampleBudget: sampleBudget,
             handleChunk: { [weak self] queuedChunk in
-                guard let self,
-                      self.sessionState.snapshot().sessionID == sessionID else { return }
-                self.handleAudioSamples(queuedChunk.pcm16kMonoFloat, sessionID: sessionID)
+                guard let self else { return }
+                guard self.sessionState.snapshot().sessionID == sessionID else {
+                    sampleBudget.fail()
+                    return
+                }
+                self.handleAudioSamples(queuedChunk.pcm16kMonoFloat, sessionID: sessionID, sampleBudget: sampleBudget)
             },
             onOverflow: { [weak self] in
                 self?.scheduleAbort("Audioverarbeitung ist überlastet.", sessionID: sessionID)
@@ -75,19 +80,35 @@ final class DictationAudioIngestionCoordinator: @unchecked Sendable {
         try await captureCoordinator.stopAndDrain()
     }
 
-    private func handleAudioSamples(_ audioSamples: [Float], sessionID: UUID) {
+    private func handleAudioSamples(
+        _ audioSamples: [Float],
+        sessionID: UUID,
+        sampleBudget: PCMJournalSampleBudget
+    ) {
         let sessionSnapshot = sessionState.snapshot()
-        guard sessionSnapshot.sessionID == sessionID, !audioSamples.isEmpty else { return }
+        guard sessionSnapshot.sessionID == sessionID else {
+            sampleBudget.fail()
+            return
+        }
+        guard !audioSamples.isEmpty else { return }
 
         if audioJournalStore.isAudioJournalOpen {
             do {
-                try audioJournalStore.appendAudio(sessionID: sessionID, samples: audioSamples)
+                try audioJournalStore.appendAudio(
+                    sessionID: sessionID,
+                    samples: audioSamples,
+                    sampleBudget: sampleBudget)
             } catch {
+                sampleBudget.fail()
                 scheduleAbort(
                     "Audio journal could not accept captured audio: \(error.localizedDescription)",
                     sessionID: sessionID)
                 return
             }
+        } else {
+            sampleBudget.fail()
+            scheduleAbort("Audio journal is unavailable for the active capture session.", sessionID: sessionID)
+            return
         }
 
         guard sessionSnapshot.state.isRunning,
