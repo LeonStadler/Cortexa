@@ -511,13 +511,15 @@ final class AppShellCharacterizationTests: XCTestCase {
         addTeardownBlock {
             try? fileManager.removeItem(at: storageRootDirectory)
         }
+        let resolvedJobs: DictationJobPersistenceControlling = jobs ?? runtime
+        let resolvedReprocessor: DictationReprocessingControlling = reprocessor ?? runtime
 
         return MacAppState(
             userDefaults: userDefaults,
             permissionController: permissionController,
             dictationRuntime: runtime,
-            dictationJobs: jobs,
-            dictationReprocessor: reprocessor,
+            dictationJobs: resolvedJobs,
+            dictationReprocessor: resolvedReprocessor,
             runtimeEventBridge: runtimeEventBridge,
             hotkeyManager: hotkeyManager,
             historyStore: historyStore,

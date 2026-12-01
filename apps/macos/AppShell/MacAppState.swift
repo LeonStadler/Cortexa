@@ -906,14 +906,12 @@ final class MacAppState: ObservableObject {
         }
         self.dictationRuntime = resolvedRuntime
         guard let resolvedJobs = dictationJobs
-                ?? defaultComposition?.jobs
-                ?? resolvedRuntime as? DictationJobPersistenceControlling else {
+                ?? defaultComposition?.jobs else {
             preconditionFailure("MacAppState requires a dictation job persistence implementation.")
         }
         self.dictationJobs = resolvedJobs
         guard let resolvedReprocessor = dictationReprocessor
-                ?? defaultComposition?.reprocessor
-                ?? resolvedRuntime as? DictationReprocessingControlling else {
+                ?? defaultComposition?.reprocessor else {
             preconditionFailure("MacAppState requires a dictation reprocessing implementation.")
         }
         self.dictationReprocessor = resolvedReprocessor
