@@ -151,7 +151,7 @@ Der Produktvertrag setzt macOS 26. XcodeGen-Projekt und SwiftPM-Plattformdefinit
 | Sessionzustand | `SynchronizedSessionState` serialisiert Zugriffe auf `TranscriptionSessionStateMachine`; dauerhafte Job-/Versuchszustände liegen in SQLite | Sessionübergänge sind die Runtime-Wahrheit; Zustand und Job-Ledger bleiben getrennte Verträge und müssen an Fehler-/Recovery-Grenzen zusammengehalten werden |
 | Retention und Löschung | Audio-Retention kann „nach Verarbeitung“, sieben Tage, 30 Tage oder dauerhaft sein; Joblöschung markiert SQLite-Status und setzt Artefaktbereinigung fort | Joblöschung und Audio-Retention unterscheiden sich; vollständige Fehler-, Export-, Diagnose- und Uninstaller-Abnahme bleibt erforderlich |
 
-History wird aus aktiven SQLite-Ergebnisrevisionen projiziert. Einzelne Löschungen erfassen den Job mit Versuchen und Ergebnisrevisionen; ausstehende Löschungen werden beim nächsten Start fortgesetzt. Dateirechte und atomare Writes schützen Integrität und Dateizugriff, sind aber keine Verschlüsselung im Ruhezustand. Die Prüfung aller Löschpfade und fehlgeschlagener Dateibereinigung ist noch nicht abgeschlossen.
+History wird aus aktiven SQLite-Ergebnisrevisionen projiziert. Einzelne Löschungen und das Verwerfen eines aktiven Diktats markieren den Job vor der Dateibereinigung als `deleting`; ausstehende Löschungen werden beim nächsten Start fortgesetzt. Dateirechte und atomare Writes schützen Integrität und Dateizugriff, sind aber keine Verschlüsselung im Ruhezustand. Die Prüfung aller Löschpfade, Crash-Grenzen, fehlgeschlagener Dateibereinigung sowie der installierten App-/Uninstaller-Abnahme ist noch nicht abgeschlossen.
 
 ## Verarbeitung heute
 

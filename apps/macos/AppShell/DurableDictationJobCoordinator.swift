@@ -272,18 +272,20 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         onAudioRemovalFailure: (Error) -> Void
     ) throws {
         guard let job = activeJob, job.sessionID == sessionID else { throw CancellationError() }
-        try job.repository.deleteJob(id: job.jobID)
-        do {
-            try audioJournalArtifactStore.removeAudioJournal(jobID: job.jobID)
-        } catch {
-            onAudioRemovalFailure(error)
-        }
+        try job.repository.beginJobDeletion(id: job.jobID, updatedAt: Date())
         withLock {
             if activeJobValue?.jobID == job.jobID,
                activeJobValue?.sessionID == sessionID {
                 activeJobValue = nil
             }
         }
+        do {
+            try audioJournalArtifactStore.removeAudioJournal(jobID: job.jobID)
+        } catch {
+            onAudioRemovalFailure(error)
+            return
+        }
+        try job.repository.deleteJob(id: job.jobID)
     }
 
     private func audioJournalURL(jobID: UUID) -> URL {
