@@ -20,6 +20,10 @@ public final class NemoSpeechEngine: SpeechRecognitionEngine {
     private var totalStreamingSamples = 0
     private var generation: UInt64 = 0
 
+    var bufferedAudioSampleCount: Int {
+        withLock { streamingSamples.count }
+    }
+
     public init(cliPath: URL? = nil) {
         explicitCLIPath = cliPath
     }

@@ -1,4 +1,4 @@
-import ASRCore
+@testable import ASRCore
 import XCTest
 
 final class NemoSpeechEngineTests: XCTestCase {
@@ -68,6 +68,39 @@ final class NemoSpeechEngineTests: XCTestCase {
                 return XCTFail("Expected explicit recording-duration error, got \(error)")
             }
         }
+    }
+
+    func testFileBackedStreamingDoesNotRetainCapturedAudio() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("parakeet-file-backed-memory-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let cliURL = root.appendingPathComponent("nemo-speech")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: cliURL)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: cliURL.path)
+        let modelURL = root.appendingPathComponent("parakeet.gguf")
+        try Data([0x00, 0x01, 0x02]).write(to: modelURL)
+        let engine = NemoSpeechEngine(cliPath: cliURL)
+        try await engine.prepare(
+            modelAt: modelURL,
+            config: ASRConfig(
+                languageHint: "auto",
+                modelID: "parakeet.gguf",
+                maximumRecordingDurationSeconds: 80,
+                latencyProfile: .quality))
+
+        try engine.startStreamingForFileTranscription()
+        let second = [Float](repeating: 0.25, count: 16_000)
+        for _ in 0..<70 {
+            try second.withUnsafeBufferPointer {
+                try engine.pushAudioPCM16kMono($0.baseAddress!, frameCount: $0.count)
+            }
+        }
+
+        XCTAssertEqual(engine.bufferedAudioSampleCount, 0)
+        try await engine.finishStreamingForFileTranscription()
+        XCTAssertEqual(engine.bufferedAudioSampleCount, 0)
     }
 
     func testTranscribeFileRunsNeMoCLIAndParsesStructuredResult() async throws {
