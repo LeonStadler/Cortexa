@@ -351,6 +351,114 @@ final class DictationRuntime: @unchecked Sendable {
                     transcript: transcript,
                     request: request)
             }))
+    private lazy var sessionStopCoordinator = DictationSessionStopCoordinator(
+        operations: DictationSessionStopOperations(
+            finalize: { [weak self] sessionID in
+                guard let self else { throw CancellationError() }
+                return try await self.sessionFinalizationCoordinator.finalize(sessionID: sessionID)
+            },
+            ensureSessionActive: { [weak self] sessionID in
+                guard let self else { throw CancellationError() }
+                try self.ensureSessionActive(sessionID)
+            },
+            isSessionCurrent: { [weak self] sessionID in
+                guard let self else { return false }
+                return self.withSessionLock {
+                    self.sessionState.snapshot().sessionID == sessionID
+                }
+            },
+            shouldDiscardTranscript: { [weak self] text in
+                self?.shouldDiscardTranscript(text) ?? false
+            },
+            discardDurableJob: { [weak self] sessionID in
+                guard let self else { throw CancellationError() }
+                try self.discardDurableJob(sessionID: sessionID)
+            },
+            persistFinalResult: { [weak self] text, sessionID in
+                guard let self else { throw CancellationError() }
+                return try self.persistFinalResult(text, sessionID: sessionID)
+            },
+            deliverFinalText: { [weak self] text in
+                await self?.deliverFinalText(text) ?? .failed("Diktat-Runtime ist nicht mehr verfügbar.")
+            },
+            finishSessionDelivery: { [weak self] outcome, sessionID in
+                self?.finishSessionDelivery(outcome, sessionID: sessionID)
+            },
+            publishTranscript: { [weak self] text in self?.publishTranscript(text) },
+            publishStatusIdle: { [weak self] sessionID in self?.publishStatus(.idle, forSessionID: sessionID) },
+            publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
+            currentSoundFeedback: { [weak self] sessionID in
+                guard let self else { return nil }
+                return self.withSessionLock {
+                    guard self.sessionState.snapshot().sessionID == sessionID else { return nil }
+                    return self.currentOptions?.soundFeedback
+                }
+            },
+            playStoppedSound: { [weak self] settings in
+                self?.playSoundFeedback(.stopped, settings: settings)
+            },
+            emitProcessingDiagnostic: { [weak self] outcome in
+                self?.emitProcessingDiagnosticIfNeeded(outcome, stage: .final)
+            },
+            finalEventMode: { [weak self] sessionID in
+                guard let self else { return .finalize }
+                return self.withSessionLock {
+                    guard self.sessionState.snapshot().sessionID == sessionID else {
+                        return .finalize
+                    }
+                    return self.currentOptions?.mode ?? .finalize
+                }
+            },
+            publishFinalTranscript: { [weak self] event in self?.publishFinalTranscript(event) },
+            publishDebug: { [weak self] message in self?.publishDebug(message) },
+            markSessionFailed: { [weak self] sessionID, reason in
+                _ = self?.handleSessionEvent(
+                    .sessionFailed(sessionID: sessionID, reason: reason),
+                    forSessionID: sessionID)
+            },
+            persistInterrupted: { [weak self] sessionID in
+                guard let self else { throw CancellationError() }
+                try self.updateDurableState(
+                    sessionID: sessionID,
+                    jobState: .interrupted,
+                    attemptState: .interrupted,
+                    failureMessage: nil)
+            },
+            persistFailure: { [weak self] sessionID, reason in
+                guard let self else { throw CancellationError() }
+                try self.updateDurableState(
+                    sessionID: sessionID,
+                    jobState: .failed,
+                    attemptState: .failed,
+                    failureMessage: reason)
+            },
+            recoveryCandidate: { [weak self] sessionID in
+                guard let self else { return nil }
+                return self.withSessionLock {
+                    let session = self.sessionState.snapshot()
+                    guard session.sessionID == sessionID else { return nil }
+                    return DictationStopRecoveryCandidate(
+                        mode: self.runningMode(session.mode),
+                        text: self.latestInsertedPreview,
+                        languageCode: self.currentOptions?.language.rawValue ?? "auto")
+                }
+            },
+            activeJobID: { [weak self] sessionID in
+                guard let self else { return nil }
+                return self.withSessionLock {
+                    guard self.sessionState.snapshot().sessionID == sessionID else { return nil }
+                    return self.activeJobID
+                }
+            },
+            cleanupSession: { [weak self] sessionID in
+                _ = await self?.cleanupSession(sessionID: sessionID)
+            },
+            finishJournal: { [weak self] sessionID in
+                self?.finishJournalAndClearSession(sessionID: sessionID)
+            },
+            abortSession: { [weak self] reason, sessionID in
+                await self?.abortSession(reason: reason, requiredActiveSession: sessionID)
+            }))
     private var snippetMatcher: DefaultSnippetMatcher?
     private var loadedConfig: ASRConfig? {
         speechEngineConfigurationCoordinator.snapshot().loadedConfig
@@ -1120,94 +1228,9 @@ final class DictationRuntime: @unchecked Sendable {
         guard sessionSnapshot.sessionID == sessionID,
               isRunning(state: sessionSnapshot.state) else { return }
 
-        do {
-            publishDebug("dictation.stop.begin")
-            guard handleSessionEvent(.stopRequested(sessionID: sessionID), forSessionID: sessionID) == .applied else { return }
-            let finalProcessing = try await sessionFinalizationCoordinator.finalize(sessionID: sessionID)
-            let finalText = finalProcessing.transcript
-
-            if shouldDiscardTranscript(finalText) {
-                try discardDurableJob(sessionID: sessionID)
-                publishTranscript("")
-                publishStatus(.idle, forSessionID: sessionID)
-                publishDiagnostic(
-                    "Kein verwertbares Sprachsignal erkannt. Das Transkript wurde verworfen.")
-                playSoundFeedback(
-                    .stopped, settings: withSessionLock { currentOptions?.soundFeedback })
-                finishSessionDelivery(.historyOnlyNoTarget, sessionID: sessionID)
-                await cleanupSession(sessionID: sessionID)
-                return
-            }
-
-            try ensureSessionActive(sessionID)
-            let durableJobID = try persistFinalResult(finalText, sessionID: sessionID)
-            let deliveryOutcome = await deliverFinalText(finalText)
-            try ensureSessionActive(sessionID)
-            finishSessionDelivery(deliveryOutcome, sessionID: sessionID)
-
-            publishTranscript(finalText)
-            emitProcessingDiagnosticIfNeeded(finalProcessing.processingOutcome, stage: .final)
-            let finalEventMetadata = withSessionLock {
-                (
-                    languageCode: finalProcessing.languageCode,
-                    mode: currentOptions?.mode ?? .finalize
-                )
-            }
-            publishFinalTranscript(
-                FinalTranscriptEvent(
-                    text: finalText,
-                    languageCode: finalEventMetadata.languageCode,
-                    mode: finalEventMetadata.mode,
-                    deliveryOutcome: deliveryOutcome,
-                    jobID: durableJobID
-                )
-            )
-            publishStatus(.idle, forSessionID: sessionID)
-            publishDiagnostic("Letztes Transkript verarbeitet.")
-            playSoundFeedback(.stopped, settings: withSessionLock { currentOptions?.soundFeedback })
-            publishDebug(
-                "dictation.stop.completed textLength=\(finalText.count) delivery=\(String(describing: deliveryOutcome))"
-            )
-        } catch {
-            guard withSessionLock({ sessionState.snapshot().sessionID == sessionID }) else { return }
-            if error is CancellationError {
-                do {
-                    try updateDurableState(
-                        sessionID: sessionID,
-                        jobState: .interrupted,
-                        attemptState: .interrupted,
-                        failureMessage: nil)
-                } catch {
-                    publishDiagnostic("Abbruchstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
-                }
-                await cleanupSession(sessionID: sessionID)
-                finishJournalAndClearSession(sessionID: sessionID)
-                return
-            }
-            _ = handleSessionEvent(
-                .sessionFailed(sessionID: sessionID, reason: error.localizedDescription),
-                forSessionID: sessionID)
-            do {
-                try updateDurableState(
-                    sessionID: sessionID,
-                    jobState: .failed,
-                    attemptState: .failed,
-                    failureMessage: error.localizedDescription)
-            } catch {
-                publishDiagnostic("Fehlerstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
-            }
-            if recoverTranscriptAfterStopFailure(error, sessionID: sessionID) {
-                await cleanupSession(sessionID: sessionID)
-                finishJournalAndClearSession(sessionID: sessionID)
-                return
-            }
-            await abortSession(
-                reason: "Stop failed: \(error.localizedDescription)",
-                requiredActiveSession: sessionID)
-            return
-        }
-
-        await cleanupSession(sessionID: sessionID)
+        publishDebug("dictation.stop.begin")
+        guard handleSessionEvent(.stopRequested(sessionID: sessionID), forSessionID: sessionID) == .applied else { return }
+        await sessionStopCoordinator.stop(sessionID: sessionID)
     }
 
     private func ensureSessionActive(_ sessionID: UUID) throws {
@@ -2021,53 +2044,6 @@ final class DictationRuntime: @unchecked Sendable {
         scheduleRuntimeUnloadIfNeeded()
         _ = sessionCleanupGate.release(sessionID: sessionID)
         publishDebug("dictation.cleanup.end")
-        return true
-    }
-
-    private func recoverTranscriptAfterStopFailure(_ error: Error, sessionID: UUID) -> Bool {
-        let recoverySnapshot = withSessionLock { () -> (mode: DictationMode?, text: String, languageCode: String, sessionID: UUID?) in
-            let session = sessionState.snapshot()
-            return (
-                mode: runningMode(session.mode),
-                text: latestInsertedPreview.trimmingCharacters(in: .whitespacesAndNewlines),
-                languageCode: currentOptions?.language.rawValue ?? "auto",
-                sessionID: session.sessionID
-            )
-        }
-
-        guard recoverySnapshot.sessionID == sessionID,
-              recoverySnapshot.mode == .streaming, !recoverySnapshot.text.isEmpty else {
-            return false
-        }
-
-        var durableJobID: UUID?
-        do {
-            durableJobID = try persistFinalResult(recoverySnapshot.text, sessionID: sessionID)
-        } catch {
-            publishDiagnostic("Geretteter Text konnte nicht in SQLite gesichert werden: \(error.localizedDescription)")
-            durableJobID = withSessionLock {
-                sessionState.snapshot().sessionID == sessionID ? activeJobID : nil
-            }
-        }
-
-        publishTranscript(recoverySnapshot.text)
-        publishFinalTranscript(
-            FinalTranscriptEvent(
-                text: recoverySnapshot.text,
-                languageCode: recoverySnapshot.languageCode,
-                mode: .streaming,
-                deliveryOutcome: .failed(error.localizedDescription),
-                jobID: durableJobID
-            )
-        )
-        publishStatus(.idle, forSessionID: sessionID)
-        publishDiagnostic(
-            "ASR-Finalisierung fehlgeschlagen. Letzter stabiler Live-Text wurde in der History gesichert."
-        )
-        playSoundFeedback(.stopped, settings: withSessionLock { currentOptions?.soundFeedback })
-        publishDebug(
-            "dictation.stop.recovered_from_error reason=\(error.localizedDescription) chars=\(recoverySnapshot.text.count)"
-        )
         return true
     }
 
