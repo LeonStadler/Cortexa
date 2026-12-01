@@ -88,17 +88,17 @@ Validierung des dokumentierten Stands am 2026-11-06: vollständige Swift-Test-Su
 
 ## Ziel und Grenze
 
-Dieses Dokument beschreibt den aktuellen Aufbau und einen geordneten Refactor, damit die bestehende Cortexa-App wartbar, performant, lokal-first und nach Abbrüchen verlässlich bleibt. Es bereitet Erweiterungen durch stabile interne Grenzen vor, implementiert aber keine Meeting- oder Wissensfunktionen.
+Dieses Dokument hält Architekturentscheidungen und den ursprünglichen Befund des Umbaus fest. Der laufende Stand, die Verhaltensmatrix und die tatsächlich ausgeführten Nachweise stehen vorrangig in [architecture-baseline.md](architecture-baseline.md); die folgende Ist-Beschreibung wurde am 2026-12-01 mit dem aktuellen Branch abgeglichen. Der Umbau soll die macOS-App wartbar, performant, lokal-first und nach Abbrüchen verlässlich machen. Er implementiert keine Meeting- oder Wissensfunktionen.
 
 Issue [#28](https://github.com/LeonStadler/Cortexa/issues/28) ist das Umsetzungsfundament. #24 (Dokumentationsbibliothek), #25 (RAG), #26 (MCP/Agenten) und #27 (optionale iCloud-Synchronisierung) bleiben nachgelagert. Issue [#16](https://github.com/LeonStadler/Cortexa/issues/16) ist ein späterer, deutlich größerer Meeting-Anwendungsfall und kein Bestandteil dieses Refactors. #17 darf weiterhin nur Chat-Completion-Provider für Textnachbearbeitung ergänzen.
 
-## Kurzbefund
+## Kurzbefund zum aktuellen Stand
 
-Die Paketgrenzen sind bereits sinnvoll: `ASRCore`, `FluidASRMac`, `AudioCore`, `SessionCore`, `SnippetCore`, `AIProcessingCore`, `TextTargetMac` und `CapabilityCore` kapseln wesentliche Fähigkeiten. Es braucht keinen allgemeinen Workflow- oder Agenten-Framework-Neubau.
+Die bestehenden SwiftPM-Grenzen bleiben sinnvoll: `ASRCore`, `FluidASRMac`, `AudioCore`, `SessionCore`, `SnippetCore`, `AIProcessingCore`, `TextTargetMac`, `CapabilityCore` und `JobPersistence` bilden Fähigkeiten und Persistenz ab. Der Quellstand braucht keinen allgemeinen Workflow- oder Agenten-Framework-Neubau.
 
-Die größte strukturelle Schwäche liegt oberhalb dieser Module. `apps/macos/AppShell/MacAppState.swift` (2.005 Zeilen) und `DictationRuntime.swift` (2.062 Zeilen) tragen viele Verantwortlichkeiten und greifen über Closures, Controller und gemeinsam gehaltenen Laufzeitstatus ineinander. Die AppShell sollte Komposition, UI-Zustand und Aufruf von Use Cases verbinden; sie sollte Pipeline-Schritte und dauerhafte Jobzustände nicht selbst besitzen.
+Die AppShell ist bereits in Controller, Facades, Präsentationsprojektionen und `MacAppPreferencesStore` aufgeteilt; Provider- und Modelländerungen werden an `AIProviderController` delegiert. `MacAppState.swift` umfasst im aktuellen Branch dennoch 1.396 Zeilen und bleibt ein großer Composition- und Präsentationszustand. `DictationRuntime.swift` umfasst 2.195 Zeilen; sie koordiniert weiterhin Session-Policy, Capture, Audiojournal, ASR-Aufrufe und Zustellungssemantik. Beide Dateien benötigen weitere fachlich begründete Extraktionen, nicht bloß eine Aufteilung in Extensions.
 
-Die Session-State-Machine definiert und testet Invarianten im Speicher; eine Verwendung von `TranscriptionSessionStateMachine` durch die AppShell ist im geprüften Quellstand nicht vorhanden. Die Runtime verwaltet ihren Zustand separat. Die beiden Diktatpfade leiten Audio in den ASR-Laufzeitpfad; aus dem Code ist kein dauerhaft gespeicherter, wiederherstellbarer Aufnahmejob ersichtlich. Die History speichert nur abgeschlossene Texte. Deshalb kann ein App-Neustart einen laufenden oder fehlgeschlagenen Diktatjob nicht zuverlässig fortsetzen.
+Die Runtime verwendet `SynchronizedSessionState` als synchronisierten Eigentümer der getesteten `TranscriptionSessionStateMachine`. Jobs, Versuche, Einstellungssnapshots, Ergebnisrevisionen und bestätigte Audio-Checkpoints werden über SQLite und separate Audiojournale dauerhaft gehalten. Neustart-Recovery und manuelles Reprocessing sind implementiert. Noch offen sind reale Crash-Injection über alle Datei-/SQLite-Grenzen, vollständige Datenlebenszyklus- und Geräteabnahmen sowie die messbare Performance-Abnahme unter realer Aufnahme.
 
 ## Änderungen seit der ersten Aufnahme
 
@@ -116,54 +116,55 @@ Die neuen Modelle werden als bestehende Produktfunktion geschützt. Architektura
 
 | Bereich | Vorhandener Aufbau | Bewertung |
 | --- | --- | --- |
-| macOS Oberfläche und App-Zustand | SwiftUI/Menu-Bar-App in `apps/macos/AppShell`; `MacAppState` bindet Einstellungen, Controller, Lifecycle und Laufzeit zusammen | Funktionsfähig, aber übergroße Zustands- und Kompositionsdatei erschwert Änderungen und isolierte Verträge |
-| Laufzeit | `DictationRuntime` koordiniert Start, Aufnahme, Streaming, ASR, Textaufbereitung, AI-Aufruf, Einfügen, Fehler und Cleanup | Hauptkopplung; Live- und Finalize-Verhalten sind nicht als getrennte, persistente Pipelines modelliert |
-| Fachmodule | SwiftPM-Ziele für ASR, Audio, Session, Snippets, AI-Textverarbeitung, Textziel und Capability-Profiling | Gute Basis; vorhandene Protokolle weiterverwenden, neue Grenzen nur dort einführen, wo Ownership oder Verträge fehlen |
-| Native ASR | `FluidASRMac` implementiert Phonon-2 und Parakeet Redux über FluidAudio | Adaptergrenze ist vorhanden; Erstellung, Prepare und Fehlerbindung sind noch in der AppShell verankert |
+| macOS Oberfläche und App-Zustand | SwiftUI/Menu-Bar-App in `apps/macos/AppShell`; `MacAppState` komponiert Controller, Lifecycle und veröffentlichte UI-Zustände | Controller und Facades kapseln mehrere Fähigkeiten; die große Composition- und Präsentationsdatei bleibt zu verkleinern |
+| Laufzeit | `DictationRuntime` verbindet Start/Stop, Sessionzustand, Capture, Audiojournal, ASR und Zustellung; `FinalizeAudioCoordinator`, `DictationReprocessingCoordinator`, `LiveInsertionCoordinator` und weitere Helfer besitzen Teilverantwortungen | Drei feste Live-, Finalize- und Reprocess-Pfade sowie dauerhafte Jobs sind vorhanden; Sessionkoordination und Zustellung bleiben teilweise gekoppelt |
+| Fachmodule | SwiftPM-Ziele für ASR, Audio, Session, Snippets, AI-Textverarbeitung, Textziel, Capability-Profiling und SQLite-Persistenz | Gute Basis; weitere Grenzen nur für eigenständige Ownership, Nebenläufigkeit oder nachweisbare Tests einführen |
+| Native ASR | `ASRCore` definiert den neutralen Engine-Vertrag; `FluidASRMac` implementiert Phonon-2 und Parakeet Redux über FluidAudio, weitere Engines sind Adapter | Modellvorbereitung und Engine-Lifecycle liegen im `SpeechRecognitionRuntimeController`; reale Modellmatrix und Hardwaremessungen bleiben offen |
 | iOS | Host-App und Keyboard-Extension mit App-Group-Sharing | Separater Produktpfad; in diesem Refactor nur Deployment-/Shared-Core-Kompatibilität beachten |
-| Konfiguration | überwiegend `UserDefaults`, teils codierte JSON-Werte; API-Secrets im separaten Keychain-Pfad | Nutzerpräferenzen sind persistent, aber kein unveränderlicher Snapshot eines konkreten Laufs |
+| Konfiguration | `MacAppPreferencesStore` bündelt Präferenzschlüssel und Speicherung; API-Secrets liegen getrennt im Keychain; jeder Job erhält einen geheimnisfreien Konfigurationssnapshot | Präferenzänderungen gelten für neue Jobs; Wiederverarbeitung verwendet den gespeicherten Snapshot und erzeugt eine neue Ergebnisrevision |
 
-Der Produktvertrag setzt macOS 26. `apps/macos/WisprLocalMac/project.yml` und die SwiftPM-Plattformdefinition müssen damit abgeglichen werden; die Mindestversion gemeinsamer iOS-Pakete bleibt separat und darf nicht durch macOS-Frameworks angehoben werden.
+Der Produktvertrag setzt macOS 26. XcodeGen-Projekt und SwiftPM-Plattformdefinition setzen dies im aktuellen Stand konsistent um; iOS-Host-App und Keyboard-Extension behalten ihr separates Deployment-Ziel. Gemeinsame Pakete dürfen keine macOS-Framework-Abhängigkeit übernehmen.
 
 ## Persistenzvertrag heute
 
 | Daten | Aktueller Speicher / Lebensdauer | Konsequenz |
 | --- | --- | --- |
-| Einstellungen | `UserDefaults`; komplexe Provider-/Override-Werte teils JSON-codiert | Einstellungen können zwischen Läufen geändert werden; ein laufender Job friert sie nicht dauerhaft ein |
+| Einstellungen | `UserDefaults` über `MacAppPreferencesStore`; Provider-/Override-Werte bleiben kompatibel serialisiert | Für jeden neuen Job wird die wirksame, geheimnisfreie Konfiguration versioniert gespeichert; laufende und gespeicherte Versuche ändern sich nicht durch neue Einstellungen |
 | API-Schlüssel | macOS Keychain | Richtige Trennung von Secrets und normaler Konfiguration; Job-Snapshots dürfen keine Schlüssel enthalten |
-| Transcript-History | `Application Support/WisprLocal/transcript-history.json`; atomarer, gehärteter Schreibpfad; begrenzte Anzahl und wählbare Retention | Enthält fertige Transkripte, aber weder Audio noch Zwischenstände oder Schrittstatus |
-| Snippets/Wörterbuch | separate lokale JSON-Dateien mit gehärteter Persistenz | Einzelne Speicherverträge ohne gemeinsamen Migrations- oder Löschkoordinator |
+| Jobs, Versuche und Transcript-History | SQLite unter Application Support; versionierte Migrationen, transaktionale Zustandsübergänge und Ergebnisrevisionen; Legacy-JSON wird geprüft und einmalig migriert | SQLite ist die maßgebliche Job-/History-Projektion. Migrationspfade für ältere SQLite-Versionen und beschädigte Bestände brauchen noch umfassendere Abnahme |
+| Aufnahmeaudio | separates 16-kHz-Mono-Float32-Journal mit bestätigtem Sample-Checkpoint in der Versuchsmetadatenzeile | Nur bis zum letzten bestätigten Checkpoint gilt Audio als gesichert; Datei und Metadaten werden nicht als gemeinsame atomare Transaktion behandelt |
+| Snippets/Wörterbuch | separate lokale JSON-Stores; ihre Verträge werden nicht allein wegen der Jobdatenbank migriert | Diese Speicher bleiben eigenständig und müssen bei Export/Löschung weiterhin explizit geprüft werden |
 | Audit-/Debug-Logs | lokale Dateien mit Rotation bzw. Diagnosefunktionen | Kein Job-Ledger; Logs sind keine zuverlässige Quelle für Recovery |
-| Sessionzustand | `SessionCore` enthält die getestete `TranscriptionSessionStateMachine`; die Runtime verwendet sie inzwischen über `SynchronizedSessionState` für Übergänge und Snapshots | In-Memory-Zustand ist vereinheitlicht und synchronisiert; Actor-Koordinator, dauerhafte Recovery und Trennung weiterer Runtime-Statusfelder stehen noch aus |
-| Audio | Audio-Chunks gehen während der Aufnahme in den Streaming-/ASR-Pfad; finale WAV-Erzeugung materialisiert Samples in einer Datei | Kein dauerhaftes Audioartefakt oder bestätigter Chunk-Checkpoint für Reprocessing ist im Diktatvertrag sichtbar |
+| Sessionzustand | `SynchronizedSessionState` serialisiert Zugriffe auf `TranscriptionSessionStateMachine`; dauerhafte Job-/Versuchszustände liegen in SQLite | Sessionübergänge sind die Runtime-Wahrheit; Zustand und Job-Ledger bleiben getrennte Verträge und müssen an Fehler-/Recovery-Grenzen zusammengehalten werden |
+| Retention und Löschung | Audio-Retention kann „nach Verarbeitung“, sieben Tage, 30 Tage oder dauerhaft sein; Joblöschung markiert SQLite-Status und setzt Artefaktbereinigung fort | Joblöschung und Audio-Retention unterscheiden sich; vollständige Fehler-, Export-, Diagnose- und Uninstaller-Abnahme bleibt erforderlich |
 
-History-Löschen entfernt Einträge aus der JSON-Datei. Da der aktuelle Vertrag keine Job-Artefakte daran bindet, ist dies konsistent für History, aber kein allgemeiner Löschvertrag für aufgenommene oder verarbeitete Jobs. Dateirechte und atomare Writes sind Schutzmaßnahmen, keine Verschlüsselung im Ruhezustand.
+History wird aus aktiven SQLite-Ergebnisrevisionen projiziert. Einzelne Löschungen erfassen den Job mit Versuchen und Ergebnisrevisionen; ausstehende Löschungen werden beim nächsten Start fortgesetzt. Dateirechte und atomare Writes schützen Integrität und Dateizugriff, sind aber keine Verschlüsselung im Ruhezustand. Die Prüfung aller Löschpfade und fehlgeschlagener Dateibereinigung ist noch nicht abgeschlossen.
 
 ## Verarbeitung heute
 
-1. Start bindet Berechtigungen und fokussiertes Textziel, Session-Konfiguration, Audio-Capture und ASR.
-2. Live-Diktat verarbeitet fortlaufende Segmente, stabilisiert committed text und mutable tail, wendet Snippets und optional Live-AI an und aktualisiert die Einfügung.
-3. Finalize stoppt Audio/ASR, normalisiert den finalen Text, wendet Snippets, optional finale Chat Completion und Zustellung an.
-4. Erfolgreiche finale Transkripte gehen in die History. Fehler werden über Runtime-/UI-Diagnostik gemeldet und die Session bereinigt.
-5. Recovery nach einem Stop-Fehler versucht aktuell, verfügbaren Text aus dem laufenden Prozess zu retten. Das ist kein Neustart-resistenter Wiederaufnahmevertrag.
+1. Start löst Modell- und Sprachoptionen auf, speichert einen Job mit Einstellungssnapshot und öffnet das bestätigte Audiojournal, bevor laufende Verarbeitung beginnt.
+2. Live-Diktat reicht begrenzte normalisierte Chunks an die Runtime, stabilisiert bestätigten Text und veränderlichen Tail, wendet Snippets und optionale Live-AI an und aktualisiert die laufende Zustellung.
+3. Finalize wartet auf Live-ASR und Audio-Drain, verarbeitet das gespeicherte Float32-Audio dateibasiert, normalisiert Text, wendet Snippets und optionale finale Chat Completion an und sichert eine Ergebnisrevision.
+4. Erfolgreiche Ergebnisse erscheinen über die SQLite-History-Projektion. Fehler hinterlassen Job-/Versuchsstatus und bestätigte Artefakte für Recovery.
+5. Beim Neustart werden verwaiste Jobs als unterbrochen markiert. Nutzer können Audio-ASR oder ab einem gespeicherten ASR-Checkpoint die Textpipeline erneut ausführen; Wiederverarbeitung erzeugt eine neue Ergebnisrevision und stellt nicht automatisch zu.
 
 AI-Verarbeitung ist bereits sinnvoll als optionale Textnachbearbeitung gekapselt. `AIProcessingService` entscheidet, ob sie läuft, und erhält Rohtext-Fallback bei Fehlern. Diese Fähigkeit bleibt auf Chat Completion begrenzt; es gibt keinen Grund, jetzt Embedding-, Tool- oder Agenten-Abstraktionen vorzuziehen.
 
-## Qualität, Performance und Sicherheit
+## Qualität, Performance und Sicherheit im aktuellen Stand
 
 ### Wartbarkeit und Verträge
 
-- Zwei ~2.000-Zeilen-Dateien sind das größte Review- und Änderungsrisiko. Refactor entlang Verantwortlichkeiten und Verhalten, nicht durch mechanisches Aufteilen in viele Kleinstdateien.
+- Die beiden großen Dateien bleiben das wichtigste Review- und Änderungsrisiko (`MacAppState.swift`: 1.396 Zeilen; `DictationRuntime.swift`: 2.195 Zeilen im aktuellen Branch). Die nächsten Extraktionen müssen fachliche Ownership und Fehlerverträge schaffen, nicht nur Dateien verkleinern.
 - `MacAppState` verwendet injizierte Controller, Closure-Zugriffe und Laufzeit-Callbacks. Das erleichtert punktuelle Tests, macht aber Zuständigkeit und Fehlerweitergabe über Modulgrenzen schwer sichtbar.
-- Der Zustand einer Session und ihre Idempotenz-IDs leben nur im Speicher. Sie schützen nicht gegen Neustart, wiederholte Zustellung nach Recovery oder konkurrierende Speicherung.
-- Persistenzfehler bei History werden diagnostiziert; Präferenzspeicher verwenden an mehreren Stellen `try?`/Guard und können Fehler verschlucken. Im Refactor müssen kritische Job-/Artefaktfehler explizit, benutzerverständlich und diagnostizierbar sein.
+- Sessionzustand liegt im synchronisierten Speicherautomaten; dauerhafte Jobs und Versuche liegen getrennt in SQLite. Recovery verbindet beides beim Neustart, dennoch bleiben weitere Crash-Grenzen und genau-einmalige Zustellsemantik für externe Textfelder durch reale Abnahme zu bestätigen.
+- Kritische Job-/Audiofehler werden persistiert oder sichtbar diagnostiziert. Die Fehlerreaktion bei vollem Datenträger, Schreibschutz und abgebrochenem Cleanup muss über die vorhandenen Einzelfalltests hinaus end-to-end geprüft werden.
 
 ### Performance
 
-- Es gibt Capability-Profiling und Messwerte für finale Einfügung, jedoch keinen dokumentierten, vergleichbaren End-to-End-Baselinevertrag für Live, Finalize, AI und Recovery.
-- History wird als vollständiges Array-JSON gespeichert; dies ist für heutige begrenzte History einfach, aber kein geeignetes Job-Ledger für große, erneut zu verarbeitende Audiojobs.
-- WAV-Erzeugung konvertiert und puffert Samples vor dem atomaren Schreiben vollständig im Speicher. Für kurze Diktate ist das pragmatisch; lange Jobs brauchen Streaming-/Chunk-Artefakte statt eines zweiten vollständigen Audio-Puffers.
-- Vor struktureller Performance-Arbeit zuerst Stufenzeiten, Speicherhochpunkt und p50/p95 auf derselben Hardware für repräsentative kurze/lange Läufe aufnehmen. Keine Speichertechnologie allein aufgrund vermuteter Skalierungsprobleme einführen.
+- Vergleichbare lokale ASR-Kurzläufe für Phonon-2 und Parakeet Redux sind dokumentiert, aber sie bilden weder alle Modellfamilien noch die komplette App mit realer Mikrofonlast ab.
+- SQLite-Jobabfragen und Audiojournale vermeiden eine JSON-History als Job-Ledger. Die Aufnahmepuffer und Rückstände sind begrenzt; Peak-RAM, p50/p95 und Queue-Rückstand unter repräsentativer Live-/Finalize-Last müssen noch als vollständige App-Baseline gemessen werden.
+- Finale und wiederholte ASR nutzen blockweise Verarbeitung aus dem Float32-Audiojournal. Ein 30-Minuten-Lauf mit synthetischem TTS belegt Dauergrenzen für getestete Modelle, aber keine Erkennungsqualität oder Speichergrenzen auf realer Hardware.
+- Vor Integrationsabschluss sind gleiche Hardware, Modellrevision und Arbeitslast für Start, ersten Live-Text, Live-Rückstand, Stop bis Ergebnis/Zustellung, Peak-RAM und Modellfreigabe zu messen.
 
 ### Sicherheit und lokaler Datenfluss
 
@@ -196,20 +197,20 @@ Einstellungen wählen optionale Schritte beim Start. Ein Job hält einen version
 - Ein Verarbeitungsschritt darf idempotent wiederholt werden. Persistente Zustellung und externe UI-Einfügung sind getrennt: nach unklarem Insert-Ergebnis niemals automatisch erneut einfügen; erst Vorschau/Bestätigung.
 - Raw-Text bleibt bei optionalem AI-Fehler erhalten und sichtbar als Fallback. Remote-Aufruf ist im Job als externer Datenfluss erkennbar.
 
-### Speicherentscheidung als Vorbereitung
+### Speicherentscheidung
 
-Zuerst konkreten Umfang und Zugriffsmuster messen. Für ein dauerhaftes Job-Ledger ist eine kleine transaktionale SQLite-Metadatendatenbank plus separate, atomar verwaltete Audio-/Artefaktdateien eine passende Kandidatin. Sie ist eine Architekturentscheidung für #28 erst nach Prüfung von Backup, Migration, Korruptions-Recovery, macOS-Ziel und Fehlersemantik. Audiodaten und große Inhalte gehören nicht als BLOBs in die Metadatenbank. Repository-Protokolle sollen Dateiformat/SQLite aus Use Cases heraushalten, aber keine weitere generische Storage-Abstraktion einführen.
+Beschlossen und umgesetzt ist ein lokales SQLite-Job-Ledger mit separaten Audio-/Artefaktdateien und typisierten Repository-Verträgen. WAL, Checkpoints, Schema-Migrationen, Backup und Wiederherstellung sind implementiert; History-, Job-, Versuchs- und Ergebnisrevisionen teilen einen stabilen Inhalts-/Jobvertrag. Audio wird nicht als Datenbank-BLOB gespeichert. Die offene Abnahme umfasst reale Bestandsdaten, zusätzliche Crash-Punkte und die Fehlerfälle bei nicht verfügbarem oder vollem Datenträger. Ein generisches ORM oder eine Cloud-Synchronisierung gehören nicht zu diesem Umbau.
 
-## Vorgeschlagene Modulgrenzen
+## Modulgrenzen und verbleibende Trennung
 
 - **AppShell**: SwiftUI, Menüleisten-/Settings-Zustand, Berechtigungspräsentation, Composition Root. Delegiert Aktionen an Use Cases.
-- **Dictation orchestration**: Start/Stop und Auswahl der festen Pipeline, Fehlerübersetzung und Cancellation. Kein View-Code und keine direkte JSON-/SQLite-Logik.
-- **Session/Job domain**: unveränderliche Job-ID, Snapshot, Zustandsübergänge, Checkpoint-Regeln und Wiederholbarkeit in testbarem Core-Code.
+- **Dictation orchestration**: `DictationRuntime` und spezialisierte Koordinatoren wählen die festen Pipelinepfade und behandeln Cancellation. Die Orchestrierung bleibt derzeit in der macOS-AppShell und ist noch zu groß für eine klare Use-Case-Grenze.
+- **Session/Job domain**: `SessionCore` besitzt Zustandsübergänge; `JobPersistence` hält stabile Job-ID, Snapshot, Checkpoints, Migration und Ergebnisrevisionen. Der Abgleich zwischen flüchtigem Sessionautomaten und dauerhaftem Jobzustand bleibt ein wichtiger Integrationsvertrag.
 - **Capture/ASR/Transform**: bestehende Audio-, ASR-, Snippet-, Capability- und AI-Module bleiben Fähigkeiten. Sie erhalten konkrete Inputs und geben Artefakte/Ergebnisse zurück.
-- **Delivery**: Einfügen, Clipboard und Vorschau als separater, expliziter Abschluss. Keine automatische Wiederholung einer möglicherweise schon erfolgten Einfügung.
-- **Persistence**: Job-/Artefakt-Repositories und Migration/Retention/Löschung. Secrets bleiben bei Keychain-Services; Providerkatalog bleibt auf Text-Chat-Completion.
+- **Delivery**: macOS-spezifische Einfügung, Clipboard und Zielauflösung laufen über `TextTargetMac`-Dienste und Runtime-Koordination. Unklarer externer Einfügeausgang darf nach Recovery nicht automatisch wiederholt werden; vollständige manuelle Abnahme steht aus.
+- **Persistence**: Job-/Artefakt-Repositories und Migration/Retention/Löschung bestehen. Secrets bleiben bei Keychain-Services; der Providerkatalog bleibt auf Text-Chat-Completion begrenzt.
 
-Die neue Grenze ist gerechtfertigt, wenn sie einen konkreten Ownership- oder Lebenszyklusvertrag prüfbar macht. `MacAppState` und `DictationRuntime` werden dann schrittweise entlang dieser Grenzen verkleinert, bei gleichbleibendem bestehenden Nutzerverhalten.
+Die bestehenden Grenzen werden weiter ausgebaut, wenn sie einen konkreten Ownership- oder Lebenszyklusvertrag prüfbar machen. `MacAppState` und `DictationRuntime` bleiben offene Refactor-Ziele; jede Extraktion muss das bestehende Nutzerverhalten bewahren und durch die Verhaltensmatrix abgesichert sein.
 
 ## Unverhandelbarer Funktionserhalt
 
@@ -230,21 +231,17 @@ Die fallbezogene Matrix aus vorhandenem Testnachweis und noch erforderlichen Ger
 
 Die aktuelle Zielwahl wird zunächst charakterisiert: `FinalTranscriptDeliveryService` kann nach fehlgeschlagenem Live-Ziel ein neues Fokusziel auflösen. Die Dokumentation spricht teilweise von unveränderlicher Zielbindung. Dieser Widerspruch muss vor einer Verhaltensänderung entschieden werden; der Refactor darf ihn nicht still in die eine oder andere Richtung auflösen.
 
-## Konkrete technische Baustellen
+## Offene technische Baustellen
 
-| Befund im Quellstand | Auswirkung / erforderlicher Schnitt | Nachweis vor Abschluss |
+| Offener Befund im aktuellen Quellstand | Auswirkung / erforderlicher Schnitt | Nachweis vor Abschluss |
 | --- | --- | --- |
-| `WhisperEngine` wird auch von Fluid implementiert; `DictationRuntime` prüft konkrete Engine-Typen und bindet Fluid-Fehler gesondert | Neutraler ASR-Vertrag, Factory und einheitliche Ereignisse; Modellwahl aus der UI von Engine-Erzeugung trennen | Dieselben Vertragsszenarien mit Whisper, NeMo und Fluid |
-| Synchrone Modelllade-API, asynchrones Fluid-Vorwärmen außerhalb des Protokolls | Explizite asynchrone Prepare-/Run-/Cancel-/Release-Grenzen statt zusätzlicher Typprüfungen je Provider | Modellwechsel und Abbruch während Vorbereitung ohne verspätete Aktivierung |
-| `NSLock`, Dispatch-Queues, Tasks und `@unchecked Sendable` in derselben Runtime; synchrone Semaphore-Brücken in Whisper-Prozess-/Callback-Pfaden | Eigentümer für jeden veränderlichen Zustand bestimmen; verbleibende synchrone Brücken einzeln begründen oder asynchronisieren; Lifecycle zuerst serialisieren | kein blockierendes Warten auf MainActor/Audio-Pfad; keine alten Callbacks nach Sessionwechsel; Prozessabschluss und Callback-Lebensdauer bleiben korrekt |
-| `DictationRuntime` betrieb eigenes `AVAudioEngine`/Konverter-Handling neben `AudioCore` | Capture, Konvertierung, begrenzten Rückstau und Konverter-Tail in `AVAudioCaptureService` bündeln; Runtime konsumiert 16-kHz-Mono-Chunks | Paket-/Runtime-Tests bestehen; reale Aufnahme-, Permission-, Sleep/Wake- und Lastabnahme bleiben offen |
-| Fluid hält das Aufnahmeaudio in `samples`; Whisper ebenfalls mit modellabhängigen Limits | Dauerhaftes Audioartefakt, begrenzte Arbeitspuffer und backendbezogene Langlaufstrategie; Limits niemals still abschneiden | gemessene RAM-Grenze, vollständiges finales Transcript, nachvollziehbare Dauerfehler |
-| `TranscriptionSessionStateMachine` hat Tests, aber keine AppShell-Aufrufer; Runtime hält eigenen Sessionzustand | Core-Invarianten an die echte Laufzeit anbinden; eine autoritative Laufzustandsquelle plus dauerhafte Job-/Versuchszustände | Start/Stop/Cancel/Fehler/Neustart stimmen zwischen UI und Repository überein |
-| History mutiert UI-Zustand vor `save`; Speicherfehler bleiben Diagnosen | gespeicherten und nur flüchtigen Zustand unterscheidbar machen; kritische Persistenzfehler sichtbar | Disk-full-/Schreibschutzfall erzeugt keine falsche Speichern-/Löschbestätigung |
-| Smoke-Tests für echte native Modelle verlangen Umgebungsvariablen und überspringen ohne Fixtures | schneller CI-Vertragstest und bewusst gestartete echte Modellmatrix getrennt ausweisen | Bericht nennt ausgeführt/übersprungen pro Modell und Szenario |
-| Historische Release-/Sparkle-Annahmen bleiben in Issues und Werkzeugen neben dem aktuellen offenen DMG-Pfad | aktive, optionale und abgelöste Pfade kennzeichnen; erst nach Entscheid entfernen | aktueller Release-Pfad bleibt reproduzierbar; keine ungewollte Einstellung verschwindet |
+| AppShell und Runtime bleiben groß (`MacAppState.swift`: 1.396 Zeilen; `DictationRuntime.swift`: 2.195 Zeilen) | Weitere fachliche Koordinatoren und Use-Case-Grenzen herauslösen; gemeinsame Zustände nur bei klarer Ownership verschieben | Integrationsbuild und gesamte Verhaltensmatrix; Änderungen an Laufzeit-/Delivery-Semantik gesondert charakterisieren |
+| Datei- und SQLite-Checkpoint sind keine gemeinsame atomare Transaktion | Abbruchpunkte und Reparaturregeln an Journalöffnung, Audiowrite, Metadatencheckpoint, ASR-Checkpoint und Löschung abdecken | Prozess-Crash-Injection vor/nach den Grenzen mit Bestandsdaten und beschädigten Dateien |
+| Löschung, Retention, Diagnoseexport und Deinstallation haben getrennte Verantwortlichkeiten | Bestätigen, dass kein aktiver Writer gelöschte Dateien wiederherstellt und keine nicht vorgesehenen Nutzerdaten exportiert werden | Schreibschutz-/Datenträger-voll-Fälle, Retention, Jobverwerfen, Export und Uninstaller-End-to-End |
+| Modellmessungen decken lokale synthetische Kurz-/Langläufe ab, aber nicht die komplette App mit realer Mikrofonaufnahme | Speicherhochpunkt und Queue-Rückstand über Modellfamilien und Live-/Finalize-Wege messen; keine stillen Modell-Limits einführen | Repräsentative echte Sprachdaten und Mikrofonläufe auf unterstützter Hardware mit p50/p95/Peak-RAM |
+| Delivery aus Recovery sowie Fokuswechsel und unklarer Einfügeausgang brauchen reale Abnahme | Ergebnis sichern, aber nach Recovery keine möglicherweise doppelte externe Einfügung auslösen | Manuelle Matrix mit TextEdit, Notes, VS Code und Browserfeldern, einschließlich Fokuswechsel/Clipboard-Restore/Auto-Send |
 
-Die Tabelle belegt Code-Strukturen und Testbedingungen, keine gemessenen Deadlocks, Performance-Regressionswerte oder bereits reproduzierten Datenverluste.
+Die offenen Punkte und vorhandenen Testverweise werden in [architecture-baseline.md](architecture-baseline.md) konkreter nachgeführt. Die Tabelle belegt keine reproduzierten Datenverluste, Performance-Regressionen oder erfolgreichen Geräteabnahmen, sofern sie dort nicht ausdrücklich mit Messdaten dokumentiert sind.
 
 ## Architekturentscheidungen vor der Implementierung
 
