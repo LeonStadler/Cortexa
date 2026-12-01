@@ -1691,7 +1691,6 @@ final class MacAppState: ObservableObject {
 }
 
 extension DictationRuntime: DictationRuntimeControlling {}
-extension DictationRuntime: DictationReprocessingControlling {}
 
 extension GlobalHotkeyManager: GlobalHotkeyRegistering {}
 

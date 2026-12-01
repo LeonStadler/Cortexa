@@ -23,7 +23,8 @@ final class DictationReprocessingPriorityTests: XCTestCase {
                 failureReported.fulfill()
             }
         }
-        let background = Task { try await runtime.reprocessDictation(jobID: UUID()) }
+        let reprocessor = runtime.makeReprocessingController()
+        let background = Task { try await reprocessor.reprocessDictation(jobID: UUID()) }
         await fulfillment(of: [started], timeout: 2)
 
         await runtime.start(options: makeStartOptions())
@@ -58,13 +59,14 @@ final class DictationReprocessingPriorityTests: XCTestCase {
             permissionRequested.fulfill()
             return false
         })
-        let background = Task { try await runtime.reprocessDictation(jobID: UUID()) }
+        let reprocessor = runtime.makeReprocessingController()
+        let background = Task { try await reprocessor.reprocessDictation(jobID: UUID()) }
         await fulfillment(of: [started], timeout: 2)
 
         await runtime.start(options: makeStartOptions())
         await fulfillment(of: [cancelled], timeout: 2)
         do {
-            try await runtime.reprocessDictation(jobID: UUID())
+            try await reprocessor.reprocessDictation(jobID: UUID())
             XCTFail("A second background job must not start while dictation is reserved.")
         } catch {
             // The foreground reservation and the still draining job both prevent this.

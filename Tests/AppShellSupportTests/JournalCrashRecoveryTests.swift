@@ -64,7 +64,7 @@ final class JournalCrashRecoveryTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(recoverable.first).hasConfirmedAudio)
         XCTAssertTrue(try XCTUnwrap(recoverable.first).canReprocessText)
 
-        try await runtime.reprocessDictation(jobID: jobID)
+        try await runtime.makeReprocessingController().reprocessDictation(jobID: jobID)
         await fulfillment(of: [recoveredTranscript], timeout: 2)
         let revisions = try repository.resultRevisions(jobID: jobID)
         XCTAssertEqual(revisions.count, 2)
@@ -141,7 +141,7 @@ final class JournalCrashRecoveryTests: XCTestCase {
         XCTAssertFalse(recoverable.hasConfirmedAudio)
         XCTAssertTrue(recoverable.canResumeTextProcessing)
 
-        try await runtime.reprocessDictation(jobID: jobID)
+        try await runtime.makeReprocessingController().reprocessDictation(jobID: jobID)
         await fulfillment(of: [publishedResult], timeout: 2)
 
         let revisions = try repository.resultRevisions(jobID: jobID)

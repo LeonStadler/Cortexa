@@ -641,7 +641,15 @@ final class DictationRuntime: @unchecked Sendable {
         return try durableJobCoordinator.cleanupOrphanedAudioArtifacts()
     }
 
-    func reprocessDictation(jobID: UUID) async throws {
+    func makeReprocessingController() -> DictationReprocessingController {
+        DictationReprocessingController(
+            coordinator: reprocessingCoordinator,
+            admit: { jobID in
+                self.startReprocessingIfAllowed(jobID: jobID)
+            })
+    }
+
+    private func startReprocessingIfAllowed(jobID: UUID) -> Task<Void, Error>? {
         let task = withSessionLock { () -> Task<Void, Error>? in
             let session = sessionState.snapshot()
             guard !audioArtifactCleanupInProgress,
@@ -652,10 +660,7 @@ final class DictationRuntime: @unchecked Sendable {
             }
             return reprocessingCoordinator.start(jobID: jobID)
         }
-        guard let task else {
-            throw JobPersistenceError.invalidData("Ein anderes Diktat oder eine Wiederverarbeitung läuft bereits.")
-        }
-        try await reprocessingCoordinator.waitForCompletion(of: task)
+        return task
     }
 
     private func applyAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {

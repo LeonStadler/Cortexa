@@ -89,8 +89,11 @@ final class AppShellCharacterizationTests: XCTestCase {
         let composition = DictationRuntimeFactory.make(storageRootDirectory: storageRoot)
 
         XCTAssertFalse(composition.runtime is DictationJobPersistenceControlling)
+        XCTAssertFalse(composition.runtime is DictationReprocessingControlling)
         XCTAssertTrue(composition.jobs is DictationJobPersistenceAdapter)
         XCTAssertFalse(composition.jobs === composition.runtime)
+        XCTAssertTrue(composition.reprocessor is DictationReprocessingController)
+        XCTAssertFalse(composition.reprocessor === composition.runtime)
     }
 
     func testRequestAccessibilityAccessPromptsWithoutOpeningSettingsWhenDenied() async throws {

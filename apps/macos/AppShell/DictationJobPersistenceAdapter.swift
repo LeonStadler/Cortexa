@@ -75,6 +75,6 @@ enum DictationRuntimeFactory {
         return DictationRuntimeComposition(
             runtime: runtime,
             jobs: runtime.makeJobPersistenceAdapter(),
-            reprocessor: runtime)
+            reprocessor: runtime.makeReprocessingController())
     }
 }
