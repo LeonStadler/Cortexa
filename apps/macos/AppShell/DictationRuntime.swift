@@ -67,6 +67,43 @@ final class DictationRuntime: @unchecked Sendable {
     private let focusedTextTargetService = FocusedTextTargetService()
     private let streamingTextInsertionService = StreamingTextInsertionService()
     private let finalTranscriptDeliveryService = FinalTranscriptDeliveryService()
+    private let textDeliveryAdapterLock = NSLock()
+    private var storedTextDeliveryAdapter: DictationTextDeliveryAdapter?
+    private var textDeliveryAdapter: DictationTextDeliveryAdapter {
+        textDeliveryAdapterLock.lock()
+        defer { textDeliveryAdapterLock.unlock() }
+        if let storedTextDeliveryAdapter { return storedTextDeliveryAdapter }
+        let adapter = DictationTextDeliveryAdapter(
+            focusedTargetService: focusedTextTargetService,
+            insertionService: streamingTextInsertionService,
+            finalDeliveryService: finalTranscriptDeliveryService,
+            liveDeliveryCoordinator: liveTextDeliveryCoordinator,
+            currentOptions: { [weak self] in
+                guard let self else { return nil }
+                return self.withSessionLock { self.currentOptions }
+            },
+            setWaitingForInsertionTarget: { [weak self] value in
+                guard let self else { return }
+                self.withSessionLock {
+                    self.liveTextDeliveryCoordinator.setWaitingForTarget(value)
+                }
+            },
+            updateLiveTarget: { [weak self] target in
+                guard let self else { return }
+                self.withSessionLock {
+                    self.liveTextDeliveryCoordinator.updateTarget(target)
+                }
+            },
+            copyTranscriptToClipboard: { [weak self] text in
+                guard let self else { return }
+                self.adapters.copyTranscriptToClipboard(text)
+            },
+            isAccessibilityTrusted: { AccessibilityTrust.isClientProcessTrusted() },
+            publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
+            publishDebug: { [weak self] message in self?.publishDebug(message) })
+        storedTextDeliveryAdapter = adapter
+        return adapter
+    }
     private let sessionJobStore: any DictationSessionJobStoring
     private let audioJournalStore: any DictationAudioJournalControlling
     let jobMaintenanceStore: any DictationJobMaintenanceStoring
@@ -527,8 +564,6 @@ final class DictationRuntime: @unchecked Sendable {
             await self.enqueueLivePatchInsertion(result)
         })
     private var accessibilityPermissionGranted = false
-    private let pendingInsertionTimeoutNanoseconds: UInt64 = 5_000_000_000
-    private let pendingInsertionPollNanoseconds: UInt64 = 150_000_000
 
     private let reprocessingOperation: (@Sendable (UUID) async throws -> Void)?
     private let microphonePermissionOperation: (@Sendable () async -> Bool)?
@@ -1363,76 +1398,15 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func captureFocusedTextTarget() throws -> LockedTextTarget {
-        try focusedTextTargetService.captureFocusedTextTarget()
-    }
-
-    private func refreshLockedTextTarget(_ target: LockedTextTarget) throws -> LockedTextTarget {
-        try focusedTextTargetService.refreshLockedTextTarget(target)
+        try textDeliveryAdapter.captureFocusedTextTarget()
     }
 
     private func resolveAvailableTextTarget() -> LockedTextTarget? {
-        focusedTextTargetService.resolveAvailableTextTarget(
-            currentTarget: liveTextDeliveryCoordinator.state.target,
-            captureFocusedTextTarget: { try self.captureFocusedTextTarget() },
-            captureFocusedTargetForPasteFallback: {
-                self.focusedTextTargetService.captureFocusedTargetForPasteFallback()
-            },
-            refreshLockedTextTarget: { try self.refreshLockedTextTarget($0) }
-        )
-    }
-
-    private func waitForAvailableTextTarget(timeoutNanoseconds: UInt64) async -> LockedTextTarget? {
-        await focusedTextTargetService.waitForAvailableTextTarget(
-            timeoutNanoseconds: timeoutNanoseconds,
-            pollNanoseconds: pendingInsertionPollNanoseconds,
-            resolveAvailableTextTarget: { self.resolveAvailableTextTarget() }
-        )
+        textDeliveryAdapter.resolveAvailableTextTarget()
     }
 
     private func deliverFinalText(_ finalText: String) async -> FinalTranscriptDeliveryOutcome {
-        let currentOptions = withSessionLock { self.currentOptions }
-        let activeStreamingTarget = liveTextDeliveryCoordinator.state.target
-        return await finalTranscriptDeliveryService.deliverFinalText(
-            finalText,
-            currentOptions: currentOptions,
-            activeStreamingTarget: activeStreamingTarget,
-            isAccessibilityTrusted: { AccessibilityTrust.isClientProcessTrusted() },
-            resolveAvailableTextTarget: {
-                self.resolveAvailableTextTarget()
-            },
-            waitForAvailableTextTarget: { timeout in
-                await self.waitForAvailableTextTarget(timeoutNanoseconds: timeout)
-            },
-            setWaitingForInsertionTarget: { value in
-                self.withSessionLock {
-                    self.liveTextDeliveryCoordinator.setWaitingForTarget(value)
-                }
-            },
-            copyTranscriptToClipboard: { text in
-                self.copyTranscriptToClipboard(text)
-            },
-            insertFinalText: { text, target, options, allowFallbackPaste in
-                try self.insertFinalText(
-                    text, into: target, options: options, allowFallbackPaste: allowFallbackPaste)
-            },
-            replaceLiveText: { text, target, options, allowFallbackPaste in
-                try self.replaceLiveTextWithFinalResult(
-                    text, in: target, options: options, allowFallbackPaste: allowFallbackPaste)
-            },
-            publishDiagnostic: { value in
-                self.publishDiagnostic(value)
-            },
-            publishFinalDeliveryMetrics: { metrics in
-                self.publishFinalDeliveryMetrics(metrics)
-            },
-            pendingInsertionTimeoutNanoseconds: pendingInsertionTimeoutNanoseconds
-        )
-    }
-
-    private func publishFinalDeliveryMetrics(_ metrics: FinalInsertionMetrics) {
-        publishDebug(
-            "dictation.final_delivery path=\(metrics.path) clipboardRestored=\(metrics.clipboardRestored) autoSent=\(metrics.autoSent)"
-        )
+        await textDeliveryAdapter.deliverFinalText(finalText)
     }
 
     private func schedulePendingStreamingInsertionIfNeeded() {
@@ -1450,7 +1424,7 @@ final class DictationRuntime: @unchecked Sendable {
         guard let sessionID else { return }
         pendingStreamingInsertionCoordinator.schedule(
             sessionID: sessionID,
-            pollNanoseconds: pendingInsertionPollNanoseconds,
+            pollNanoseconds: DictationTextDeliveryAdapter.pendingInsertionPollNanoseconds,
             shouldContinue: { [weak self] expectedSessionID in
                 guard let self else { return false }
                 return self.withSessionLock {
@@ -1520,88 +1494,6 @@ final class DictationRuntime: @unchecked Sendable {
         return finalTranscriptAcceptancePolicy.shouldDiscard(text, speechActivity: speechSnapshot)
     }
 
-    private func replaceInsertedText(
-        _ text: String,
-        in lockedTarget: LockedTextTarget,
-        allowFallbackPaste: Bool,
-        preservingPrefixLength: Int = 0
-    ) throws -> (path: String, clipboardRestored: Bool) {
-        let restoreClipboardAfterPaste = withSessionLock {
-            currentOptions?.restoreClipboardAfterPaste ?? true
-        }
-        return try streamingTextInsertionService.replaceInsertedText(
-            text,
-            in: lockedTarget,
-            allowFallbackPaste: allowFallbackPaste,
-            preservingPrefixLength: preservingPrefixLength,
-            restoreClipboardAfterPaste: restoreClipboardAfterPaste
-        ) { updatedTarget in
-            self.withSessionLock {
-                self.liveTextDeliveryCoordinator.updateTarget(updatedTarget)
-            }
-        }
-    }
-
-    private func pasteIntoFallbackTarget(_ target: LockedTextTarget, text: String) throws -> Bool {
-        try streamingTextInsertionService.pasteIntoFallbackTarget(
-            target,
-            text: text,
-            restoreClipboard: withSessionLock { currentOptions?.restoreClipboardAfterPaste ?? true }
-        )
-    }
-
-    private func pasteIntoFallbackTarget(
-        _ target: LockedTextTarget, text: String, restoreClipboard: Bool
-    ) throws -> Bool {
-        try streamingTextInsertionService.pasteIntoFallbackTarget(
-            target,
-            text: text,
-            restoreClipboard: restoreClipboard
-        )
-    }
-
-    private func insertFinalText(
-        _ text: String,
-        into lockedTarget: LockedTextTarget,
-        options: DictationStartOptions,
-        allowFallbackPaste: Bool
-    ) throws -> FinalInsertionMetrics {
-        try streamingTextInsertionService.insertFinalText(
-            text,
-            into: lockedTarget,
-            options: options,
-            allowFallbackPaste: allowFallbackPaste,
-            onTargetUpdated: { updatedTarget in
-                self.withSessionLock {
-                    self.liveTextDeliveryCoordinator.updateTarget(updatedTarget)
-                }
-            }
-        )
-    }
-
-    private func replaceLiveTextWithFinalResult(
-        _ text: String,
-        in lockedTarget: LockedTextTarget,
-        options: DictationStartOptions,
-        allowFallbackPaste: Bool
-    ) throws -> FinalInsertionMetrics {
-        let insertion = try replaceInsertedText(
-            text,
-            in: lockedTarget,
-            allowFallbackPaste: allowFallbackPaste
-        )
-        var autoSent = false
-        if options.autoSendAfterPaste {
-            try sendReturnKey()
-            autoSent = true
-        }
-        return FinalInsertionMetrics(
-            path: insertion.path,
-            clipboardRestored: insertion.clipboardRestored,
-            autoSent: autoSent
-        )
-    }
-
     private func makeLiveTextDeliveryOperations() -> LiveTextDeliveryOperations {
         LiveTextDeliveryOperations(
             resolveAvailableTarget: { [weak self] in
@@ -1609,7 +1501,7 @@ final class DictationRuntime: @unchecked Sendable {
             },
             insertText: { [weak self] text, target, allowFallbackPaste, preservingPrefixLength in
                 guard let self else { throw CancellationError() }
-                return try self.insertLiveText(
+                return try self.textDeliveryAdapter.insertLiveText(
                     text,
                     into: target,
                     allowFallbackPaste: allowFallbackPaste,
@@ -1630,38 +1522,6 @@ final class DictationRuntime: @unchecked Sendable {
             abortSession: { [weak self] reason in
                 Task { await self?.abortSession(reason: reason) }
             })
-    }
-
-    private func insertLiveText(
-        _ text: String,
-        into target: LockedTextTarget,
-        allowFallbackPaste: Bool,
-        preservingPrefixLength: Int
-    ) throws -> LockedTextTarget {
-        let restoreClipboardAfterPaste = withSessionLock {
-            currentOptions?.restoreClipboardAfterPaste ?? true
-        }
-        var updatedTarget = target
-        _ = try streamingTextInsertionService.replaceInsertedText(
-            text,
-            in: target,
-            allowFallbackPaste: allowFallbackPaste,
-            preservingPrefixLength: preservingPrefixLength,
-            restoreClipboardAfterPaste: restoreClipboardAfterPaste,
-            onTargetUpdated: { updatedTarget = $0 })
-        return updatedTarget
-    }
-
-    private func simulateKeyboardInsertion(_ text: String, into target: LockedTextTarget) throws {
-        try streamingTextInsertionService.simulateKeyboardInsertion(text, into: target)
-    }
-
-    private func sendReturnKey() throws {
-        try streamingTextInsertionService.sendReturnKey()
-    }
-
-    private func copyTranscriptToClipboard(_ text: String) {
-        adapters.copyTranscriptToClipboard(text)
     }
 
     private func configureEngine(
