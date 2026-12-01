@@ -11,14 +11,16 @@ actor DictationStartTaskCoordinator {
         }
     }
 
-    func task(for sessionID: UUID) -> Task<Void, Never>? {
-        tasksBySessionID[sessionID]
+    func cancelTask(for sessionID: UUID) -> Bool {
+        guard let task = tasksBySessionID[sessionID] else { return false }
+        task.cancel()
+        return true
     }
 
-    func cancelTask(for sessionID: UUID) -> Task<Void, Never>? {
-        let task = tasksBySessionID[sessionID]
-        task?.cancel()
-        return task
+    func waitForTask(for sessionID: UUID) async {
+        guard let task = tasksBySessionID[sessionID] else { return }
+        await task.value
+        removeTask(for: sessionID)
     }
 
     private func removeTask(for sessionID: UUID) {

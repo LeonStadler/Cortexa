@@ -967,7 +967,7 @@ final class DictationRuntime: @unchecked Sendable {
                 await cancelActiveSession(sessionID: sessionID)
             }
             if let sessionID = snapshot.sessionID {
-                await startTaskCoordinator.task(for: sessionID)?.value
+                await startTaskCoordinator.waitForTask(for: sessionID)
             }
         }
         await waitForJournalFinish()
@@ -986,7 +986,7 @@ final class DictationRuntime: @unchecked Sendable {
                 await cancelActiveSession(sessionID: sessionID)
             }
             if let sessionID = snapshot.sessionID {
-                await startTaskCoordinator.task(for: sessionID)?.value
+                await startTaskCoordinator.waitForTask(for: sessionID)
             }
         }
         await waitForJournalFinish()
@@ -1001,7 +1001,7 @@ final class DictationRuntime: @unchecked Sendable {
         guard accepted else { return }
         invalidateLiveInsertionTasks()
         drainLiveInsertionQueue()
-        let pendingStartTask = await startTaskCoordinator.cancelTask(for: sessionID)
+        let hadStartTask = await startTaskCoordinator.cancelTask(for: sessionID)
         speechRuntimeController.currentEngine().cancelStreaming()
         do {
             try updateDurableState(
@@ -1025,7 +1025,7 @@ final class DictationRuntime: @unchecked Sendable {
         } catch {
             publishDiagnostic("Gesichertes Audio konnte nicht vollständig geschrieben werden: \(error.localizedDescription)")
         }
-        if cleanupSession(sessionID: sessionID), pendingStartTask == nil {
+        if cleanupSession(sessionID: sessionID), !hadStartTask {
             finishJournalAndClearSession(sessionID: sessionID)
         }
     }
@@ -2353,7 +2353,7 @@ final class DictationRuntime: @unchecked Sendable {
             _ = sessionCleanupGate.release(sessionID: sessionID)
             return false
         }
-        Task { await startTaskCoordinator.cancelTask(for: sessionID) }
+        Task { _ = await startTaskCoordinator.cancelTask(for: sessionID) }
         tasksToCancel.0?.cancel()
         notifyLiveCoordinatorOfInvalidation(before: tasksToCancel.1)
         audioPreprocessor.reset()
