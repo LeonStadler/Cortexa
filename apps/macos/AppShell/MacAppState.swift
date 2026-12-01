@@ -777,9 +777,102 @@ final class MacAppState: ObservableObject {
     private var operationalRefreshCoordinator: AppOperationalRefreshCoordinator!
     var sessionEntryController: SessionEntryController!
     private var transcriptHistoryController: TranscriptHistoryController!
-    private var diagnosticsController: DiagnosticsController!
-    private var snippetController: SnippetController!
-    var aiProviderController: AIProviderController!
+    private lazy var diagnosticsController = DiagnosticsController(
+        auditLogger: auditLogger,
+        debugLogger: debugLogger,
+        currentRecordingStatus: { [weak self] in
+            self?.recordingStatus ?? "Idle"
+        },
+        currentPermissionSummary: { [weak self] in
+            self?.permissionSummary ?? ""
+        },
+        currentCapabilitySummary: { [weak self] in
+            self?.capabilitySummary ?? ""
+        },
+        currentUpdaterStatusText: { [weak self] in
+            self?.updaterStatusText ?? ""
+        },
+        currentDebugModeEnabled: { [weak self] in
+            self?.debugModeEnabled ?? false
+        },
+        currentDiagnosticsText: { [weak self] in
+            self?.diagnosticsText ?? ""
+        },
+        currentDebugLogText: { [weak self] in
+            self?.debugLogText ?? ""
+        },
+        setDiagnosticsText: { [weak self] value in
+            self?.diagnosticsText = value
+        },
+        setDebugLogText: { [weak self] value in
+            self?.debugLogText = value
+        }
+    )
+    private lazy var snippetController = SnippetController(
+        snippetStore: snippetStore,
+        currentSnippetRules: { [weak self] in
+            self?.snippetRules ?? []
+        },
+        setSnippetRules: { [weak self] rules in
+            self?.snippetRules = rules
+        },
+        currentSelectedLanguageLocaleIdentifier: { [weak self] in
+            self?.selectedLanguage.locale.identifier
+                ?? DictationLanguage.german.locale.identifier
+        },
+        appendDiagnostic: { [weak self] line in
+            self?.appendDiagnostic(line)
+        },
+        appendAudit: { [weak self] line in
+            self?.appendAudit(line)
+        }
+    )
+    lazy var aiProviderController = AIProviderController(
+        aiRemoteProviderSecretStore: aiRemoteProviderSecretStore,
+        dictationRuntime: dictationRuntime,
+        currentRemoteProviders: { [weak self] in
+            self?.remoteProviders ?? []
+        },
+        setRemoteProviders: { [weak self] providers in
+            self?.remoteProviders = providers
+        },
+        currentSelectedRemoteProviderID: { [weak self] in
+            self?.selectedRemoteProviderID
+        },
+        setSelectedRemoteProviderID: { [weak self] providerID in
+            self?.selectedRemoteProviderID = providerID
+        },
+        currentRemoteProviderAPIKeyDraft: { [weak self] in
+            self?.remoteProviderAPIKeyDraft ?? ""
+        },
+        setRemoteProviderAPIKeyDraft: { [weak self] apiKey in
+            self?.remoteProviderAPIKeyDraft = apiKey
+        },
+        currentSelectedAIModelID: { [weak self] in
+            self?.selectedAIModelID
+        },
+        setSelectedAIModelID: { [weak self] modelID in
+            self?.selectedAIModelID = modelID
+        },
+        currentAIProcessingEnabled: { [weak self] in
+            self?.aiProcessingEnabled ?? false
+        },
+        setAIProcessingEnabled: { [weak self] isEnabled in
+            self?.aiProcessingEnabled = isEnabled
+        },
+        setAIModels: { [weak self] models in
+            self?.aiModels = models
+        },
+        persistRemoteProviders: { [weak self] in
+            self?.persistRemoteProviders()
+        },
+        appendDiagnostic: { [weak self] line in
+            self?.appendDiagnostic(line)
+        },
+        appendAudit: { [weak self] line in
+            self?.appendAudit(line)
+        }
+    )
     var speechModelController: SpeechModelController!
     private var dockPolicySettingsReopenWorkItem: DispatchWorkItem?
     var checkForUpdatesHandler: (() -> Void)?
@@ -970,38 +1063,6 @@ final class MacAppState: ObservableObject {
                 aiRemoteProviderSecretStore.loadAPIKey(providerID: $0)
             } ?? ""
 
-        self.diagnosticsController = DiagnosticsController(
-            auditLogger: self.auditLogger,
-            debugLogger: self.debugLogger,
-            currentRecordingStatus: { [weak self] in
-                self?.recordingStatus ?? "Idle"
-            },
-            currentPermissionSummary: { [weak self] in
-                self?.permissionSummary ?? ""
-            },
-            currentCapabilitySummary: { [weak self] in
-                self?.capabilitySummary ?? ""
-            },
-            currentUpdaterStatusText: { [weak self] in
-                self?.updaterStatusText ?? ""
-            },
-            currentDebugModeEnabled: { [weak self] in
-                self?.debugModeEnabled ?? false
-            },
-            currentDiagnosticsText: { [weak self] in
-                self?.diagnosticsText ?? ""
-            },
-            currentDebugLogText: { [weak self] in
-                self?.debugLogText ?? ""
-            },
-            setDiagnosticsText: { [weak self] value in
-                self?.diagnosticsText = value
-            },
-            setDebugLogText: { [weak self] value in
-                self?.debugLogText = value
-            }
-        )
-
         self.permissionCoordinator = PermissionCoordinator(
             permissionController: permissionController,
             dictationRuntime: self.dictationRuntime,
@@ -1186,73 +1247,6 @@ final class MacAppState: ObservableObject {
             },
             retireLegacyHistory: { [historyStore = self.historyStore] in
                 try historyStore.retireLegacyHistory()
-            },
-            appendDiagnostic: { [weak self] line in
-                self?.appendDiagnostic(line)
-            },
-            appendAudit: { [weak self] line in
-                self?.appendAudit(line)
-            }
-        )
-
-        self.snippetController = SnippetController(
-            snippetStore: self.snippetStore,
-            currentSnippetRules: { [weak self] in
-                self?.snippetRules ?? []
-            },
-            setSnippetRules: { [weak self] rules in
-                self?.snippetRules = rules
-            },
-            currentSelectedLanguageLocaleIdentifier: { [weak self] in
-                self?.selectedLanguage.locale.identifier
-                    ?? DictationLanguage.german.locale.identifier
-            },
-            appendDiagnostic: { [weak self] line in
-                self?.appendDiagnostic(line)
-            },
-            appendAudit: { [weak self] line in
-                self?.appendAudit(line)
-            }
-        )
-
-        self.aiProviderController = AIProviderController(
-            aiRemoteProviderSecretStore: aiRemoteProviderSecretStore,
-            dictationRuntime: self.dictationRuntime,
-            currentRemoteProviders: { [weak self] in
-                self?.remoteProviders ?? []
-            },
-            setRemoteProviders: { [weak self] providers in
-                self?.remoteProviders = providers
-            },
-            currentSelectedRemoteProviderID: { [weak self] in
-                self?.selectedRemoteProviderID
-            },
-            setSelectedRemoteProviderID: { [weak self] providerID in
-                self?.selectedRemoteProviderID = providerID
-            },
-            currentRemoteProviderAPIKeyDraft: { [weak self] in
-                self?.remoteProviderAPIKeyDraft ?? ""
-            },
-            setRemoteProviderAPIKeyDraft: { [weak self] apiKey in
-                self?.remoteProviderAPIKeyDraft = apiKey
-            },
-            currentSelectedAIModelID: { [weak self] in
-                self?.selectedAIModelID
-            },
-            setSelectedAIModelID: { [weak self] modelID in
-                self?.selectedAIModelID = modelID
-            },
-            currentAIProcessingEnabled: { [weak self] in
-                self?.aiProcessingEnabled ?? false
-            },
-            setAIProcessingEnabled: { [weak self] isEnabled in
-                self?.aiProcessingEnabled = isEnabled
-            },
-            setAIModels: { [weak self] models in
-                self?.aiModels = models
-            },
-            persistRemoteProviders: { [weak self] in
-                self?.persistRemoteProviders()
             },
             appendDiagnostic: { [weak self] line in
                 self?.appendDiagnostic(line)
