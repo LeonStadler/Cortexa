@@ -858,14 +858,21 @@ final class MacAppState: ObservableObject {
         self.userDefaults = userDefaults
         self.appConfiguration = configuration
         self.permissionController = permissionController
-        let resolvedRuntime = dictationRuntime ?? DictationRuntime(storageRootDirectory: storageRootDirectory)
+        let defaultComposition: DictationRuntimeComposition? = dictationRuntime == nil
+            ? DictationRuntimeFactory.make(storageRootDirectory: storageRootDirectory)
+            : nil
+        guard let resolvedRuntime = dictationRuntime ?? defaultComposition?.runtime else {
+            preconditionFailure("MacAppState requires a dictation runtime implementation.")
+        }
         self.dictationRuntime = resolvedRuntime
         guard let resolvedJobs = dictationJobs
+                ?? defaultComposition?.jobs
                 ?? resolvedRuntime as? DictationJobPersistenceControlling else {
             preconditionFailure("MacAppState requires a dictation job persistence implementation.")
         }
         self.dictationJobs = resolvedJobs
         guard let resolvedReprocessor = dictationReprocessor
+                ?? defaultComposition?.reprocessor
                 ?? resolvedRuntime as? DictationReprocessingControlling else {
             preconditionFailure("MacAppState requires a dictation reprocessing implementation.")
         }
@@ -1684,7 +1691,6 @@ final class MacAppState: ObservableObject {
 }
 
 extension DictationRuntime: DictationRuntimeControlling {}
-extension DictationRuntime: DictationJobPersistenceControlling {}
 extension DictationRuntime: DictationReprocessingControlling {}
 
 extension GlobalHotkeyManager: GlobalHotkeyRegistering {}

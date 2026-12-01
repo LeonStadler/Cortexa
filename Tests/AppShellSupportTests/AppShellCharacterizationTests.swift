@@ -81,6 +81,18 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertTrue(didReprocess)
     }
 
+    func testDefaultRuntimeCompositionUsesDistinctJobPersistenceAdapter() {
+        let storageRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("runtime-composition-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: storageRoot) }
+
+        let composition = DictationRuntimeFactory.make(storageRootDirectory: storageRoot)
+
+        XCTAssertFalse(composition.runtime is DictationJobPersistenceControlling)
+        XCTAssertTrue(composition.jobs is DictationJobPersistenceAdapter)
+        XCTAssertFalse(composition.jobs === composition.runtime)
+    }
+
     func testRequestAccessibilityAccessPromptsWithoutOpeningSettingsWhenDenied() async throws {
         let permissions = StubPermissionController(
             microphone: .granted,

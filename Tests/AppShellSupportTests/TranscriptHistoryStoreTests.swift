@@ -95,7 +95,7 @@ final class TranscriptHistoryStoreTests: XCTestCase {
         let unrelated = backupDirectory.appendingPathComponent("unrelated.txt")
         try Data("keep".utf8).write(to: unrelated)
 
-        try DictationRuntime(storageRootDirectory: directory).deleteHistoryJob(id: UUID())
+        try DictationRuntime(storageRootDirectory: directory).makeJobPersistenceAdapter().deleteHistoryJob(id: UUID())
 
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: backupDirectory.path), ["unrelated.txt"])
     }
@@ -110,7 +110,7 @@ final class TranscriptHistoryStoreTests: XCTestCase {
         _ = try TranscriptHistoryStore(fileURL: fileURL).load()
         let backupDirectory = directory.appendingPathComponent("legacy-history-backups")
 
-        XCTAssertThrowsError(try DictationRuntime(storageRootDirectory: directory).deleteHistoryJob(id: UUID()))
+        XCTAssertThrowsError(try DictationRuntime(storageRootDirectory: directory).makeJobPersistenceAdapter().deleteHistoryJob(id: UUID()))
         XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: backupDirectory.path).count, 1)
     }
