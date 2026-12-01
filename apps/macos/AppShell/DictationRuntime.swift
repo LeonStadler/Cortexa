@@ -931,7 +931,7 @@ final class DictationRuntime: @unchecked Sendable {
             guard handleSessionEvent(.stopRequested(sessionID: sessionID), forSessionID: sessionID) == .applied else { return }
             try stopAudioCapture()
             let finalizedTranscript = try await finalizeAudioCoordinator.finalize(sessionID: sessionID)
-            insertionQueue.sync {}
+            await waitForInsertionQueue()
             await waitForLiveInsertionTasks()
             try ensureSessionActive(sessionID)
             let effectiveLocale = locale(for: finalizedTranscript.languageCode) ?? runningLocale
@@ -1910,6 +1910,15 @@ final class DictationRuntime: @unchecked Sendable {
         }
         await submission?.value
         await liveCoordinator().waitUntilIdle(generation: generation)
+    }
+
+    private func waitForInsertionQueue() async {
+        guard DispatchQueue.getSpecific(key: insertionQueueKey) != true else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            insertionQueue.async {
+                continuation.resume()
+            }
+        }
     }
 
     private func isLiveInsertionGenerationCurrent(_ generation: UInt64) -> Bool {
