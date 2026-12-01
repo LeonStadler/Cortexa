@@ -246,6 +246,39 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: backupDirectory.path))
     }
 
+    func testOpeningDatabaseWithFailedCheckConstraintFailsBeforeMutation() throws {
+        let url = try temporaryDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        let fixtureSQL = """
+            PRAGMA ignore_check_constraints = ON;
+            CREATE TABLE jobs (
+                id TEXT PRIMARY KEY NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('completed'))
+            );
+            INSERT INTO jobs (id, state) VALUES ('job-1', 'invalid-state');
+            PRAGMA user_version = 1;
+            """
+        XCTAssertEqual(sqlite3_exec(database, fixtureSQL, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+        let originalDatabase = try Data(contentsOf: url)
+
+        XCTAssertThrowsError(try SQLiteDictationJobRepository(databaseURL: url)) { error in
+            guard case JobPersistenceError.invalidData(let message) = error else {
+                return XCTFail("Expected invalid database data error, got: \(error)")
+            }
+            XCTAssertTrue(message.contains("integrity check failed"))
+            XCTAssertTrue(message.contains("CHECK constraint failed"))
+        }
+
+        XCTAssertEqual(try Data(contentsOf: url), originalDatabase)
+        let backupDirectory = url.deletingLastPathComponent().appendingPathComponent("sqlite-schema-backups")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backupDirectory.path))
+    }
+
     func testHistoryProjectionReturnsOnlyActiveResultAndExcludesDeletingJobs() throws {
         let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
         let job = makeJob()
