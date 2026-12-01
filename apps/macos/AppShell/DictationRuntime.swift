@@ -61,6 +61,8 @@ final class DictationRuntime: @unchecked Sendable {
         initialService: AIProcessingService())
     private let soundFeedbackPlayer = SoundFeedbackPlayer()
     private let sessionLock = NSLock()
+    private lazy var runtimeRetentionCoordinator = SpeechRuntimeRetentionCoordinator(
+        sleep: { nanoseconds in try await Task.sleep(nanoseconds: nanoseconds) })
     private let permissionService = RuntimePermissionService()
     private let focusedTextTargetService = FocusedTextTargetService()
     private let streamingTextInsertionService = StreamingTextInsertionService()
@@ -467,8 +469,6 @@ final class DictationRuntime: @unchecked Sendable {
     private var voiceModelActiveDuration: VoiceModelActiveDuration = .oneMinute
     private var waitingForInsertionTarget = false
     private let pendingStreamingInsertionCoordinator = PendingStreamingInsertionCoordinator()
-    /// A single worker consumes the newest pending update; it never blocks audio callbacks.
-    private var runtimeUnloadTask: Task<Void, Never>?
     private var lastRecoverableInsertDiagnosticAt: Date?
     private let liveAIResilienceCoordinator = LiveAIResilienceCoordinator()
     private var liveInsertionGeneration: UInt64 = 0
@@ -605,9 +605,16 @@ final class DictationRuntime: @unchecked Sendable {
         }
         let aiModel = aiService.catalog().model(
             id: options.aiProcessing.selectedModelID)
-        let modelRevision = NativeVoiceModelBundle.all.first(where: {
-                $0.modelID == options.selectedVoiceModelID
-            })?.revision
+        let modelRevision: String?
+        do {
+            modelRevision = try descriptor.flatMap {
+                try speechModelArtifactLocator.installedRevision(for: $0)
+            }
+        } catch {
+            publishDiagnostic(
+                "ASR model provenance could not be read; this attempt will record an unknown model revision: \(error.localizedDescription)")
+            modelRevision = nil
+        }
         return DictationConfigurationSnapshotFactory().make(
             from: DictationConfigurationSnapshotInput(
                 selectedVoiceProviderID: options.selectedVoiceProviderID,
@@ -2054,59 +2061,51 @@ final class DictationRuntime: @unchecked Sendable {
         }
 
         let timeout = withSessionLock { voiceModelActiveDuration.seconds }
-        guard let timeout else {
-            cancelRuntimeUnloadTask()
-            return
-        }
-
-        cancelRuntimeUnloadTask()
-        let task = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-            guard let self else { return }
-            guard !Task.isCancelled else { return }
-            self.unloadPreparedRuntimeIfNeeded()
-        }
-
-        withSessionLock {
-            runtimeUnloadTask = task
-        }
-        publishDebug("runtime.unload.scheduled after=\(Int(timeout))s")
+        runtimeRetentionCoordinator.schedule(
+            after: timeout,
+            attempt: { [weak self] in
+                self?.unloadPreparedRuntimeIfNeeded() ?? .notPrepared
+            },
+            onRetry: { [weak self] message in
+                self?.publishDiagnostic(message)
+            },
+            onScheduled: { [weak self] timeout in
+                self?.publishDebug("runtime.unload.scheduled after=\(Int(timeout))s")
+            })
     }
 
     private func cancelRuntimeUnloadTask() {
-        let task = withSessionLock {
-            let task = runtimeUnloadTask
-            runtimeUnloadTask = nil
-            return task
-        }
-        task?.cancel()
+        runtimeRetentionCoordinator.cancel()
     }
 
-    private func unloadPreparedRuntimeIfNeeded() {
-        let shouldUnload = withSessionLock {
-            guard runtimePrepared else { return false }
+    private func unloadPreparedRuntimeIfNeeded() -> SpeechRuntimeRetentionOutcome {
+        let shouldUnload: Bool? = withSessionLock {
+            guard runtimePrepared else { return nil }
             let session = sessionState.snapshot()
-            guard !isRunning(state: session.state), !isStarting(state: session.state) else { return false }
+            guard !isRunning(state: session.state), !isStarting(state: session.state) else {
+                return false
+            }
             return true
         }
 
+        guard let shouldUnload else {
+            return .notPrepared
+        }
         guard shouldUnload else {
-            scheduleRuntimeUnloadIfNeeded()
-            return
+            return .deferUntilIdle
         }
 
         do {
             try speechEngineConfigurationCoordinator.unloadToDefault()
         } catch {
-            publishDiagnostic("ASR-Modell konnte nicht freigegeben werden: \(error.localizedDescription)")
-            scheduleRuntimeUnloadIfNeeded()
-            return
+            return .retry("ASR-Modell konnte nicht freigegeben werden: \(error.localizedDescription)")
         }
         bindEngineCallbacks(forSessionID: nil)
         publishDiagnostic(
             "ASR runtime war im Leerlauf zu lange inaktiv und wird beim nächsten Start neu geladen."
         )
         publishDebug("runtime.unload.completed")
+        return .unloaded
     }
 
     private func abortSession(reason: String) async {

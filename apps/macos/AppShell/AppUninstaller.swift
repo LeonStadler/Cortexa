@@ -196,6 +196,7 @@ struct AppUninstallCleanup {
 
         for fileName in modelFileNames {
             try removeIfPresent(directory.appendingPathComponent(fileName))
+            try removeIfPresent(directory.appendingPathComponent("\(fileName).provenance.json"))
             try removeIfPresent(
                 directory.appendingPathComponent(".cortexa-model-download-\(fileName).partial")
             )

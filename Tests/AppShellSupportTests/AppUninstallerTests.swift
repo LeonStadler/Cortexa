@@ -55,6 +55,8 @@ final class AppUninstallerTests: XCTestCase {
         let transcript = support.appendingPathComponent("transcript-history.json")
         let appDebugLog = appCache.appendingPathComponent("debug.log")
         let parakeetModel = modelCache.appendingPathComponent("parakeet-tdt-0.6b-v3.q8_0.gguf")
+        let parakeetProvenance = modelCache.appendingPathComponent(
+            "parakeet-tdt-0.6b-v3.q8_0.gguf.provenance.json")
         let unrelatedModel = modelCache.appendingPathComponent("other-model.gguf")
         let partialDownload = modelCache.appendingPathComponent(
             ".cortexa-model-download-parakeet-tdt-0.6b-v3.q8_0.gguf.partial"
@@ -66,6 +68,7 @@ final class AppUninstallerTests: XCTestCase {
         try Data("history".utf8).write(to: transcript)
         try Data("log".utf8).write(to: appDebugLog)
         try Data("model".utf8).write(to: parakeetModel)
+        try Data("{}".utf8).write(to: parakeetProvenance)
         try Data("other".utf8).write(to: unrelatedModel)
         try Data("partial".utf8).write(to: partialDownload)
         try FileManager.default.createDirectory(at: cortexaTemporary, withIntermediateDirectories: true)
@@ -124,6 +127,7 @@ final class AppUninstallerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: support.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: appCache.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: parakeetModel.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: parakeetProvenance.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: partialDownload.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: nativeModels.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: managedRuntime.path))

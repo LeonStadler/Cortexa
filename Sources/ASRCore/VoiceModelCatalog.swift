@@ -179,6 +179,12 @@ public enum LocalVoiceModelCatalog {
     /// NVIDIA Parakeet TDT v3 Q8 GGUF (Hugging Face file metadata).
     public static let parakeetExpectedBytes: Int64 = 713_975_456
 
+    /// Immutable Hugging Face commits used by newly installed model artifacts.
+    public static let whisperModelRepository = "ggerganov/whisper.cpp"
+    public static let whisperModelRevision = "5359861c739e955e79d9a303bcbc70fb988958b1"
+    public static let parakeetModelRepository = "nvidia/parakeet-tdt-0.6b-v3"
+    public static let parakeetModelRevision = "541d1f99c6b0c3cd0b11a95167540bb8edefd82b"
+
     public static func formattedDownloadSize(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }

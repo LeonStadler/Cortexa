@@ -52,6 +52,24 @@ struct SpeechModelArtifactLocator {
             whisperModelsDirectoryURLProvider: whisperModelsDirectoryProvider)
     }
 
+    func installedRevision(for descriptor: VoiceModelDescriptor) throws -> String? {
+        let artifactURL = try resolve(for: descriptor)
+        let isDirectory: Bool
+        switch descriptor.runtime {
+        case .fluidAudio:
+            isDirectory = true
+        case .whisperCpp, .nemoSpeech:
+            isDirectory = false
+        case .unsupported, .unregistered:
+            return nil
+        }
+        return try VoiceModelArtifactProvenanceStore.read(
+            for: descriptor.id,
+            runtimeID: descriptor.runtimeID ?? runtimeIdentifier(for: descriptor.runtime),
+            artifactURL: artifactURL,
+            isDirectory: isDirectory)?.snapshotRevision
+    }
+
     func resolve(
         for descriptor: VoiceModelDescriptor,
         modelFileName: String?,
@@ -87,6 +105,16 @@ struct SpeechModelArtifactLocator {
         case .unregistered:
             throw ASREngineError.backendUnavailable(
                 "Für Speech-Modell \(descriptor.id) ist keine lokale Runtime registriert.")
+        }
+    }
+
+    private func runtimeIdentifier(for runtime: VoiceModelRuntime) -> String {
+        switch runtime {
+        case .whisperCpp: return "whisper.cpp"
+        case .fluidAudio: return "fluidAudio"
+        case .nemoSpeech: return "nemo-speech"
+        case .unregistered: return "unregistered"
+        case .unsupported(let runtimeID): return runtimeID
         }
     }
 }

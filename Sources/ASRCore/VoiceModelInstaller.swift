@@ -217,7 +217,7 @@ public actor VoiceModelInstaller {
 
         let downloadURL = URL(
             string:
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-\(downloadIdentifier).bin"
+                "https://huggingface.co/\(LocalVoiceModelCatalog.whisperModelRepository)/resolve/\(LocalVoiceModelCatalog.whisperModelRevision)/ggml-\(downloadIdentifier).bin"
         )!
         let tempDirectory = try VoiceModelDownloadWorkspace.makeTemporaryDirectory(
             fileManager: fileManager
@@ -245,6 +245,17 @@ public actor VoiceModelInstaller {
             in: runtime.modelsDirectoryURL,
             fileManager: fileManager
         )
+        let installedModelURL = runtime.modelsDirectoryURL.appendingPathComponent(localFileName)
+        try VoiceModelArtifactProvenanceStore.write(
+            VoiceModelArtifactProvenance(
+                modelID: descriptor.id,
+                runtimeID: descriptor.runtimeID ?? "whisper.cpp",
+                repository: LocalVoiceModelCatalog.whisperModelRepository,
+                revision: LocalVoiceModelCatalog.whisperModelRevision,
+                runtimeVersion: nil),
+            for: installedModelURL,
+            isDirectory: false,
+            fileManager: fileManager)
 
         progressHandler?(
             VoiceModelInstallProgress(phase: .finalizing, fractionCompleted: 1)
@@ -272,6 +283,10 @@ public actor VoiceModelInstaller {
         else { throw VoiceModelInstallerError.unsupportedProvider(descriptor.providerID) }
         NemoRuntimeAccess.lock.lock(); defer { NemoRuntimeAccess.lock.unlock() }
         let target = try parakeetModelsDirectory().appendingPathComponent(localFileName)
+        try VoiceModelArtifactProvenanceStore.remove(
+            for: target,
+            isDirectory: false,
+            fileManager: fileManager)
         if fileManager.fileExists(atPath: target.path) { try fileManager.removeItem(at: target) }
         do {
             try NemoSpeechRuntimeManager.removeManagedRuntimeIfUnused(fileManager: fileManager)
@@ -301,7 +316,8 @@ public actor VoiceModelInstaller {
             progressHandler?(VoiceModelInstallProgress(phase: .finalizing, fractionCompleted: 1))
             return try installedRuntime()
         }
-        let sourceURL = URL(string: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3/resolve/main/\(localFileName)")!
+        let sourceURL = URL(
+            string: "https://huggingface.co/\(LocalVoiceModelCatalog.parakeetModelRepository)/resolve/\(LocalVoiceModelCatalog.parakeetModelRevision)/\(localFileName)")!
         let temporaryDirectory = try VoiceModelDownloadWorkspace.makeTemporaryDirectory(fileManager: fileManager)
         defer { try? fileManager.removeItem(at: temporaryDirectory) }
         let downloadedURL = temporaryDirectory.appendingPathComponent(localFileName)
@@ -321,6 +337,16 @@ public actor VoiceModelInstaller {
                 in: modelDirectory,
                 fileManager: fileManager
             )
+            try VoiceModelArtifactProvenanceStore.write(
+                VoiceModelArtifactProvenance(
+                    modelID: descriptor.id,
+                    runtimeID: descriptor.runtimeID ?? "nemo-speech",
+                    repository: LocalVoiceModelCatalog.parakeetModelRepository,
+                    revision: LocalVoiceModelCatalog.parakeetModelRevision,
+                    runtimeVersion: NemoSpeechRuntimeManager.version),
+                for: modelDirectory.appendingPathComponent(localFileName),
+                isDirectory: false,
+                fileManager: fileManager)
         } catch {
             if !hadCompatibleRuntime, try installedParakeetModelFileNames().isEmpty {
                 do {
@@ -374,6 +400,10 @@ public actor VoiceModelInstaller {
         }
 
         let targetURL = runtime.modelsDirectoryURL.appendingPathComponent(localFileName)
+        try VoiceModelArtifactProvenanceStore.remove(
+            for: targetURL,
+            isDirectory: false,
+            fileManager: fileManager)
         if fileManager.fileExists(atPath: targetURL.path) {
             try fileManager.removeItem(at: targetURL)
         }
@@ -621,7 +651,38 @@ extension VoiceModelInstaller {
             let directory = try Self.nativeModelURL(modelID: manifest.modelID)
             guard fileManager.fileExists(atPath: directory.path) else { continue }
             do {
-                try manifest.validate(at: directory)
+                let provenance: VoiceModelArtifactProvenance?
+                do {
+                    provenance = try VoiceModelArtifactProvenanceStore.read(
+                        for: manifest.modelID,
+                        runtimeID: "fluidAudio",
+                        artifactURL: directory,
+                        isDirectory: true,
+                        fileManager: fileManager)
+                } catch {
+                    NSLog("Cortexa native model provenance will be refreshed: %@ (%@)", manifest.modelID, error.localizedDescription)
+                    provenance = nil
+                }
+                if provenance?.repository != manifest.repository
+                    || provenance?.revision != manifest.revision {
+                    try manifest.validate(at: directory)
+                    do {
+                        try VoiceModelArtifactProvenanceStore.write(
+                            VoiceModelArtifactProvenance(
+                                modelID: manifest.modelID,
+                                runtimeID: "fluidAudio",
+                                repository: manifest.repository,
+                                revision: manifest.revision,
+                                runtimeVersion: nil),
+                            for: directory,
+                            isDirectory: true,
+                            fileManager: fileManager)
+                    } catch {
+                        NSLog("Cortexa validated native model has no cached provenance: %@ (%@)", manifest.modelID, error.localizedDescription)
+                    }
+                } else {
+                    try manifest.validateStructure(at: directory)
+                }
                 names.insert(manifest.bundleName)
             } catch {
                 NSLog("Cortexa native model validation failed: %@ (%@)", manifest.modelID, error.localizedDescription)
@@ -677,6 +738,16 @@ extension VoiceModelInstaller {
         try Task.checkCancellation()
         progressHandler?(VoiceModelInstallProgress(phase: .finalizing, fractionCompleted: 0, isIndeterminate: true))
         try manifest.validate(at: staging)
+        try VoiceModelArtifactProvenanceStore.write(
+            VoiceModelArtifactProvenance(
+                modelID: manifest.modelID,
+                runtimeID: "fluidAudio",
+                repository: manifest.repository,
+                revision: manifest.revision,
+                runtimeVersion: nil),
+            for: staging,
+            isDirectory: true,
+            fileManager: fileManager)
         try Task.checkCancellation()
         if fileManager.fileExists(atPath: destination.path) {
             _ = try fileManager.replaceItemAt(destination, withItemAt: staging)
