@@ -545,6 +545,37 @@ final class DictationRuntime: @unchecked Sendable {
     private var voiceModelActiveDuration: VoiceModelActiveDuration = .oneMinute
     private let pendingStreamingInsertionCoordinator = PendingStreamingInsertionCoordinator()
     private let liveAIResilienceCoordinator = LiveAIResilienceCoordinator()
+    private lazy var liveTextProcessingUseCase = DictationLiveTextUseCase(
+        pipeline: LiveTextPipeline(),
+        resilienceCoordinator: liveAIResilienceCoordinator,
+        now: { Date() },
+        isGenerationCurrent: { [weak self] generation in
+            self?.isLiveInsertionGenerationCurrent(generation) ?? false
+        },
+        inputProvider: { [weak self] generation in
+            guard let self else { return nil }
+            return self.withSessionLock {
+                guard self.liveInsertionGeneration == generation,
+                      let sessionID = self.sessionState.snapshot().sessionID,
+                      let service = self.aiProcessingServiceSessionStore.service(forSessionID: sessionID)
+                else {
+                    return nil
+                }
+                return LiveTextProcessingInput(
+                    locale: self.runningLocale,
+                    aiService: service,
+                    configuration: self.currentOptions?.aiProcessing
+                        ?? AIProcessingConfiguration(enabled: false, selectedModelID: nil),
+                    context: self.currentOptions?.liveContextText,
+                    dictionaryTerms: self.currentOptions?.dictionaryTerms ?? [])
+            }
+        },
+        onMissingInput: { [weak self] in
+            self?.publishDiagnostic("AI-Verarbeitungssnapshot für die aktive Session fehlt.")
+        },
+        onOutcome: { [weak self] outcome in
+            self?.emitProcessingDiagnosticIfNeeded(outcome, stage: .live)
+        })
     private var liveInsertionGeneration: UInt64 = 0
     private var liveInsertionSubmissionTask: Task<Void, Never>?
     private lazy var liveInsertionCoordinator = LiveInsertionCoordinator(
@@ -555,7 +586,7 @@ final class DictationRuntime: @unchecked Sendable {
                     sequence: request.sequence,
                     text: request.text)
             }
-            return await self.processLiveTextIfNeeded(request)
+            return await self.liveTextProcessingUseCase.process(request)
         },
         deliver: { [weak self] result in
             guard let self,
@@ -1597,63 +1628,6 @@ final class DictationRuntime: @unchecked Sendable {
     ) {
         guard let settings, settings.enabled else { return }
         soundFeedbackPlayer.play(event: event, volume: settings.volume)
-    }
-
-    private func processLiveTextIfNeeded(
-        _ liveRequest: LiveInsertionRequest
-    ) async -> LiveInsertionResult {
-        guard isLiveInsertionGenerationCurrent(liveRequest.generation) else {
-            return LiveInsertionResult(
-                generation: liveRequest.generation,
-                sequence: liveRequest.sequence,
-                text: liveRequest.text)
-        }
-        if !liveAIResilienceCoordinator.shouldAttemptLiveProcessing(at: Date()) {
-            return LiveInsertionResult(
-                generation: liveRequest.generation,
-                sequence: liveRequest.sequence,
-                text: liveRequest.text)
-        }
-
-        let (locale, configuration, context, dictionaryTerms, processingService) = withSessionLock {
-            (
-                runningLocale,
-                currentOptions?.aiProcessing
-                    ?? AIProcessingConfiguration(enabled: false, selectedModelID: nil),
-                currentOptions?.liveContextText,
-                currentOptions?.dictionaryTerms ?? [],
-                sessionState.snapshot().sessionID.flatMap {
-                    aiProcessingServiceSessionStore.service(forSessionID: $0)
-                })
-        }
-        guard let processingService else {
-            if isLiveInsertionGenerationCurrent(liveRequest.generation) {
-                publishDiagnostic("AI-Verarbeitungssnapshot für die aktive Session fehlt.")
-            }
-            return LiveInsertionResult(
-                generation: liveRequest.generation,
-                sequence: liveRequest.sequence,
-                text: liveRequest.text)
-        }
-        let outcome = await LiveTextPipeline().process(
-            text: liveRequest.text,
-            locale: locale,
-            aiService: processingService,
-            configuration: configuration,
-            context: context,
-            dictionaryTerms: dictionaryTerms)
-        guard isLiveInsertionGenerationCurrent(liveRequest.generation) else {
-            return LiveInsertionResult(
-                generation: liveRequest.generation,
-                sequence: liveRequest.sequence,
-                text: liveRequest.text)
-        }
-        liveAIResilienceCoordinator.recordLiveOutcome(outcome, at: Date())
-        emitProcessingDiagnosticIfNeeded(outcome, stage: .live)
-        return LiveInsertionResult(
-            generation: liveRequest.generation,
-            sequence: liveRequest.sequence,
-            text: outcome.text)
     }
 
     private func enqueueLivePatchInsertion(_ result: LiveInsertionResult) async {
