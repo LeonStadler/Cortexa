@@ -63,6 +63,9 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
 
         XCTAssertTrue(capture.didStop)
         XCTAssertTrue(engine.didCancelStreaming)
+        let failedJob = try XCTUnwrap(runtime.jobMaintenanceStore.loadRecoverableDictations().first)
+        XCTAssertEqual(failedJob.state, .failed)
+        XCTAssertTrue(failedJob.failureMessage?.contains("Live transcription failed") == true)
     }
 
     func testFinalizePipelinePersistsResultAndUsesInjectedClipboardDelivery() async throws {

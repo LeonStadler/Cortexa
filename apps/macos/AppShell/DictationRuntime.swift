@@ -175,7 +175,61 @@ final class DictationRuntime: @unchecked Sendable {
             finishJournal: { [weak self] sessionID in
                 self?.finishJournalAndClearSession(sessionID: sessionID)
             },
-            publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) }))
+            publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
+            admitAbort: { [weak self] requiredActiveSession in
+                guard let self else { return nil }
+                return self.withSessionLock { () -> UUID? in
+                    guard !self.abortInProgress, !self.sessionCleanupGate.isActive else {
+                        return nil
+                    }
+                    let session = self.sessionState.snapshot()
+                    if let requiredActiveSession {
+                        guard session.sessionID == requiredActiveSession,
+                              session.state.isAbortable else { return nil }
+                    }
+                    guard self.isStarting(state: session.state) || self.isRunning(state: session.state)
+                        || self.activeJobID != nil || self.activeAttemptID != nil
+                        || self.audioJournalStore.hasActiveJobOrJournal,
+                          let sessionID = session.sessionID else { return nil }
+                    self.abortInProgress = true
+                    return sessionID
+                }
+            },
+            abortStillOwnsSession: { [weak self] sessionID in
+                guard let self else { return false }
+                return self.withSessionLock {
+                    let session = self.sessionState.snapshot()
+                    return self.abortInProgress && !self.sessionCleanupGate.isActive
+                        && session.sessionID == sessionID && session.state.isAbortable
+                }
+            },
+            clearAbortAdmission: { [weak self] in
+                guard let self else { return }
+                self.withSessionLock { self.abortInProgress = false }
+            },
+            currentSoundFeedback: { [weak self] in
+                guard let self else { return nil }
+                return self.withSessionLock { self.currentOptions?.soundFeedback }
+            },
+            markFailed: { [weak self] sessionID, reason in
+                _ = self?.handleSessionEvent(
+                    .sessionFailed(sessionID: sessionID, reason: reason),
+                    forSessionID: sessionID)
+            },
+            persistFailed: { [weak self] sessionID, reason in
+                guard let self else { throw CancellationError() }
+                try self.updateDurableState(
+                    sessionID: sessionID,
+                    jobState: .failed,
+                    attemptState: .failed,
+                    failureMessage: reason)
+            },
+            publishErrorStatus: { [weak self] sessionID in
+                self?.publishStatus(.error, forSessionID: sessionID)
+            },
+            playFailureSound: { [weak self] settings in
+                self?.playSoundFeedback(.failed, settings: settings)
+            }))
     private var runtimePrepared: Bool {
         speechEngineConfigurationCoordinator.snapshot().loadedModelPath != nil
     }
@@ -2045,57 +2099,9 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func abortSession(reason: String, requiredActiveSession: UUID?) async {
-        let abortSessionID = withSessionLock { () -> UUID? in
-            guard !abortInProgress, !sessionCleanupGate.isActive else { return nil }
-            let session = sessionState.snapshot()
-            if let requiredActiveSession {
-                guard session.sessionID == requiredActiveSession,
-                      session.state.isAbortable else { return nil }
-            }
-            guard isStarting(state: session.state) || isRunning(state: session.state)
-                || activeJobID != nil || activeAttemptID != nil
-                || audioJournalStore.hasActiveJobOrJournal
-            else { return nil }
-            guard let sessionID = session.sessionID else { return nil }
-            abortInProgress = true
-            return sessionID
-        }
-        guard let abortSessionID else { return }
-        invalidateLiveInsertionTasks()
-        await waitForInsertionQueue()
-        let stillOwnsAbort = withSessionLock {
-            let session = sessionState.snapshot()
-            return abortInProgress && !sessionCleanupGate.isActive
-                && session.sessionID == abortSessionID
-                && session.state.isAbortable
-        }
-        guard stillOwnsAbort else {
-            withSessionLock { abortInProgress = false }
-            return
-        }
-        let feedback = withSessionLock { currentOptions?.soundFeedback }
-        _ = handleSessionEvent(
-            .sessionFailed(sessionID: abortSessionID, reason: reason),
-            forSessionID: abortSessionID)
-        do {
-            try updateDurableState(
-                sessionID: abortSessionID,
-                jobState: .failed,
-                attemptState: .failed,
-                failureMessage: reason)
-        } catch {
-            publishDiagnostic("Fehlerstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
-        }
-        speechEngineConfigurationCoordinator.currentEngine().cancelStreaming()
-        publishStatus(.error, forSessionID: abortSessionID)
-        guard await cleanupSession(sessionID: abortSessionID) else {
-            withSessionLock { abortInProgress = false }
-            return
-        }
-        finishJournalAndClearSession(sessionID: abortSessionID)
-        publishDiagnostic(reason)
-        playSoundFeedback(.failed, settings: feedback)
-        withSessionLock { abortInProgress = false }
+        await sessionLifecycleCoordinator.abort(
+            reason: reason,
+            requiredActiveSession: requiredActiveSession)
     }
 
     private func finishSessionDelivery(_ outcome: FinalTranscriptDeliveryOutcome, sessionID: UUID) {

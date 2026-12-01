@@ -13,6 +13,14 @@ struct DictationSessionLifecycleOperations: Sendable {
     let cleanupSession: @Sendable (UUID) async -> Bool
     let finishJournal: @Sendable (UUID) -> Void
     let publishDiagnostic: @Sendable (String) -> Void
+    let admitAbort: @Sendable (UUID?) -> UUID?
+    let abortStillOwnsSession: @Sendable (UUID) -> Bool
+    let clearAbortAdmission: @Sendable () -> Void
+    let currentSoundFeedback: @Sendable () -> SoundFeedbackConfiguration?
+    let markFailed: @Sendable (UUID, String) -> Void
+    let persistFailed: @Sendable (UUID, String) throws -> Void
+    let publishErrorStatus: @Sendable (UUID) -> Void
+    let playFailureSound: @Sendable (SoundFeedbackConfiguration?) -> Void
 }
 
 /// Owns the asynchronous cancellation sequence while the synchronous state owner admits events.
@@ -72,5 +80,36 @@ actor DictationSessionLifecycleCoordinator {
             operations.finishJournal(sessionID)
         }
         return true
+    }
+
+    func abort(reason: String, requiredActiveSession: UUID?) async {
+        guard let sessionID = operations.admitAbort(requiredActiveSession) else { return }
+        operations.invalidateLiveInsertion()
+        await operations.waitForInsertion()
+
+        guard operations.abortStillOwnsSession(sessionID) else {
+            operations.clearAbortAdmission()
+            return
+        }
+
+        let feedback = operations.currentSoundFeedback()
+        operations.markFailed(sessionID, reason)
+        do {
+            try operations.persistFailed(sessionID, reason)
+        } catch {
+            operations.publishDiagnostic(
+                "Fehlerstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
+        }
+        operations.cancelSpeech()
+        operations.publishErrorStatus(sessionID)
+
+        guard await operations.cleanupSession(sessionID) else {
+            operations.clearAbortAdmission()
+            return
+        }
+        operations.finishJournal(sessionID)
+        operations.publishDiagnostic(reason)
+        operations.playFailureSound(feedback)
+        operations.clearAbortAdmission()
     }
 }
