@@ -167,7 +167,7 @@ AI-Verarbeitung ist bereits sinnvoll als optionale Textnachbearbeitung gekapselt
 
 ### Wartbarkeit und Verträge
 
-- Die beiden großen Dateien bleiben das wichtigste Review- und Änderungsrisiko (`MacAppState.swift`: 1.379 Zeilen; `DictationRuntime.swift`: 2.213 Zeilen im aktuellen Branch). Die nächsten Extraktionen müssen fachliche Ownership und Fehlerverträge schaffen, nicht nur Dateien verkleinern.
+- Die beiden großen Dateien bleiben das wichtigste Review- und Änderungsrisiko (`MacAppState.swift`: 1.379 Zeilen; `DictationRuntime.swift`: 2.169 Zeilen im aktuellen Branch). Die nächsten Extraktionen müssen fachliche Ownership und Fehlerverträge schaffen, nicht nur Dateien verkleinern.
 - `MacAppState` verwendet injizierte Controller, Closure-Zugriffe und Laufzeit-Callbacks. Das erleichtert punktuelle Tests, macht aber Zuständigkeit und Fehlerweitergabe über Modulgrenzen schwer sichtbar.
 - Sessionzustand liegt im synchronisierten Speicherautomaten; dauerhafte Jobs und Versuche liegen getrennt in SQLite. Recovery verbindet beides beim Neustart, dennoch bleiben weitere Crash-Grenzen und genau-einmalige Zustellsemantik für externe Textfelder durch reale Abnahme zu bestätigen.
 - Kritische Job-/Audiofehler werden persistiert oder sichtbar diagnostiziert. Die Fehlerreaktion bei vollem Datenträger, Schreibschutz und abgebrochenem Cleanup muss über die vorhandenen Einzelfalltests hinaus end-to-end geprüft werden.

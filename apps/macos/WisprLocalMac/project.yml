@@ -23,6 +23,7 @@ targets:
     deploymentTarget: '26.0'
     sources:
       - path: ../AppShell
+      - path: ../AppShell/DictationJobOperationAdmission.swift
       - path: ../AppShell/LiveTranscriptUpdateCoordinator.swift
       - path: ../AppShell/SpeechRuntimeRetentionCoordinator.swift
       - path: ../AppShell/Resources/Runtime

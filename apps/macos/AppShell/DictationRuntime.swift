@@ -101,10 +101,9 @@ final class DictationRuntime: @unchecked Sendable {
     private let bundledWhisperRuntimeCoordinator = BundledWhisperCLIRuntimeCoordinator()
     private let mediaPlaybackService: MediaPlaybackService
     private let finalTranscriptAcceptancePolicy = FinalTranscriptAcceptancePolicy()
-    private var audioArtifactCleanupInProgress = false
+    private var jobOperationAdmission = DictationJobOperationAdmission()
     private let sessionCleanupGate = SessionCleanupGate()
     private let sessionStatusCoordinator = DictationSessionStatusCoordinator()
-    private var jobDeletionReservations: Set<UUID> = []
     private var activeReprocessJobID: UUID? { reprocessingCoordinator.activeJobID }
     private var activeReprocessTask: Task<Void, Error>? { reprocessingCoordinator.activeTask }
     private var abortInProgress = false
@@ -656,37 +655,32 @@ final class DictationRuntime: @unchecked Sendable {
     func cleanupOrphanedAudioArtifacts() throws -> Int {
         let cleanupStarted = withSessionLock { () -> Bool in
             let session = sessionState.snapshot()
-            guard !isRunning(state: session.state), !isStarting(state: session.state),
-                  activeJobID == nil, activeReprocessJobID == nil,
-                  !audioArtifactCleanupInProgress
-            else { return false }
-            audioArtifactCleanupInProgress = true
-            return true
+            return jobOperationAdmission.beginAudioCleanup(
+                canRun: !isRunning(state: session.state)
+                    && !isStarting(state: session.state)
+                    && activeJobID == nil
+                    && activeReprocessJobID == nil)
         }
         guard cleanupStarted else {
             throw JobPersistenceError.invalidData(
                 "Audioartefakte können während eines aktiven Diktats nicht bereinigt werden.")
         }
-        defer { withSessionLock { audioArtifactCleanupInProgress = false } }
+        defer { withSessionLock { jobOperationAdmission.finishAudioCleanup() } }
         return try jobMaintenanceStore.cleanupOrphanedAudioArtifacts()
     }
 
     func deleteHistoryJob(id: UUID) throws {
         let reservationGranted = withSessionLock { () -> Bool in
-            guard activeJobID != id,
-                  activeReprocessJobID != id,
-                  !jobDeletionReservations.contains(id)
-            else {
-                return false
-            }
-            jobDeletionReservations.insert(id)
-            return true
+            jobOperationAdmission.reserveDeletion(
+                jobID: id,
+                activeJobID: activeJobID,
+                activeReprocessJobID: activeReprocessJobID)
         }
         guard reservationGranted else {
             throw JobPersistenceError.invalidData(
                 "Das Diktat wird gerade verarbeitet oder gelöscht und kann deshalb nicht gelöscht werden.")
         }
-        defer { _ = withSessionLock { jobDeletionReservations.remove(id) } }
+        defer { withSessionLock { jobOperationAdmission.releaseDeletion(jobID: id) } }
         try jobMaintenanceStore.deleteHistoryJob(id: id)
     }
 
@@ -701,10 +695,11 @@ final class DictationRuntime: @unchecked Sendable {
     private func startReprocessingIfAllowed(jobID: UUID) -> Task<Void, Error>? {
         let task = withSessionLock { () -> Task<Void, Error>? in
             let session = sessionState.snapshot()
-            guard !audioArtifactCleanupInProgress,
-                  !jobDeletionReservations.contains(jobID),
-                  activeReprocessJobID == nil, activeJobID == nil,
-                  !isStarting(state: session.state), !isRunning(state: session.state)
+            guard jobOperationAdmission.canStartReprocessing(
+                jobID: jobID,
+                activeJobID: activeJobID,
+                activeReprocessJobID: activeReprocessJobID,
+                runtimeIsBusy: isStarting(state: session.state) || isRunning(state: session.state))
             else {
                 return nil
             }
@@ -1184,7 +1179,7 @@ final class DictationRuntime: @unchecked Sendable {
         cancelRuntimeUnloadTask()
         let startDecision = withSessionLock { () -> (String?, UUID?, Task<Void, Error>?, Task<Void, Never>?) in
             let sessionSnapshot = sessionState.snapshot()
-            if audioArtifactCleanupInProgress || sessionCleanupGate.isActive || abortInProgress {
+            if jobOperationAdmission.isAudioCleanupInProgress || sessionCleanupGate.isActive || abortInProgress {
                 return ("Die lokale Wiederherstellung wird noch vorbereitet. Bitte kurz warten.", nil, nil, nil)
             }
             if isRunning(state: sessionSnapshot.state) {
