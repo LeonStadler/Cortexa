@@ -17,7 +17,7 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
             capture: capture,
             processingQueue: DispatchQueue(label: "dictation-audio-ingestion-test"),
             maximumBufferedFrames: 2_000)
-        let journal = RecordingAudioJournalStore()
+        let journal = RecordingAudioJournalStore(appendError: nil)
         let engine = RecordingSpeechRecognitionEngine()
         let audioProcessed = expectation(description: "capture samples are pushed to ASR")
         engine.onAudioPushed = {
@@ -52,6 +52,103 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
         XCTAssertEqual(engine.pushedSampleCount, samples.count)
         XCTAssertEqual(sessionState.snapshot().state, .transcribingStreaming)
     }
+
+    func testJournalFailureStopsIngestionAndRequestsSessionAbort() async throws {
+        let sessionID = UUID()
+        let sessionState = makeRunningSession(sessionID: sessionID)
+        let capture = RecordingAudioCapture()
+        let captureCoordinator = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: DispatchQueue(label: "dictation-audio-journal-failure-test"),
+            maximumBufferedFrames: 2_000)
+        let journal = RecordingAudioJournalStore(appendError: AudioJournalTestError.writeFailed)
+        let engine = RecordingSpeechRecognitionEngine()
+        let abortRequested = expectation(description: "journal failure aborts the active session")
+        engine.onAudioPushed = {
+            XCTFail("ASR ingestion must stop when the durable audio journal fails.")
+        }
+
+        let coordinator = makeCoordinator(
+            captureCoordinator: captureCoordinator,
+            journal: journal,
+            engine: engine,
+            sessionState: sessionState,
+            abortHandler: { reason, activeSessionID in
+                XCTAssertEqual(activeSessionID, sessionID)
+                XCTAssertTrue(reason.contains("journal"))
+                abortRequested.fulfill()
+            })
+
+        try coordinator.start(sessionID: sessionID)
+        capture.emit(makeChunk())
+        try await coordinator.stopAndDrain()
+        await fulfillment(of: [abortRequested], timeout: 2)
+
+        XCTAssertTrue(journal.appendedChunks.isEmpty)
+        XCTAssertEqual(engine.pushedSampleCount, 0)
+    }
+
+    func testCaptureChunkFromPreviousSessionIsIgnored() async throws {
+        let activeSessionID = UUID()
+        let sessionState = makeRunningSession(sessionID: activeSessionID)
+        let capture = RecordingAudioCapture()
+        let captureCoordinator = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: DispatchQueue(label: "dictation-stale-audio-session-test"),
+            maximumBufferedFrames: 2_000)
+        let journal = RecordingAudioJournalStore(appendError: nil)
+        let engine = RecordingSpeechRecognitionEngine()
+        let coordinator = makeCoordinator(
+            captureCoordinator: captureCoordinator,
+            journal: journal,
+            engine: engine,
+            sessionState: sessionState,
+            abortHandler: { _, _ in XCTFail("A stale chunk must not abort the current session.") })
+
+        try coordinator.start(sessionID: UUID())
+        capture.emit(makeChunk())
+        try await coordinator.stopAndDrain()
+
+        XCTAssertTrue(journal.appendedChunks.isEmpty)
+        XCTAssertEqual(engine.pushedSampleCount, 0)
+        XCTAssertEqual(sessionState.snapshot().sessionID, activeSessionID)
+    }
+
+    private func makeRunningSession(sessionID: UUID) -> SynchronizedSessionState {
+        let sessionState = SynchronizedSessionState()
+        _ = sessionState.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert))
+        _ = sessionState.handle(.recordingStarted(sessionID: sessionID))
+        return sessionState
+    }
+
+    private func makeCoordinator(
+        captureCoordinator: AudioCaptureSessionCoordinator,
+        journal: RecordingAudioJournalStore,
+        engine: RecordingSpeechRecognitionEngine,
+        sessionState: SynchronizedSessionState,
+        abortHandler: @escaping DictationAudioIngestionCoordinator.AbortHandler
+    ) -> DictationAudioIngestionCoordinator {
+        DictationAudioIngestionCoordinator(
+            captureCoordinator: captureCoordinator,
+            audioJournalStore: journal,
+            audioProcessingCoordinator: DictationAudioProcessingCoordinator(),
+            sessionState: sessionState,
+            audioConfigurationProvider: { AudioProcessingConfiguration() },
+            engineProvider: { engine },
+            sessionEventHandler: { event, activeSessionID in
+                sessionState.handle(event, forSessionID: activeSessionID)
+            },
+            abortHandler: abortHandler)
+    }
+
+    private func makeChunk() -> AudioChunk {
+        let samples = [Float](repeating: 0.25, count: 800)
+        return AudioChunk(
+            pcm16kMonoFloat: samples,
+            sampleRate: 16_000,
+            channelCount: 1,
+            frameCount: samples.count)
+    }
 }
 
 private final class RecordingAudioCapture: AudioCapture {
@@ -69,7 +166,12 @@ private final class RecordingAudioCapture: AudioCapture {
 
 private final class RecordingAudioJournalStore: DictationAudioJournalControlling, @unchecked Sendable {
     private let lock = NSLock()
+    private let appendError: Error?
     private var storedChunks: [[Float]] = []
+
+    init(appendError: Error?) {
+        self.appendError = appendError
+    }
 
     var hasActiveJobOrJournal: Bool { true }
     var isAudioJournalOpen: Bool { true }
@@ -80,6 +182,9 @@ private final class RecordingAudioJournalStore: DictationAudioJournalControlling
     }
 
     func appendAudio(sessionID: UUID, samples: [Float]) throws {
+        if let appendError {
+            throw appendError
+        }
         lock.lock()
         defer { lock.unlock() }
         storedChunks.append(samples)
@@ -90,6 +195,10 @@ private final class RecordingAudioJournalStore: DictationAudioJournalControlling
     func finishAudioJournal() async throws {}
     func finishAndClearSession(sessionID: UUID, onError: @escaping (Error) -> Void) {}
     func waitForJournalFinish() async {}
+}
+
+private enum AudioJournalTestError: Error {
+    case writeFailed
 }
 
 private final class RecordingSpeechRecognitionEngine: SpeechRecognitionEngine, @unchecked Sendable {
