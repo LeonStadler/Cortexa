@@ -81,6 +81,21 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertTrue(didReprocess)
     }
 
+    func testRecoveryProjectionReportsPersistenceLoadFailure() {
+        let jobs = AppShellTestDictationJobPersistence()
+        jobs.recoverableDictationsLoadError = NSError(
+            domain: "recovery-test",
+            code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "recovery database unavailable"]
+        )
+
+        let state = makeState(jobs: jobs)
+
+        XCTAssertTrue(state.recoverableDictations.isEmpty)
+        XCTAssertEqual(state.recoverableDictationsLoadError, "recovery database unavailable")
+        XCTAssertTrue(state.diagnosticsText.contains("recovery database unavailable"))
+    }
+
     func testDefaultRuntimeCompositionUsesDistinctJobPersistenceAdapter() {
         let storageRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("runtime-composition-\(UUID().uuidString)", isDirectory: true)

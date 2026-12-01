@@ -190,8 +190,24 @@ extension SettingsView {
 
     @ViewBuilder
     var recoverableDictationsContent: some View {
+        if let loadError = appState.recoverableDictationsLoadError {
+            Label(
+                text(
+                    "Wiederherstellbare Diktate konnten nicht geladen werden: \(loadError)",
+                    "Could not load dictations for recovery: \(loadError)"
+                ),
+                systemImage: "exclamationmark.triangle"
+            )
+            .foregroundStyle(.orange)
+            .textSelection(.enabled)
+        }
+
         if appState.recoverableDictations.isEmpty {
-            Text(text("Keine unterbrochenen Diktate.", "No interrupted dictations."))
+            Text(
+                appState.recoverableDictationsLoadError == nil
+                    ? text("Keine unterbrochenen Diktate.", "No interrupted dictations.")
+                    : text("Der gespeicherte Wiederherstellungsstatus ist nicht verfügbar.", "The saved recovery status is unavailable.")
+            )
                 .foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 10) {

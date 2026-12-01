@@ -728,6 +728,7 @@ final class MacAppState: ObservableObject {
     @Published var dictionaryReviewQueue: [DictionaryReviewCandidate] = []
     @Published var transcriptHistory: [TranscriptHistoryEntry] = []
     @Published private(set) var recoverableDictations: [RecoverableDictationSummary] = []
+    @Published private(set) var recoverableDictationsLoadError: String?
     @Published private(set) var reprocessingDictationID: UUID?
     @Published private(set) var aiModels: [AIModelDescriptor] = []
     @Published private(set) var voiceProviders: [VoiceProviderDescriptor] = []
@@ -1518,6 +1519,10 @@ final class MacAppState: ObservableObject {
 
     func setRecoverableDictations(_ dictations: [RecoverableDictationSummary]) {
         recoverableDictations = dictations
+    }
+
+    func setRecoverableDictationsLoadError(_ message: String?) {
+        recoverableDictationsLoadError = message
     }
 
     func setReprocessingDictationID(_ id: UUID?) {

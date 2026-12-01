@@ -56,7 +56,9 @@ extension MacAppState {
     func refreshRecoverableDictations() {
         do {
             setRecoverableDictations(try dictationJobs.loadRecoverableDictations())
+            setRecoverableDictationsLoadError(nil)
         } catch {
+            setRecoverableDictationsLoadError(error.localizedDescription)
             appendDiagnostic("Wiederherstellbare Diktate konnten nicht geladen werden: \(error.localizedDescription)")
         }
     }

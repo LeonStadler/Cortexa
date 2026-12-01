@@ -104,6 +104,7 @@ final class AppShellTestDictationRuntime: DictationRuntimeControlling, Dictation
 
 final class AppShellTestDictationJobPersistence: DictationJobPersistenceControlling {
     var recoverableDictations: [RecoverableDictationSummary] = []
+    var recoverableDictationsLoadError: Error?
     private(set) var deleteCalls: [UUID] = []
     private(set) var loadRecoverableCallCount = 0
 
@@ -115,6 +116,9 @@ final class AppShellTestDictationJobPersistence: DictationJobPersistenceControll
 
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary] {
         loadRecoverableCallCount += 1
+        if let recoverableDictationsLoadError {
+            throw recoverableDictationsLoadError
+        }
         return recoverableDictations
     }
 
