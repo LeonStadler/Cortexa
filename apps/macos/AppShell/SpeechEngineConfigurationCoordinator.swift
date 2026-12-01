@@ -1,7 +1,7 @@
 import ASRCore
 import Foundation
 
-/// Owns the active ASR adapter and resolves catalog selections to prepared runtime artifacts.
+/// Delegates runtime-specific model resolution to adapters and coordinates shared engine lifecycle.
 /// Dictation session admission and processing transitions remain owned by `DictationRuntime`.
 struct SpeechEngineConfigurationCoordinator {
     typealias EventHandler = SpeechRecognitionRuntimeController.EventHandler
@@ -9,14 +9,10 @@ struct SpeechEngineConfigurationCoordinator {
     typealias StartTaskValidator = @Sendable (UUID) throws -> Void
 
     private let runtimeController: SpeechRecognitionRuntimeController
-    private let configurationResolver: SpeechRuntimeConfigurationResolver
-    private let artifactLocator: SpeechModelArtifactLocator
-    private let bundledRuntimeCoordinator: BundledWhisperCLIRuntimeCoordinator
+    private let runtimeAdapterRegistry: SpeechModelRuntimeAdapterRegistry
     private let sessionIsCurrent: SessionValidator
     private let ensureStartTaskActive: StartTaskValidator
     private let eventHandlerProvider: @Sendable () -> EventHandler
-    private let publishStatus: @Sendable (DictationRuntimeStatus, UUID) -> Void
-    private let publishDiagnostic: @Sendable (String) -> Void
     private let publishDebug: @Sendable (String) -> Void
 
     init(
@@ -32,22 +28,24 @@ struct SpeechEngineConfigurationCoordinator {
         publishDebug: @escaping @Sendable (String) -> Void
     ) {
         self.runtimeController = runtimeController
-        self.configurationResolver = configurationResolver
-        self.artifactLocator = artifactLocator
-        self.bundledRuntimeCoordinator = bundledRuntimeCoordinator
+        self.runtimeAdapterRegistry = SpeechModelRuntimeAdapterRegistry(
+            configurationResolver: configurationResolver,
+            artifactLocator: artifactLocator,
+            bundledRuntimeCoordinator: bundledRuntimeCoordinator,
+            installedNemoModelURLProvider: { fileName in
+                try? VoiceModelInstaller.parakeetModelURL(fileName: fileName)
+            },
+            publishStatus: publishStatus,
+            publishDiagnostic: publishDiagnostic,
+            publishDebug: publishDebug)
         self.sessionIsCurrent = sessionIsCurrent
         self.ensureStartTaskActive = ensureStartTaskActive
         self.eventHandlerProvider = eventHandlerProvider
-        self.publishStatus = publishStatus
-        self.publishDiagnostic = publishDiagnostic
         self.publishDebug = publishDebug
     }
 
     func prepareInstalledRuntime() async throws -> InstalledWhisperRuntime {
-        let runtime = try await bundledRuntimeCoordinator.prepare()
-        publishDiagnostic("ASR CLI runtime ready.")
-        publishDebug("runtime.prepare.cli_synced")
-        return runtime
+        try await runtimeAdapterRegistry.prepareInstalledRuntime()
     }
 
     func snapshot() -> SpeechRecognitionRuntimeController.Snapshot {
@@ -112,76 +110,28 @@ struct SpeechEngineConfigurationCoordinator {
         let requestedModel = LocalVoiceModelCatalog.model(
             id: options.selectedVoiceModelID,
             includeParakeet: true)
-        let isFluidAudioRuntime = requestedModel?.runtime == .fluidAudio
-        let installedNemoModelURL: URL? = {
-            guard requestedModel?.runtime == .nemoSpeech,
-                  let fileName = requestedModel?.localFileName,
-                  let modelURL = try? VoiceModelInstaller.parakeetModelURL(fileName: fileName),
-                  FileManager.default.fileExists(atPath: modelURL.path) else {
-                return nil
-            }
-            return modelURL
-        }()
-        let usesManagedRuntime = isFluidAudioRuntime || installedNemoModelURL != nil
-
-        let resolution: SpeechRuntimeConfigurationResolution
-        let modelURL: URL
-        let onPreparation: () -> Void
-
-        if usesManagedRuntime, let expectedRuntime = requestedModel?.runtime {
-            resolution = try configurationResolver.resolveManagedModel(
+        let preparation = try await runtimeAdapterRegistry.resolve(
+            SpeechModelRuntimeAdapterRequest(
                 options: options,
                 runtimeMode: runtimeMode,
-                expectedRuntime: expectedRuntime)
-            if let installedNemoModelURL {
-                modelURL = installedNemoModelURL
-                onPreparation = {}
-            } else {
-                modelURL = try artifactLocator.resolve(
-                    for: resolution.modelDescriptor,
-                    modelFileName: resolution.modelFileName)
-                onPreparation = { [publishStatus, publishDiagnostic] in
-                    publishStatus(.preparingSpeechModel, sessionID)
-                    publishDiagnostic(
-                        "Preparing speech model for the Neural Engine. The first preparation can take several minutes.")
-                }
-            }
-        } else {
-            let runtime = try await prepareInstalledRuntime()
-            var availableModelFiles = try installedWhisperModelFileNames(
-                in: runtime.modelsDirectoryURL)
-            if let parakeetModel = try? VoiceModelInstaller.parakeetModelURL(
-                fileName: "parakeet-tdt-0.6b-v3.q8_0.gguf"),
-                FileManager.default.fileExists(atPath: parakeetModel.path) {
-                availableModelFiles.insert(parakeetModel.lastPathComponent)
-            }
-            resolution = try configurationResolver.resolve(
-                options: options,
-                runtimeMode: runtimeMode,
-                runtime: runtime,
-                availableModelFiles: availableModelFiles)
-            modelURL = try artifactLocator.resolve(
-                for: resolution.modelDescriptor,
-                modelFileName: resolution.modelFileName,
-                whisperModelsDirectoryURL: runtime.modelsDirectoryURL)
-            onPreparation = {}
-        }
+                sessionID: sessionID,
+                requestedModel: requestedModel))
 
         let didPrepare = try await prepareSpeechEngine(
-            descriptor: resolution.modelDescriptor,
-            modelURL: modelURL,
-            configuration: resolution.asrConfiguration,
+            descriptor: preparation.resolution.modelDescriptor,
+            modelURL: preparation.modelURL,
+            configuration: preparation.resolution.asrConfiguration,
             sessionID: sessionID,
-            onPreparation: onPreparation)
+            onPreparation: preparation.onPreparation)
         guard didPrepare else {
-            if !usesManagedRuntime {
-                publishDebug("engine.configure.reuse model=\(modelURL.lastPathComponent)")
+            if !preparation.usesManagedRuntime {
+                publishDebug("engine.configure.reuse model=\(preparation.modelURL.lastPathComponent)")
             }
             return
         }
-        guard !usesManagedRuntime else { return }
+        guard !preparation.usesManagedRuntime else { return }
         publishDebug(
-            "engine.configure.loaded model=\(modelURL.lastPathComponent) latency=\(resolution.asrConfiguration.latencyProfile.rawValue) threads=\(resolution.asrConfiguration.threadCount) beam=\(resolution.asrConfiguration.beamSize) chunkMs=\(resolution.asrConfiguration.chunkMilliseconds)")
+            "engine.configure.loaded model=\(preparation.modelURL.lastPathComponent) latency=\(preparation.resolution.asrConfiguration.latencyProfile.rawValue) threads=\(preparation.resolution.asrConfiguration.threadCount) beam=\(preparation.resolution.asrConfiguration.beamSize) chunkMs=\(preparation.resolution.asrConfiguration.chunkMilliseconds)")
     }
 
     private func prepareSpeechEngine(
@@ -212,13 +162,5 @@ struct SpeechEngineConfigurationCoordinator {
             onEvent: eventHandlerProvider())
         try ensureStartTaskActive(sessionID)
         return true
-    }
-
-    private func installedWhisperModelFileNames(in directoryURL: URL) throws -> Set<String> {
-        let files = try FileManager.default.contentsOfDirectory(
-            at: directoryURL,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles])
-        return Set(files.filter { $0.pathExtension.lowercased() == "bin" }.map(\.lastPathComponent))
     }
 }

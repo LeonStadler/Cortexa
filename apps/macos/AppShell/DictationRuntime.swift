@@ -70,6 +70,46 @@ final class DictationRuntime: @unchecked Sendable {
     private let sessionJobStore: any DictationSessionJobStoring
     private let audioJournalStore: any DictationAudioJournalControlling
     let jobMaintenanceStore: any DictationJobMaintenanceStoring
+    private let jobMaintenanceCoordinatorLock = NSLock()
+    private var storedJobMaintenanceCoordinator: DictationJobMaintenanceCoordinator?
+    private var jobMaintenanceCoordinator: DictationJobMaintenanceCoordinator {
+        jobMaintenanceCoordinatorLock.lock()
+        defer { jobMaintenanceCoordinatorLock.unlock() }
+        if let storedJobMaintenanceCoordinator { return storedJobMaintenanceCoordinator }
+        let coordinator = DictationJobMaintenanceCoordinator(
+            store: jobMaintenanceStore,
+            reserveAudioCleanup: { [weak self] in
+                guard let self else { return false }
+                return self.withSessionLock {
+                    let session = self.sessionState.snapshot()
+                    return self.jobOperationAdmission.beginAudioCleanup(
+                        canRun: !self.isRunning(state: session.state)
+                            && !self.isStarting(state: session.state)
+                            && self.activeJobID == nil
+                            && self.activeReprocessJobID == nil)
+                }
+            },
+            releaseAudioCleanup: { [weak self] in
+                guard let self else { return }
+                self.withSessionLock { self.jobOperationAdmission.finishAudioCleanup() }
+            },
+            reserveDeletion: { [weak self] jobID in
+                guard let self else { return false }
+                return self.withSessionLock {
+                    self.jobOperationAdmission.reserveDeletion(
+                        jobID: jobID,
+                        activeJobID: self.activeJobID,
+                        activeReprocessJobID: self.activeReprocessJobID)
+                }
+            },
+            releaseDeletion: { [weak self] jobID in
+                guard let self else { return }
+                self.withSessionLock { self.jobOperationAdmission.releaseDeletion(jobID: jobID) }
+            },
+            publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
+        storedJobMaintenanceCoordinator = coordinator
+        return coordinator
+    }
     private let reprocessingJobStore: any DictationReprocessingJobStoring
     private let audioJournalArtifactAccess: any AudioJournalArtifactAccessing
     private let finalizationJobAccess: any DictationFinalizationJobAccessing
@@ -649,35 +689,11 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func cleanupOrphanedAudioArtifacts() throws -> Int {
-        let cleanupStarted = withSessionLock { () -> Bool in
-            let session = sessionState.snapshot()
-            return jobOperationAdmission.beginAudioCleanup(
-                canRun: !isRunning(state: session.state)
-                    && !isStarting(state: session.state)
-                    && activeJobID == nil
-                    && activeReprocessJobID == nil)
-        }
-        guard cleanupStarted else {
-            throw JobPersistenceError.invalidData(
-                "Audioartefakte können während eines aktiven Diktats nicht bereinigt werden.")
-        }
-        defer { withSessionLock { jobOperationAdmission.finishAudioCleanup() } }
-        return try jobMaintenanceStore.cleanupOrphanedAudioArtifacts()
+        try jobMaintenanceCoordinator.cleanupOrphanedAudioArtifacts()
     }
 
     func deleteHistoryJob(id: UUID) throws {
-        let reservationGranted = withSessionLock { () -> Bool in
-            jobOperationAdmission.reserveDeletion(
-                jobID: id,
-                activeJobID: activeJobID,
-                activeReprocessJobID: activeReprocessJobID)
-        }
-        guard reservationGranted else {
-            throw JobPersistenceError.invalidData(
-                "Das Diktat wird gerade verarbeitet oder gelöscht und kann deshalb nicht gelöscht werden.")
-        }
-        defer { withSessionLock { jobOperationAdmission.releaseDeletion(jobID: id) } }
-        try jobMaintenanceStore.deleteHistoryJob(id: id)
+        try jobMaintenanceCoordinator.deleteHistoryJob(id: id)
     }
 
     func makeReprocessingController() -> DictationReprocessingController {
@@ -705,19 +721,11 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func applyAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {
-        jobMaintenanceStore.setAudioRetentionPolicy(policy)
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try self.cleanupCompletedAudioJournals(policy: policy, now: Date())
-            } catch {
-                self.publishDiagnostic(error.localizedDescription)
-            }
-        }
+        jobMaintenanceCoordinator.applyAudioRetentionPolicy(policy)
     }
 
     func cleanupCompletedAudioJournals(policy: AudioRetentionPolicy, now: Date) throws {
-        try jobMaintenanceStore.cleanupCompletedAudioJournals(policy: policy, now: now)
+        try jobMaintenanceCoordinator.cleanupCompletedAudioJournals(policy: policy, now: now)
     }
 
     private func discardDurableJob(sessionID: UUID) throws {
