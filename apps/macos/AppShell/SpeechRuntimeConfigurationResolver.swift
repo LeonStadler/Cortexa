@@ -255,3 +255,14 @@ struct SpeechRuntimeConfigurationResolver {
         return availableModelFiles.contains(localFileName)
     }
 }
+
+enum SpeechRuntimeBootstrapPolicy {
+    static func shouldPrepareWhisperRuntime(for runtime: VoiceModelRuntime?) -> Bool {
+        switch runtime {
+        case .fluidAudio, .nemoSpeech:
+            return false
+        case .whisperCpp, .unregistered, .unsupported, nil:
+            return true
+        }
+    }
+}

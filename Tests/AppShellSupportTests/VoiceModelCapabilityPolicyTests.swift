@@ -22,8 +22,9 @@ final class VoiceModelCapabilityPolicyTests: XCTestCase {
         let parakeet = model("parakeet.multilingual")
         let standard = model("whisper.standard")
         let files: Set<String> = [standard.localFileName!]
+        XCTAssertTrue(policy.supports(.language(.german), model: parakeet, currentLanguage: .auto))
         let choices: [VoiceModelCapabilityChoice] = [
-            .language(.german), .translation(.english), .liveText, .quality(.accurate)
+            .translation(.english), .liveText, .quality(.accurate)
         ]
         for choice in choices {
             XCTAssertFalse(policy.supports(choice, model: parakeet, currentLanguage: .auto))
@@ -108,12 +109,35 @@ final class VoiceModelCapabilityPolicyTests: XCTestCase {
     func testSupportedLanguagesFollowDescriptorCapabilities() {
         let parakeet = model("parakeet.multilingual")
 
-        XCTAssertEqual(policy.supportedLanguages(for: parakeet), [.auto])
+        XCTAssertEqual(
+            Set(policy.supportedLanguages(for: parakeet)),
+            Set([
+                .auto, .german, .english, .french, .spanish, .italian, .dutch,
+                .portuguese, .polish, .czech,
+            ])
+        )
         XCTAssertEqual(
             Set(policy.supportedLanguages(for: model("whisper.standard"))),
             Set(DictationLanguage.allCases)
         )
         XCTAssertEqual(policy.suggestedLanguage(for: model("whisper.nano.en"), currentLanguage: .german), .english)
+    }
+
+    func testParakeetLanguageSupportUsesCataloguedCodesWithoutLanguageSelection() {
+        let parakeet = model("parakeet.multilingual")
+        let installedFiles = Set([parakeet.localFileName!])
+
+        XCTAssertTrue(policy.supports(language: .german, model: parakeet))
+        XCTAssertFalse(policy.supports(language: .turkish, model: parakeet))
+        XCTAssertEqual(
+            policy.effectiveModel(
+                for: .german,
+                selectedModelID: parakeet.id,
+                overrides: [],
+                catalog: models,
+                installedFiles: installedFiles)?.id,
+            parakeet.id
+        )
     }
 
     func testAutomaticResolutionNeverSelectsAnUndownloadedModel() {

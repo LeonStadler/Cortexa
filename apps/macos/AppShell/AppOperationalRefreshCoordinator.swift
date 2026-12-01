@@ -41,7 +41,7 @@ final class AppOperationalRefreshCoordinator {
         updateCapabilitySummary()
         rebuildAIProcessingStack(reason)
         refreshPermissionsAfterExternalEvent(reason)
-        if selectedModelRuntime != .fluidAudio {
+        if SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: selectedModelRuntime) {
             if onboardingIsComplete {
                 prepareRuntimeIfModelAvailable()
             } else {

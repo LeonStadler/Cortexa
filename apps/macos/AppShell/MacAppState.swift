@@ -1377,7 +1377,7 @@ final class MacAppState: ObservableObject {
         rebuildAIProcessingStack(reason: "initial-load")
         updateUpdaterState()
         self.dictationRuntime.setVoiceModelActiveDuration(voiceModelActiveDuration)
-        if selectedVoiceModel?.runtime != .fluidAudio {
+        if SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: selectedVoiceModel?.runtime) {
             self.dictationRuntime.prepareRuntime()
             if onboardingStore.isComplete {
                 self.dictationRuntime.prepareRuntimeIfModelAvailable()
@@ -1400,7 +1400,7 @@ final class MacAppState: ObservableObject {
     }
 
     func onboardingDidComplete() {
-        if selectedVoiceModel?.runtime != .fluidAudio {
+        if SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: selectedVoiceModel?.runtime) {
             dictationRuntime.prepareRuntimeIfModelAvailable()
         }
         appendAudit("onboarding.completed")

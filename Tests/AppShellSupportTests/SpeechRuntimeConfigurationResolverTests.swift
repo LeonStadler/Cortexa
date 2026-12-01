@@ -148,6 +148,14 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
         XCTAssertEqual(configuration.threadCount, 4)
     }
 
+    func testBootstrapPolicyPreparesOnlyWhisperCompatibleRuntimeFallbacks() {
+        XCTAssertTrue(SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: .whisperCpp))
+        XCTAssertFalse(SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: .fluidAudio))
+        XCTAssertFalse(SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: .nemoSpeech))
+        XCTAssertTrue(SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: .unregistered))
+        XCTAssertTrue(SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: nil))
+    }
+
     private func makeRuntime(defaultModelFileName: String) -> InstalledWhisperRuntime {
         InstalledWhisperRuntime(
             rootDirectoryURL: URL(fileURLWithPath: "/tmp/cortexa-runtime"),
