@@ -39,7 +39,7 @@ Die offenen Issues #1–#28 und #37–#47 wurden am 2026-12-01 gegen den Archite
 ## Runtime-Task-Ownership (Zwischenstand)
 
 - Start-, Toggle- und Cancel-Kommandos sind asynchron; die Runtime hält weiterhin die Session-State-Machine als einzige fachliche Zustandsquelle.
-- `DictationStartTaskCoordinator` besitzt Start-Tasks je Session-ID und stellt den Task für Abbruch sowie App-Beenden bereit. Der Runtime-Lock hält diese Task-Handles nicht mehr.
+- `DictationStartTaskCoordinator` (`apps/macos/AppShell/DictationStartTaskCoordinator.swift`) besitzt Start-Tasks je Session-ID und stellt den Task für Abbruch sowie App-Beenden bereit. Der Runtime-Lock hält diese Task-Handles nicht mehr.
 - `SessionEntryController` reiht UI-Kommandos in derselben Reihenfolge ein, in der sie empfangen wurden. Das verhindert, dass parallel erzeugte Swift-Tasks Start/Stop-Ereignisse vertauschen.
 - Dies ist ein begrenzter Schritt aus #38, kein vollständiger Actor-Umbau: Aufnahmezustand und mehrere synchronen Callback-Pfade verwenden weiterhin den lock-geschützten Zustand. Die vollständige Eigentümerschaft von Session-Übergängen und die reale ASR-/Audiointegration bleiben offene Kriterien.
 
