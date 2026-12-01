@@ -1,4 +1,5 @@
 import Foundation
+import JobPersistence
 import XCTest
 @testable import AppShellSupport
 
@@ -85,5 +86,82 @@ final class DictationJobOperationAdmissionTests: XCTestCase {
             activeJobID: nil,
             activeReprocessJobID: nil,
             runtimeIsBusy: false))
+    }
+
+    func testRuntimeReleasesCleanupAndDeletionReservationsAfterStorageErrors() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("job-admission-release-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let infrastructure = DictationRuntimeFactory.makeInfrastructure(storageRootDirectory: root)
+        let failingMaintenanceStore = FailingOnceDictationJobMaintenanceStore(
+            base: infrastructure.maintenanceStore)
+        let runtime = DictationRuntime(
+            processQueue: infrastructure.processQueue,
+            sessionJobStore: infrastructure.durableJobCoordinator,
+            audioJournalStore: infrastructure.durableJobCoordinator,
+            jobMaintenanceStore: failingMaintenanceStore,
+            reprocessingJobStore: infrastructure.durableJobCoordinator,
+            audioJournalArtifactAccess: infrastructure.audioJournalArtifactStore,
+            finalizationJobAccess: infrastructure.durableJobCoordinator,
+            reprocessingOperation: nil,
+            microphonePermissionOperation: nil,
+            adapters: .live())
+
+        XCTAssertThrowsError(try runtime.cleanupOrphanedAudioArtifacts())
+        XCTAssertNoThrow(try runtime.cleanupOrphanedAudioArtifacts())
+
+        let jobID = UUID()
+        XCTAssertThrowsError(try runtime.deleteHistoryJob(id: jobID))
+        XCTAssertNoThrow(try runtime.deleteHistoryJob(id: jobID))
+    }
+}
+
+private final class FailingOnceDictationJobMaintenanceStore: DictationJobMaintenanceStoring, @unchecked Sendable {
+    private let base: any DictationJobMaintenanceStoring
+    private let lock = NSLock()
+    private var shouldFailCleanup = true
+    private var shouldFailDeletion = true
+
+    init(base: any DictationJobMaintenanceStoring) {
+        self.base = base
+    }
+
+    func deleteHistoryJob(id: UUID) throws {
+        let shouldFail = withLock {
+            defer { shouldFailDeletion = false }
+            return shouldFailDeletion
+        }
+        if shouldFail { throw JobPersistenceError.invalidData("injected deletion failure") }
+        try base.deleteHistoryJob(id: id)
+    }
+
+    func cleanupOrphanedAudioArtifacts() throws -> Int {
+        let shouldFail = withLock {
+            defer { shouldFailCleanup = false }
+            return shouldFailCleanup
+        }
+        if shouldFail { throw JobPersistenceError.invalidData("injected cleanup failure") }
+        return try base.cleanupOrphanedAudioArtifacts()
+    }
+
+    func cleanupPendingJobDeletions() throws -> [UUID] { try base.cleanupPendingJobDeletions() }
+    func markOrphanedJobsInterrupted() throws -> [UUID] { try base.markOrphanedJobsInterrupted() }
+    func loadRecoverableDictations() throws -> [RecoverableDictationSummary] { try base.loadRecoverableDictations() }
+    func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] { try base.loadCompletedHistoryEntries() }
+    func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int {
+        try base.importLegacyHistoryEntries(entries)
+    }
+    func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy) { base.setAudioRetentionPolicy(policy) }
+    func cleanupCompletedAudioJournals(policy: AudioRetentionPolicy, now: Date) throws {
+        try base.cleanupCompletedAudioJournals(policy: policy, now: now)
+    }
+    func applyAudioRetention(jobID: UUID, onFailure: (Error) -> Void) {
+        base.applyAudioRetention(jobID: jobID, onFailure: onFailure)
+    }
+
+    private func withLock<T>(_ operation: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return operation()
     }
 }
