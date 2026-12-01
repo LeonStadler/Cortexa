@@ -234,7 +234,7 @@ final class DictationRuntime: @unchecked Sendable {
         speechEngineConfigurationCoordinator.snapshot().loadedModelPath != nil
     }
     private var latestInsertedPreview = ""
-    private var stableCommitter = StreamingCommitStabilizer(stabilityThreshold: 2)
+    private let liveTranscriptUpdateCoordinator = LiveTranscriptUpdateCoordinator()
     private let textProcessor = DictationTextProcessor()
     private lazy var reprocessingCoordinator = DictationReprocessingCoordinator(
         jobStore: reprocessingJobStore,
@@ -472,7 +472,6 @@ final class DictationRuntime: @unchecked Sendable {
     private var lastRecoverableInsertDiagnosticAt: Date?
     private let liveAIResilienceCoordinator = LiveAIResilienceCoordinator()
     private var liveInsertionGeneration: UInt64 = 0
-    private var latestLiveInsertionVersion: LiveInsertionVersion?
     private var liveInsertionSubmissionTask: Task<Void, Never>?
     private lazy var liveInsertionCoordinator = LiveInsertionCoordinator(
         process: { [weak self] request in
@@ -1120,8 +1119,10 @@ final class DictationRuntime: @unchecked Sendable {
                     self.mediaPlaybackService.resetPausedPlayers()
                     self.latestInsertedPreview = ""
                     self.audioProcessingCoordinator.reset()
-                    self.stableCommitter = self.speechRuntimeConfigurationResolver
-                        .makeStreamingCommitStabilizer(for: options, runtimeMode: effectiveMode)
+                    self.liveTranscriptUpdateCoordinator.configure(
+                        generation: self.liveInsertionGeneration,
+                        stabilizer: self.speechRuntimeConfigurationResolver
+                            .makeStreamingCommitStabilizer(for: options, runtimeMode: effectiveMode))
                     self.snippetMatcher = DefaultSnippetMatcher(rules: options.snippetRules)
                 }
 
@@ -1309,13 +1310,12 @@ final class DictationRuntime: @unchecked Sendable {
         guard let runtimeSnapshot else { return }
         // Ohne gesichertes Textziel: RMS-Gate, sonst „Warten auf Ziel“ nur durch echten Sprachbeginn auslösen.
         // Mit Ziel: Partials sofort einfügen (sonst wirken leise Anfänge/Fernfeld-Mikros hackelig oder leer).
-        if !runtimeSnapshot.hasLockedTarget {
-            guard runtimeSnapshot.speechActivityDetected else { return }
+        guard LiveTranscriptAdmissionPolicy.shouldAcceptPartial(
+            hasLockedTarget: runtimeSnapshot.hasLockedTarget,
+            speechActivityDetected: runtimeSnapshot.speechActivityDetected) else {
+            return
         }
-
-        let normalized = textProcessor.sanitize(
-            textProcessor.normalize(partial.text), stage: .live)
-        guard !normalized.isEmpty else { return }
+        guard let preparedPartial = liveTranscriptUpdateCoordinator.prepare(partial) else { return }
 
         insertionQueue.async { [weak self] in
             guard let self else { return }
@@ -1326,32 +1326,20 @@ final class DictationRuntime: @unchecked Sendable {
                       self.isRunning(state: current.state),
                       self.runningMode(current.mode) == .streaming
                 else { return nil }
-
-                let stable = self.stableCommitter.ingestPartial(normalized)
-                guard self.sessionState.handle(
-                    .stableCommit(
-                        sessionID: sessionID,
-                        committedPrefix: stable.committedPrefix,
-                        tail: stable.tail)) == .applied
-                else { return nil }
-
-                let committedWithSnippets = self.applySnippetsToFinalText(
-                    stable.committedPrefix, locale: self.runningLocale)
-                let mergedPatchText = self.textProcessor.sanitize(
-                    self.textProcessor.normalize(committedWithSnippets + stable.tail),
-                    stage: .live)
-                let version = LiveInsertionVersion(
+                return self.liveTranscriptUpdateCoordinator.makeRequest(
+                    from: preparedPartial,
                     generation: runtimeSnapshot.generation,
-                    sequence: UInt64(max(partial.sequenceNumber, 0)))
-                if self.latestLiveInsertionVersion.map({
-                    $0.generation == runtimeSnapshot.generation && $0.sequence >= version.sequence
-                }) != true {
-                    self.latestLiveInsertionVersion = version
-                }
-                return LiveInsertionRequest(
-                    generation: runtimeSnapshot.generation,
-                    sequence: UInt64(max(partial.sequenceNumber, 0)),
-                    text: mergedPatchText)
+                    locale: self.runningLocale,
+                    applySnippets: { text, locale in
+                        self.applySnippetsToFinalText(text, locale: locale)
+                    },
+                    applyStableCommit: { stable in
+                        self.sessionState.handle(
+                            .stableCommit(
+                                sessionID: sessionID,
+                                committedPrefix: stable.committedPrefix,
+                                tail: stable.tail)) == .applied
+                    })
             }
             guard let request else { return }
             let previousSubmission = self.withSessionLock {
@@ -1831,7 +1819,7 @@ final class DictationRuntime: @unchecked Sendable {
                 let shouldInsert = self.withSessionLock {
                     let session = self.sessionState.snapshot()
                     return self.liveInsertionGeneration == result.generation
-                        && self.latestLiveInsertionVersion?.accepts(result) == true
+                        && self.liveTranscriptUpdateCoordinator.currentVersion?.accepts(result) == true
                         && self.isRunning(state: session.state)
                         && self.runningMode(session.mode) == .streaming
                 }
@@ -1961,7 +1949,7 @@ final class DictationRuntime: @unchecked Sendable {
     private func invalidateLiveInsertionTasks() {
         let generation = withSessionLock { () -> UInt64 in
             liveInsertionGeneration += 1
-            latestLiveInsertionVersion = nil
+            liveTranscriptUpdateCoordinator.invalidate(to: liveInsertionGeneration)
             return liveInsertionGeneration
         }
         notifyLiveCoordinatorOfInvalidation(before: generation)
@@ -2027,7 +2015,7 @@ final class DictationRuntime: @unchecked Sendable {
             self.snippetMatcher = nil
             self.waitingForInsertionTarget = false
             self.liveInsertionGeneration += 1
-            self.latestLiveInsertionVersion = nil
+            self.liveTranscriptUpdateCoordinator.invalidate(to: self.liveInsertionGeneration)
             self.audioProcessingCoordinator.reset()
             self.lastRecoverableInsertDiagnosticAt = nil
             self.accessibilityPermissionGranted = false
@@ -2046,7 +2034,7 @@ final class DictationRuntime: @unchecked Sendable {
         speechEngineConfigurationCoordinator.currentEngine().resetStreaming()
         mediaPlaybackService.resumePlaybackPausedByCortexa(
             publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
-        stableCommitter.reset()
+        liveTranscriptUpdateCoordinator.resetStabilizer()
         publishSessionActivity(false)
         scheduleRuntimeUnloadIfNeeded()
         _ = sessionCleanupGate.release(sessionID: sessionID)
