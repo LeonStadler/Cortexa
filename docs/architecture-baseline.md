@@ -41,7 +41,7 @@ Die offenen Issues #1–#28 und #37–#47 wurden am 2026-12-01 gegen den Archite
 
 - `SQLiteDictationJobRepository` prüft beim Öffnen zuerst `PRAGMA integrity_check` und anschließend `PRAGMA foreign_key_check`, bevor es WAL aktiviert, Sicherungen für Migrationen erzeugt oder Schemaänderungen ausführt. Eine strukturell beschädigte oder referenziell inkonsistente Datenbank wird mit einem Diagnosefehler abgewiesen; dadurch beginnt keine Migration auf einem ungültigen Quellbestand.
 - `JobPersistenceTests.testOpeningDatabaseWithForeignKeyViolationFailsBeforeMutation` erzeugt einen Bestand mit verwaistem Attempt, bestätigt den konkreten Fehler, byte-identische Quelldaten und das Ausbleiben einer Schema-Sicherung. Der Test und alle 32 `JobPersistenceTests` bestehen am aktuellen Arbeitsstand.
-- Die Kosten beider Prüfungen bei großen realen History-Datenbanken sind noch nicht gemessen und gehören in den Startzeit-/Datenbankgrößen-Performancevergleich aus #44.
+- Synthetischer SQLite-Mikrobenchmark (100.000 Jobs plus 100.000 referenzierte Versuche, 16.363.520 Byte): `integrity_check` 68,5 ms und `foreign_key_check` 16,5 ms auf diesem Mac. Das Schema bildet die Tabellen-/Indexprüfung nur vereinfacht ab und enthält keine realen Konfigurations-Snapshots; es ersetzt keine Messung mit einer echten Nutzer-History und ist kein allgemeines Zeitbudget.
 
 ## Runtime-Task-Ownership (Zwischenstand)
 
