@@ -54,6 +54,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private let audioJournalBufferLock = NSLock()
     private let databaseURL: URL
     private let historyFileURL: URL
     private let processQueue: DispatchQueue
@@ -452,6 +453,8 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         guard let writer else {
             throw PCMJournalWriterError.writerClosed
         }
+        audioJournalBufferLock.lock()
+        defer { audioJournalBufferLock.unlock() }
         var sourceOffset = 0
         while sourceOffset < samples.count {
             let availableCapacity = audioJournalBatchSampleCount - audioJournalBuffer.count
@@ -468,12 +471,16 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
 
     func flushAudioJournalBuffer() throws {
         guard let writer = withLock({ audioJournalWriter }) else { return }
+        audioJournalBufferLock.lock()
+        defer { audioJournalBufferLock.unlock() }
         guard !audioJournalBuffer.isEmpty else { return }
         try writer.enqueue(samples: audioJournalBuffer)
         audioJournalBuffer.removeAll(keepingCapacity: true)
     }
 
     func clearAudioJournalBuffer() {
+        audioJournalBufferLock.lock()
+        defer { audioJournalBufferLock.unlock() }
         audioJournalBuffer.removeAll(keepingCapacity: true)
     }
 

@@ -6,6 +6,32 @@ import XCTest
 @testable import AppShellSupport
 
 final class FinalizeAudioCoordinatorTests: XCTestCase {
+    func testConcurrentAudioAppendAndFlushPreservesEverySample() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let sampleCount = 128
+        let durableJobs = fixture.durableJobs
+        let sessionID = fixture.sessionID
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for sampleIndex in 0..<sampleCount {
+                group.addTask {
+                    try durableJobs.appendAudio(
+                        sessionID: sessionID,
+                        samples: [Float(sampleIndex)])
+                    try durableJobs.flushAudioJournalBuffer()
+                }
+            }
+            try await group.waitForAll()
+        }
+
+        try await fixture.durableJobs.finishAudioJournal()
+
+        let activeJob = try XCTUnwrap(fixture.durableJobs.activeJob)
+        let attempt = try activeJob.repository.attempt(id: activeJob.attemptID)
+        XCTAssertEqual(attempt.checkpointOffset, Int64(sampleCount + 3))
+    }
+
     func testPersistsAudioReadyBeforeASRAndRawCheckpointBeforeReturning() async throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
