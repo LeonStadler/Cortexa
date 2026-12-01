@@ -72,7 +72,7 @@ struct DictationRuntimeComposition {
 struct DictationRuntimeInfrastructure {
     let processQueue: DispatchQueue
     let durableJobCoordinator: DurableDictationJobCoordinator
-    let audioJournalArtifactStore: AudioJournalArtifactStore
+    let audioJournalArtifactStore: any AudioJournalArtifactAccessing
 }
 
 enum DictationRuntimeFactory {

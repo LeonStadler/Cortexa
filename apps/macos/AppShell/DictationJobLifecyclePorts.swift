@@ -66,8 +66,13 @@ protocol DictationJobMaintenanceStoring: Sendable {
 
 protocol AudioJournalArtifactAccessing: Sendable {
     var audioJournalDirectoryURL: URL { get }
+    func ensureDirectory() throws
     func audioJournalURL(jobID: UUID) -> URL
+    func containsJournal(jobID: UUID) -> Bool
+    func hasConfirmedAudio(jobID: UUID, sampleCount: Int64) -> Bool
     func acquireAudioJournalReadLease(jobID: UUID) -> AudioJournalReadLease
+    func removeAudioJournal(jobID: UUID) throws
+    func cleanupOrphanedAudioArtifacts(knownJobIDs: Set<UUID>) throws -> Int
 }
 
 protocol DictationReprocessingJobStoring: Sendable {

@@ -51,7 +51,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     private let lock = NSLock()
     private let repositoryProvider: any DictationJobRepositoryProviding
     private let historyFileURL: URL
-    let audioJournalArtifactStore: AudioJournalArtifactStore
+    let audioJournalArtifactStore: any AudioJournalArtifactAccessing
     var audioJournalDirectoryURL: URL { audioJournalArtifactStore.audioJournalDirectoryURL }
 
     private var activeJobValue: ActiveJob?
@@ -61,7 +61,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
 
     init(
         repositoryProvider: any DictationJobRepositoryProviding,
-        audioJournalArtifactStore: AudioJournalArtifactStore,
+        audioJournalArtifactStore: any AudioJournalArtifactAccessing,
         historyFileURL: URL,
         processQueue: DispatchQueue
     ) {
