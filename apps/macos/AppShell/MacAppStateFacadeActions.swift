@@ -54,50 +54,19 @@ extension MacAppState {
     }
 
     func refreshRecoverableDictations() {
-        do {
-            setRecoverableDictations(try dictationJobs.loadRecoverableDictations())
-            setRecoverableDictationsLoadError(nil)
-        } catch {
-            setRecoverableDictationsLoadError(error.localizedDescription)
-            appendDiagnostic("Wiederherstellbare Diktate konnten nicht geladen werden: \(error.localizedDescription)")
-        }
+        recoverableDictationsCoordinator.refresh()
     }
 
     func reprocessDictation(_ jobID: UUID) {
-        guard reprocessingDictationID == nil else { return }
-        setReprocessingDictationID(jobID)
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { self.setReprocessingDictationID(nil) }
-            do {
-                try await self.dictationReprocessor.reprocessDictation(jobID: jobID)
-                self.refreshRecoverableDictations()
-                self.reloadTranscriptHistory()
-            } catch is CancellationError {
-                self.appendDiagnostic("Die Wiederverarbeitung wurde unterbrochen und kann erneut gestartet werden.")
-                self.refreshRecoverableDictations()
-            } catch {
-                self.appendDiagnostic("Diktat konnte nicht erneut verarbeitet werden: \(error.localizedDescription)")
-                self.refreshRecoverableDictations()
-            }
-        }
+        recoverableDictationsCoordinator.reprocess(jobID)
     }
 
     func copyRecoverableDictationTranscript(_ jobID: UUID) {
-        guard let entry = transcriptHistory.first(where: { $0.id == jobID }) else {
-            appendDiagnostic("Gesichertes Transkript für Diktat \(jobID.uuidString) ist nicht verfügbar.")
-            return
-        }
-        copyHistoryEntry(entry)
+        recoverableDictationsCoordinator.copyTranscript(jobID)
     }
 
     func discardRecoverableDictation(_ jobID: UUID) {
-        do {
-            try dictationJobs.deleteHistoryJob(id: jobID)
-            removeRecoverableDictation(jobID)
-        } catch {
-            appendDiagnostic("Diktat konnte nicht verworfen werden: \(error.localizedDescription)")
-        }
+        recoverableDictationsCoordinator.discard(jobID)
     }
 
     func finishDictationAndPrepareForTermination() async {

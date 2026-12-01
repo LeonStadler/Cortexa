@@ -670,6 +670,29 @@ final class MacAppState: ObservableObject {
             self?.appendAudit(line)
         }
     )
+    lazy var recoverableDictationsCoordinator = RecoverableDictationsCoordinator(
+        loadRecoverableDictations: { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try self.dictationJobs.loadRecoverableDictations()
+        },
+        reprocessDictation: { [weak self] jobID in
+            guard let self else { throw CancellationError() }
+            try await self.dictationReprocessor.reprocessDictation(jobID: jobID)
+        },
+        deleteDictation: { [weak self] jobID in
+            guard let self else { throw CancellationError() }
+            try self.dictationJobs.deleteHistoryJob(id: jobID)
+        },
+        currentHistory: { [weak self] in self?.transcriptHistory ?? [] },
+        reloadHistory: { [weak self] in self?.transcriptHistoryController.loadHistory() },
+        copyHistoryEntry: { [weak self] entry in self?.transcriptHistoryController.copyHistoryEntry(entry) },
+        currentReprocessingID: { [weak self] in self?.reprocessingDictationID },
+        setRecoverableDictations: { [weak self] entries in self?.setRecoverableDictations(entries) },
+        setLoadError: { [weak self] error in self?.setRecoverableDictationsLoadError(error) },
+        setReprocessingID: { [weak self] jobID in self?.setReprocessingDictationID(jobID) },
+        removeRecoverableDictation: { [weak self] jobID in self?.removeRecoverableDictation(jobID) },
+        appendDiagnostic: { [weak self] message in self?.appendDiagnostic(message) }
+    )
     private lazy var diagnosticsController = DiagnosticsController(
         auditLogger: auditLogger,
         debugLogger: debugLogger,
