@@ -22,7 +22,7 @@ final class AppShellTestPermissionController: PermissionControlling {
 }
 
 final class AppShellTestDictationRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling {
-    var onStatus: ((String) -> Void)?
+    var onStatus: ((DictationRuntimeStatus) -> Void)?
     var onDiagnostic: ((String) -> Void)?
     var onDebugEvent: ((String) -> Void)?
     var onTranscript: ((String) -> Void)?

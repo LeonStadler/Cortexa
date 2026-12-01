@@ -1,7 +1,7 @@
 import Foundation
 
 struct DictationRuntimeEventHandlers {
-    let handleStatus: @MainActor (String) -> Void
+    let handleStatus: @MainActor (DictationRuntimeStatus) -> Void
     let handleDiagnostic: @MainActor (String) -> Void
     let handleDebugEvent: @MainActor (String) -> Void
     let handleTranscript: @MainActor (String) -> Void

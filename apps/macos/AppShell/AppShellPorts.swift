@@ -17,7 +17,7 @@ protocol DictationReprocessingControlling: AnyObject {
 }
 
 protocol DictationRuntimeControlling: AnyObject {
-    var onStatus: ((String) -> Void)? { get set }
+    var onStatus: ((DictationRuntimeStatus) -> Void)? { get set }
     var onDiagnostic: ((String) -> Void)? { get set }
     var onDebugEvent: ((String) -> Void)? { get set }
     var onTranscript: ((String) -> Void)? { get set }

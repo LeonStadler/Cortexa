@@ -28,7 +28,7 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
         await runtime.saveDictationAndPrepareForTermination()
         try await Task.sleep(nanoseconds: 50_000_000)
 
-        XCTAssertFalse(statuses.values.contains("Recording"))
+        XCTAssertFalse(statuses.values.contains(.recording))
         XCTAssertTrue(capture.didStop)
         XCTAssertTrue(engine.didCancelStreaming)
     }
@@ -48,9 +48,9 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
         let recordingExpectation = expectation(description: "Runtime reaches recording")
         let failureExpectation = expectation(description: "ASR failure reaches runtime")
         runtime.onStatus = { status in
-            if status == "Recording" {
+            if status == .recording {
                 recordingExpectation.fulfill()
-            } else if status == "Error" {
+            } else if status == .error {
                 failureExpectation.fulfill()
             }
         }
@@ -83,7 +83,7 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
         let finalTranscriptExpectation = expectation(description: "Runtime finalizes and persists text")
         let finalEvent = LockedRuntimeFinalTranscript()
         runtime.onStatus = { status in
-            if status == "Recording" {
+            if status == .recording {
                 recordingExpectation.fulfill()
             }
         }
@@ -328,15 +328,15 @@ private final class LockedRuntimeFinalTranscript: @unchecked Sendable {
 
 private final class LockedRuntimeStatuses: @unchecked Sendable {
     private let lock = NSLock()
-    private var storedValues: [String] = []
+    private var storedValues: [DictationRuntimeStatus] = []
 
-    var values: [String] {
+    var values: [DictationRuntimeStatus] {
         lock.lock()
         defer { lock.unlock() }
         return storedValues
     }
 
-    func append(_ value: String) {
+    func append(_ value: DictationRuntimeStatus) {
         lock.lock()
         storedValues.append(value)
         lock.unlock()

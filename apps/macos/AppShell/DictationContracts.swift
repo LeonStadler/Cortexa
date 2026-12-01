@@ -10,6 +10,26 @@ enum DictationMode {
     case streaming
 }
 
+enum DictationRuntimeStatus: Equatable, Sendable {
+    case idle
+    case recording
+    case error
+    case preparingSpeechModel
+
+    var displayValue: String {
+        switch self {
+        case .idle: "Idle"
+        case .recording: "Recording"
+        case .error: "Error"
+        case .preparingSpeechModel: "Preparing speech model"
+        }
+    }
+
+    var isTerminal: Bool {
+        self == .idle || self == .error
+    }
+}
+
 enum DictationLanguage: String, CaseIterable, Identifiable {
     case german = "de"
     case english = "en"

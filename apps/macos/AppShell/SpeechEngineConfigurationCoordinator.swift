@@ -15,7 +15,7 @@ struct SpeechEngineConfigurationCoordinator {
     private let sessionIsCurrent: SessionValidator
     private let ensureStartTaskActive: StartTaskValidator
     private let eventHandlerProvider: @Sendable () -> EventHandler
-    private let publishStatus: @Sendable (String, UUID) -> Void
+    private let publishStatus: @Sendable (DictationRuntimeStatus, UUID) -> Void
     private let publishDiagnostic: @Sendable (String) -> Void
     private let publishDebug: @Sendable (String) -> Void
 
@@ -27,7 +27,7 @@ struct SpeechEngineConfigurationCoordinator {
         sessionIsCurrent: @escaping SessionValidator,
         ensureStartTaskActive: @escaping StartTaskValidator,
         eventHandlerProvider: @escaping @Sendable () -> EventHandler,
-        publishStatus: @escaping @Sendable (String, UUID) -> Void,
+        publishStatus: @escaping @Sendable (DictationRuntimeStatus, UUID) -> Void,
         publishDiagnostic: @escaping @Sendable (String) -> Void,
         publishDebug: @escaping @Sendable (String) -> Void
     ) {
@@ -141,7 +141,7 @@ struct SpeechEngineConfigurationCoordinator {
                     for: resolution.modelDescriptor,
                     modelFileName: resolution.modelFileName)
                 onPreparation = { [publishStatus, publishDiagnostic] in
-                    publishStatus("Preparing speech model", sessionID)
+                    publishStatus(.preparingSpeechModel, sessionID)
                     publishDiagnostic(
                         "Preparing speech model for the Neural Engine. The first preparation can take several minutes.")
                 }

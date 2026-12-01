@@ -448,7 +448,7 @@ final class MacAppState: ObservableObject {
     @Published private(set) var installedVoiceModelFileNames: Set<String> = []
     let voiceModelOperationStore = VoiceModelOperationStore()
 
-    @Published var recordingStatus: String = "Idle"
+    @Published var recordingStatus: DictationRuntimeStatus = .idle
     @Published var diagnosticsText: String = "Initializing ASR runtime..."
     @Published var debugLogText: String = ""
     @Published var capabilitySummary: String = ""
@@ -591,7 +591,7 @@ final class MacAppState: ObservableObject {
             self?.appendDiagnostic(line)
         },
         currentRecordingStatus: { [weak self] in
-            self?.recordingStatus ?? "Idle"
+            self?.recordingStatus.displayValue ?? DictationRuntimeStatus.idle.displayValue
         },
         currentSelectedLanguageRawValue: { [weak self] in
             self?.selectedLanguage.rawValue ?? DictationLanguage.german.rawValue
@@ -674,7 +674,7 @@ final class MacAppState: ObservableObject {
         auditLogger: auditLogger,
         debugLogger: debugLogger,
         currentRecordingStatus: { [weak self] in
-            self?.recordingStatus ?? "Idle"
+            self?.recordingStatus.displayValue ?? DictationRuntimeStatus.idle.displayValue
         },
         currentPermissionSummary: { [weak self] in
             self?.permissionSummary ?? ""
@@ -1015,7 +1015,7 @@ final class MacAppState: ObservableObject {
             handlers: DictationRuntimeEventHandlers(
                 handleStatus: { [weak self] status in
                     self?.recordingStatus = status
-                    if status != "Recording" {
+                    if status != .recording {
                         self?.sessionEntryController.resetHoldSessionActive()
                     }
                 },

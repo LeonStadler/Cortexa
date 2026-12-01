@@ -13,7 +13,7 @@ import SnippetCore
 import TextTargetMac
 
 final class DictationRuntime: @unchecked Sendable {
-    var onStatus: ((String) -> Void)?
+    var onStatus: ((DictationRuntimeStatus) -> Void)?
     var onDiagnostic: ((String) -> Void)?
     var onDebugEvent: ((String) -> Void)?
     var onTranscript: ((String) -> Void)?
@@ -522,7 +522,7 @@ final class DictationRuntime: @unchecked Sendable {
             do {
                 _ = try await self.speechEngineConfigurationCoordinator.prepareInstalledRuntime()
             } catch {
-                self.publishStatus("Error", ifSessionStatusGenerationIs: statusGeneration)
+                self.publishStatus(.error, ifSessionStatusGenerationIs: statusGeneration)
                 self.publishDiagnostic("ASR init failed: \(error.localizedDescription)")
                 self.publishDebug("runtime.prepare.failed error=\(error.localizedDescription)")
             }
@@ -587,7 +587,7 @@ final class DictationRuntime: @unchecked Sendable {
         } catch is CancellationError {
             return
         } catch {
-            publishStatus("Error", ifSessionStatusGenerationIs: statusGeneration)
+            publishStatus(.error, ifSessionStatusGenerationIs: statusGeneration)
             publishDiagnostic("ASR init failed: \(error.localizedDescription)")
             publishDebug("runtime.prepare.failed error=\(error.localizedDescription)")
         }
@@ -619,7 +619,7 @@ final class DictationRuntime: @unchecked Sendable {
                 publishDiagnostic("Der Diktatabschluss läuft bereits.")
                 return
             }
-            publishStatus("Idle", forSessionID: sessionID)
+            publishStatus(.idle, forSessionID: sessionID)
             publishDiagnostic("Start wurde abgebrochen.")
             return
         }
@@ -655,7 +655,7 @@ final class DictationRuntime: @unchecked Sendable {
             publishDiagnostic("Der Diktatabschluss läuft bereits.")
             return
         }
-        publishStatus("Idle", forSessionID: sessionID)
+        publishStatus(.idle, forSessionID: sessionID)
         publishDiagnostic("Diktat wurde abgebrochen.")
         publishDebug("dictation.cancel.completed")
     }
@@ -792,7 +792,7 @@ final class DictationRuntime: @unchecked Sendable {
                 guard handleSessionEvent(
                     .permissionChanged(sessionID: sessionID, granted: false),
                     forSessionID: sessionID) == .applied else { return }
-                publishStatus("Error", forSessionID: sessionID)
+                publishStatus(.error, forSessionID: sessionID)
                 publishDiagnostic(
                     DictationRuntimeError.microphonePermissionDenied.localizedDescription)
                 await cleanupSession(sessionID: sessionID)
@@ -910,7 +910,7 @@ final class DictationRuntime: @unchecked Sendable {
                 }
                 guard recordingStarted else { throw CancellationError() }
                 publishSessionActivity(true)
-                publishStatus("Recording", forSessionID: sessionID)
+                publishStatus(.recording, forSessionID: sessionID)
                 playSoundFeedback(.started, settings: options.soundFeedback)
                 let modeText = effectiveMode == .streaming ? "Streaming Insert" : "Finalize Insert"
                 let translationText =
@@ -1036,7 +1036,7 @@ final class DictationRuntime: @unchecked Sendable {
             if shouldDiscardTranscript(finalText) {
                 try discardDurableJob(sessionID: sessionID)
                 publishTranscript("")
-                publishStatus("Idle", forSessionID: sessionID)
+                publishStatus(.idle, forSessionID: sessionID)
                 publishDiagnostic(
                     "Kein verwertbares Sprachsignal erkannt. Das Transkript wurde verworfen.")
                 playSoundFeedback(
@@ -1069,7 +1069,7 @@ final class DictationRuntime: @unchecked Sendable {
                     jobID: durableJobID
                 )
             )
-            publishStatus("Idle", forSessionID: sessionID)
+            publishStatus(.idle, forSessionID: sessionID)
             publishDiagnostic("Letztes Transkript verarbeitet.")
             playSoundFeedback(.stopped, settings: withSessionLock { currentOptions?.soundFeedback })
             publishDebug(
@@ -1967,7 +1967,7 @@ final class DictationRuntime: @unchecked Sendable {
                 jobID: durableJobID
             )
         )
-        publishStatus("Idle", forSessionID: sessionID)
+        publishStatus(.idle, forSessionID: sessionID)
         publishDiagnostic(
             "ASR-Finalisierung fehlgeschlagen. Letzter stabiler Live-Text wurde in der History gesichert."
         )
@@ -2087,7 +2087,7 @@ final class DictationRuntime: @unchecked Sendable {
             publishDiagnostic("Fehlerstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
         }
         speechEngineConfigurationCoordinator.currentEngine().cancelStreaming()
-        publishStatus("Error", forSessionID: abortSessionID)
+        publishStatus(.error, forSessionID: abortSessionID)
         guard await cleanupSession(sessionID: abortSessionID) else {
             withSessionLock { abortInProgress = false }
             return
@@ -2112,13 +2112,10 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    private func publishStatus(_ value: String) {
-        DispatchQueue.main.async { [weak self] in
-            self?.onStatus?(value)
-        }
-    }
-
-    private func publishStatus(_ value: String, ifSessionStatusGenerationIs generation: UInt64) {
+    private func publishStatus(
+        _ value: DictationRuntimeStatus,
+        ifSessionStatusGenerationIs generation: UInt64
+    ) {
         DispatchQueue.main.async { [weak self] in
             guard let self,
                   self.sessionStatusCoordinator.isCurrent(generation: generation) else { return }
@@ -2126,7 +2123,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    private func publishStatus(_ value: String, forSessionID sessionID: UUID) {
+    private func publishStatus(_ value: DictationRuntimeStatus, forSessionID sessionID: UUID) {
         let generation = sessionStatusCoordinator.recordStatus(value, sessionID: sessionID)
         guard let generation else { return }
         DispatchQueue.main.async { [weak self] in

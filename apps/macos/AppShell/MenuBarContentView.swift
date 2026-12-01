@@ -25,7 +25,7 @@ struct MenuBarContentView: View {
     }
 
     private var showsStatusHeader: Bool {
-        appState.isSessionActive || appState.recordingStatus == "Error"
+        appState.isSessionActive || appState.recordingStatus == .error
     }
 
     private var primaryActionTitle: String {
@@ -184,11 +184,11 @@ struct MenuBarContentView: View {
 
     private var statusLine: String {
         switch appState.recordingStatus {
-        case "Recording":
+        case .recording:
             return text("Hört zu…", "Listening…")
-        case "Error":
+        case .error:
             return text("Aufmerksamkeit erforderlich", "Needs attention")
-        case "Idle":
+        case .idle:
             if !appState.isOnboardingComplete {
                 return text("Einrichtung offen", "Setup required")
             }
@@ -203,18 +203,18 @@ struct MenuBarContentView: View {
             case .unavailable:
                 return text("Zugriff erforderlich", "Needs access")
             }
-        default:
+        case .preparingSpeechModel:
             return text("Aktiv", "Active")
         }
     }
 
     private var statusColor: Color {
         switch appState.recordingStatus {
-        case "Recording":
+        case .recording:
             return .red
-        case "Error":
+        case .error:
             return .orange
-        default:
+        case .idle, .preparingSpeechModel:
             return appState.hasPermissionProblems ? .yellow : .green
         }
     }
@@ -224,7 +224,7 @@ struct MenuBarContentView: View {
             return
                 "\(appState.selectedLanguage.localizedDisplayName(interfaceLanguageCode: effectiveLanguage.embeddedInterfaceCode)) • \(insertionModeLabel)"
         }
-        if appState.recordingStatus == "Error" {
+        if appState.recordingStatus == .error {
             return appState.statusHintText
         }
         if !appState.isOnboardingComplete {

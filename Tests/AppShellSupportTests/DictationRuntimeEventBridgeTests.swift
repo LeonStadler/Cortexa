@@ -9,7 +9,7 @@ final class DictationRuntimeEventBridgeTests: XCTestCase {
     func testConnectDeliversStatusAndTranscriptOnMainActor() async {
         let runtime = BridgeTestRuntime()
         let bridge = DictationRuntimeEventBridge()
-        var receivedStatuses: [String] = []
+        var receivedStatuses: [DictationRuntimeStatus] = []
         var receivedTranscripts: [String] = []
 
         bridge.connect(
@@ -35,13 +35,13 @@ final class DictationRuntimeEventBridgeTests: XCTestCase {
             )
         )
 
-        runtime.onStatus?("Recording")
+        runtime.onStatus?(.recording)
         runtime.onTranscript?("Zwischenstand")
 
         _ = await eventually {
-            receivedStatuses == ["Recording"] && receivedTranscripts == ["Zwischenstand"]
+            receivedStatuses == [.recording] && receivedTranscripts == ["Zwischenstand"]
         }
-        XCTAssertEqual(receivedStatuses, ["Recording"])
+        XCTAssertEqual(receivedStatuses, [.recording])
         XCTAssertEqual(receivedTranscripts, ["Zwischenstand"])
     }
 
@@ -136,7 +136,7 @@ final class DictationRuntimeEventBridgeTests: XCTestCase {
 }
 
 private final class BridgeTestRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling {
-    var onStatus: ((String) -> Void)?
+    var onStatus: ((DictationRuntimeStatus) -> Void)?
     var onDiagnostic: ((String) -> Void)?
     var onDebugEvent: ((String) -> Void)?
     var onTranscript: ((String) -> Void)?

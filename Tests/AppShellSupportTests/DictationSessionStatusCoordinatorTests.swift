@@ -3,6 +3,19 @@ import XCTest
 @testable import AppShellSupport
 
 final class DictationSessionStatusCoordinatorTests: XCTestCase {
+    func testTypedStatusesPreserveExistingPresentationValuesAndTerminalRules() {
+        XCTAssertEqual(DictationRuntimeStatus.idle.displayValue, "Idle")
+        XCTAssertEqual(DictationRuntimeStatus.recording.displayValue, "Recording")
+        XCTAssertEqual(DictationRuntimeStatus.error.displayValue, "Error")
+        XCTAssertEqual(
+            DictationRuntimeStatus.preparingSpeechModel.displayValue,
+            "Preparing speech model")
+        XCTAssertTrue(DictationRuntimeStatus.idle.isTerminal)
+        XCTAssertTrue(DictationRuntimeStatus.error.isTerminal)
+        XCTAssertFalse(DictationRuntimeStatus.recording.isTerminal)
+        XCTAssertFalse(DictationRuntimeStatus.preparingSpeechModel.isTerminal)
+    }
+
     func testBeginningSessionInvalidatesEarlierGeneration() {
         let coordinator = DictationSessionStatusCoordinator()
         let first = UUID()
@@ -13,8 +26,8 @@ final class DictationSessionStatusCoordinatorTests: XCTestCase {
         coordinator.begin(sessionID: second)
 
         XCTAssertFalse(coordinator.isCurrent(generation: firstGeneration))
-        XCTAssertNil(coordinator.recordStatus("Recording", sessionID: first))
-        XCTAssertNotNil(coordinator.recordStatus("Recording", sessionID: second))
+        XCTAssertNil(coordinator.recordStatus(.recording, sessionID: first))
+        XCTAssertNotNil(coordinator.recordStatus(.recording, sessionID: second))
     }
 
     func testTerminalStatusRejectsLaterNonterminalUpdates() {
@@ -22,10 +35,10 @@ final class DictationSessionStatusCoordinatorTests: XCTestCase {
         let sessionID = UUID()
         coordinator.begin(sessionID: sessionID)
 
-        let terminalGeneration = coordinator.recordStatus("Idle", sessionID: sessionID)
+        let terminalGeneration = coordinator.recordStatus(.idle, sessionID: sessionID)
 
         XCTAssertNotNil(terminalGeneration)
-        XCTAssertNil(coordinator.recordStatus("Recording", sessionID: sessionID))
+        XCTAssertNil(coordinator.recordStatus(.recording, sessionID: sessionID))
     }
 
     func testCleanupInvalidatesQueuedNonterminalStatus() throws {
@@ -33,13 +46,13 @@ final class DictationSessionStatusCoordinatorTests: XCTestCase {
         let sessionID = UUID()
         coordinator.begin(sessionID: sessionID)
         let queuedGeneration = try XCTUnwrap(
-            coordinator.recordStatus("Recording", sessionID: sessionID))
+            coordinator.recordStatus(.recording, sessionID: sessionID))
 
         coordinator.markTerminal(sessionID: sessionID)
 
         XCTAssertFalse(coordinator.isCurrent(sessionID: sessionID, generation: queuedGeneration))
-        XCTAssertNil(coordinator.recordStatus("Preparing speech model", sessionID: sessionID))
-        XCTAssertNotNil(coordinator.recordStatus("Idle", sessionID: sessionID))
+        XCTAssertNil(coordinator.recordStatus(.preparingSpeechModel, sessionID: sessionID))
+        XCTAssertNotNil(coordinator.recordStatus(.idle, sessionID: sessionID))
     }
 
     func testQueuedStatusRequiresSameSessionAndGeneration() {
@@ -47,7 +60,7 @@ final class DictationSessionStatusCoordinatorTests: XCTestCase {
         let first = UUID()
         let second = UUID()
         coordinator.begin(sessionID: first)
-        let firstStatusGeneration = coordinator.recordStatus("Recording", sessionID: first)
+        let firstStatusGeneration = coordinator.recordStatus(.recording, sessionID: first)
 
         coordinator.begin(sessionID: second)
 

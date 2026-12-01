@@ -261,8 +261,8 @@ final class AppShellCharacterizationTests: XCTestCase {
 
         XCTAssertTrue(bridge.connectedRuntime === runtime)
 
-        bridge.handlers?.handleStatus("Recording")
-        XCTAssertEqual(state.recordingStatus, "Recording")
+        bridge.handlers?.handleStatus(.recording)
+        XCTAssertEqual(state.recordingStatus, .recording)
 
         bridge.handlers?.handleTranscript("Zwischenstand")
         XCTAssertEqual(state.lastTranscript, "Zwischenstand")
@@ -576,7 +576,7 @@ private final class StubPermissionController: PermissionControlling {
 }
 
 private final class StubDictationRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling {
-    var onStatus: ((String) -> Void)?
+    var onStatus: ((DictationRuntimeStatus) -> Void)?
     var onDiagnostic: ((String) -> Void)?
     var onDebugEvent: ((String) -> Void)?
     var onTranscript: ((String) -> Void)?

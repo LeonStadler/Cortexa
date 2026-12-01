@@ -6,11 +6,11 @@ import SwiftUI
 extension MacAppState {
     var menuBarIconName: String {
         switch recordingStatus {
-        case "Recording":
+        case .recording:
             return "mic.fill"
-        case "Error":
+        case .error:
             return "exclamationmark.triangle.fill"
-        default:
+        case .idle, .preparingSpeechModel:
             return "waveform"
         }
     }
@@ -78,9 +78,9 @@ extension MacAppState {
 
     var hotkeyHintText: String {
         switch recordingStatus {
-        case "Recording":
+        case .recording:
             return "Diktat stoppen: \(selectedHotkey.displayName)"
-        default:
+        case .idle, .error, .preparingSpeechModel:
             return "Diktat starten: \(selectedHotkey.displayName)"
         }
     }
@@ -129,22 +129,22 @@ extension MacAppState {
 
     var statusBadgeText: String {
         switch recordingStatus {
-        case "Recording":
+        case .recording:
             return "Aufnahme läuft"
-        case "Error":
+        case .error:
             return "Fehler"
-        default:
+        case .idle, .preparingSpeechModel:
             return "Bereit"
         }
     }
 
     var statusBadgeColor: Color {
         switch recordingStatus {
-        case "Recording":
+        case .recording:
             return .green
-        case "Error":
+        case .error:
             return .red
-        default:
+        case .idle, .preparingSpeechModel:
             return .secondary
         }
     }
@@ -152,13 +152,13 @@ extension MacAppState {
     var statusHintText: String {
         let latestDiagnosticLine = Self.latestDiagnosticLine(from: diagnosticsText)
         switch recordingStatus {
-        case "Recording":
+        case .recording:
             return lastTranscript.isEmpty
                 ? "Mikrofon aktiv – sprich, um Text einzufügen."
                 : "Letztes Transkript: \(Self.summarize(lastTranscript))"
-        case "Error":
+        case .error:
             return Self.stripDiagnosticPrefix(latestDiagnosticLine)
-        default:
+        case .idle, .preparingSpeechModel:
             return lastTranscript.isEmpty
                 ? "Bereit für ein neues Diktat."
                 : "Letztes Transkript: \(Self.summarize(lastTranscript))"

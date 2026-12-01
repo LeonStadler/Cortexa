@@ -35,12 +35,11 @@ final class DictationSessionStatusCoordinator: @unchecked Sendable {
         }
     }
 
-    func recordStatus(_ value: String, sessionID: UUID) -> UInt64? {
+    func recordStatus(_ value: DictationRuntimeStatus, sessionID: UUID) -> UInt64? {
         locked {
             guard latestSessionID == sessionID else { return nil }
-            let isTerminal = value == "Idle" || value == "Error"
-            guard isTerminal || terminalSessionID != sessionID else { return nil }
-            if isTerminal { terminalSessionID = sessionID }
+            guard value.isTerminal || terminalSessionID != sessionID else { return nil }
+            if value.isTerminal { terminalSessionID = sessionID }
             generation &+= 1
             return generation
         }
