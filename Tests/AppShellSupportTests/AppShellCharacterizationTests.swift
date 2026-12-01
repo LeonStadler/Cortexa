@@ -68,7 +68,7 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertEqual(runtime.openAccessibilitySettingsCallCount, 0)
     }
 
-    func testToggleTranscriptionUsesFinalizeModeWhenClipboardOnlyIsSelected() {
+    func testToggleTranscriptionUsesFinalizeModeWhenClipboardOnlyIsSelected() async {
         let permissions = StubPermissionController(
             microphone: .granted,
             accessibility: .denied
@@ -80,12 +80,14 @@ final class AppShellCharacterizationTests: XCTestCase {
         state.streamingEnabled = true
         state.toggleTranscriptionFromUI()
 
+        let commandCompleted = await eventually { runtime.toggleCalls.count == 1 }
+        XCTAssertTrue(commandCompleted)
         XCTAssertEqual(runtime.toggleCalls.count, 1)
         XCTAssertEqual(runtime.toggleCalls.first?.mode, .finalize)
         XCTAssertEqual(runtime.toggleCalls.first?.finalResultDeliveryMode, .clipboardOnly)
     }
 
-    func testToggleTranscriptionUsesStreamingModeWhenEnabled() {
+    func testToggleTranscriptionUsesStreamingModeWhenEnabled() async {
         let permissions = StubPermissionController(
             microphone: .granted,
             accessibility: .denied
@@ -97,6 +99,8 @@ final class AppShellCharacterizationTests: XCTestCase {
         state.streamingEnabled = true
         state.toggleTranscriptionFromUI()
 
+        let commandCompleted = await eventually { runtime.toggleCalls.count == 1 }
+        XCTAssertTrue(commandCompleted)
         XCTAssertEqual(runtime.toggleCalls.count, 1)
         XCTAssertEqual(runtime.toggleCalls.first?.mode, .streaming)
     }
@@ -112,6 +116,8 @@ final class AppShellCharacterizationTests: XCTestCase {
         state.holdToDictateEnabled = true
         state.handleHoldShortcutPressed()
 
+        let pressed = await eventually { runtime.toggleCalls.count == 1 }
+        XCTAssertTrue(pressed)
         XCTAssertEqual(runtime.toggleCalls.count, 1)
         XCTAssertEqual(runtime.toggleCalls.first?.mode, .streaming)
 
@@ -383,11 +389,19 @@ final class AppShellCharacterizationTests: XCTestCase {
 
         let togglesBeforeToggleShortcut = runtime.toggleCalls.count
         hotkeyManager.onToggle?()
+        let toggled = await eventually {
+            runtime.toggleCalls.count == togglesBeforeToggleShortcut + 1
+        }
+        XCTAssertTrue(toggled)
         XCTAssertEqual(runtime.toggleCalls.count, togglesBeforeToggleShortcut + 1)
 
         state.holdToDictateEnabled = true
         let togglesBeforeHoldPress = runtime.toggleCalls.count
         hotkeyManager.onHoldPress?()
+        let holdPressed = await eventually {
+            runtime.toggleCalls.count == togglesBeforeHoldPress + 1
+        }
+        XCTAssertTrue(holdPressed)
         XCTAssertEqual(runtime.toggleCalls.count, togglesBeforeHoldPress + 1)
         runtime.emitSessionActivityChanged(true)
         let becameActive = await eventually {
@@ -404,6 +418,8 @@ final class AppShellCharacterizationTests: XCTestCase {
 
         let cancelsBefore = runtime.cancelCallCount
         hotkeyManager.onCancel?()
+        let cancelled = await eventually { runtime.cancelCallCount == cancelsBefore + 1 }
+        XCTAssertTrue(cancelled)
         XCTAssertEqual(runtime.cancelCallCount, cancelsBefore + 1)
 
         let previousStreaming = state.streamingEnabled
@@ -537,7 +553,7 @@ private final class StubDictationRuntime: DictationRuntimeControlling {
     }
     func reprocessDictation(jobID: UUID) async throws {}
     func finishDictationAndPrepareForTermination() async {}
-    func saveDictationAndPrepareForTermination() async { cancel() }
+    func saveDictationAndPrepareForTermination() async { await cancel() }
     func prepareRuntime() {
         prepareRuntimeCallCount += 1
     }
@@ -550,15 +566,15 @@ private final class StubDictationRuntime: DictationRuntimeControlling {
         setVoiceModelActiveDurationCalls.append(duration)
     }
 
-    func toggle(options: DictationStartOptions) {
+    func toggle(options: DictationStartOptions) async {
         toggleCalls.append(options)
     }
 
-    func cancel() {
+    func cancel() async {
         cancelCallCount += 1
     }
 
-    func start(options: DictationStartOptions) {
+    func start(options: DictationStartOptions) async {
         startCalls.append(options)
     }
 

@@ -50,7 +50,7 @@ extension MacAppState {
     func cancelTranscriptionFromUI() {
         sessionEntryController.cancelPendingRestoreStart()
         appendAudit("session.cancel")
-        dictationRuntime.cancel()
+        sessionEntryController.cancelRuntime()
     }
 
     func refreshRecoverableDictations() {

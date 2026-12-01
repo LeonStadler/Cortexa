@@ -336,6 +336,32 @@ enum DictationRuntimeError: LocalizedError {
     }
 }
 
+private actor DictationStartTaskCoordinator {
+    private var tasksBySessionID: [UUID: Task<Void, Never>] = [:]
+
+    func register(_ task: Task<Void, Never>, for sessionID: UUID) {
+        tasksBySessionID[sessionID] = task
+        Task { [weak self] in
+            await task.value
+            await self?.removeTask(for: sessionID)
+        }
+    }
+
+    func task(for sessionID: UUID) -> Task<Void, Never>? {
+        tasksBySessionID[sessionID]
+    }
+
+    func cancelTask(for sessionID: UUID) -> Task<Void, Never>? {
+        let task = tasksBySessionID[sessionID]
+        task?.cancel()
+        return task
+    }
+
+    private func removeTask(for sessionID: UUID) {
+        tasksBySessionID[sessionID] = nil
+    }
+}
+
 final class DictationRuntime: @unchecked Sendable {
     var onStatus: ((String) -> Void)?
     var onDiagnostic: ((String) -> Void)?
@@ -400,8 +426,7 @@ final class DictationRuntime: @unchecked Sendable {
         case nil: return nil
         }
     }
-    private var startTask: Task<Void, Never>?
-    private var startTaskSessionID: UUID?
+    private let startTaskCoordinator = DictationStartTaskCoordinator()
     private var runtimePrepared: Bool { speechRuntimeController.snapshot().loadedModelPath != nil }
     private var installedRuntime: InstalledWhisperRuntime?
     private var installedRuntimePreparationTask: Task<InstalledWhisperRuntime, Error>?
@@ -901,7 +926,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    func toggle(options: DictationStartOptions) {
+    func toggle(options: DictationStartOptions) async {
         let snapshot = withSessionLock {
             let session = sessionState.snapshot()
             return (
@@ -912,7 +937,7 @@ final class DictationRuntime: @unchecked Sendable {
 
         if snapshot.isStarting {
             guard let sessionID = snapshot.sessionID else { return }
-            cancelActiveSession(sessionID: sessionID)
+            await cancelActiveSession(sessionID: sessionID)
             publishStatus("Idle", forSessionID: sessionID)
             publishDiagnostic("Start wurde abgebrochen.")
             return
@@ -926,10 +951,10 @@ final class DictationRuntime: @unchecked Sendable {
             return
         }
 
-        start(options: options)
+        await start(options: options)
     }
 
-    func cancel() {
+    func cancel() async {
         let snapshot = withSessionLock {
             let session = sessionState.snapshot()
             return (
@@ -945,7 +970,7 @@ final class DictationRuntime: @unchecked Sendable {
 
         publishDebug("dictation.cancel.begin")
         guard let sessionID = snapshot.sessionID else { return }
-        cancelActiveSession(sessionID: sessionID)
+        await cancelActiveSession(sessionID: sessionID)
         publishStatus("Idle", forSessionID: sessionID)
         publishDiagnostic("Diktat wurde abgebrochen.")
         publishDebug("dictation.cancel.completed")
@@ -957,8 +982,7 @@ final class DictationRuntime: @unchecked Sendable {
             return (
                 isStarting: isStarting(state: session.state),
                 isRunning: isRunning(state: session.state),
-                sessionID: session.sessionID,
-                startTask: startTask)
+                sessionID: session.sessionID)
         }
         if snapshot.isRunning {
             if let sessionID = snapshot.sessionID {
@@ -966,9 +990,11 @@ final class DictationRuntime: @unchecked Sendable {
             }
         } else if snapshot.isStarting {
             if let sessionID = snapshot.sessionID {
-                cancelActiveSession(sessionID: sessionID)
+                await cancelActiveSession(sessionID: sessionID)
             }
-            await snapshot.startTask?.value
+            if let sessionID = snapshot.sessionID {
+                await startTaskCoordinator.task(for: sessionID)?.value
+            }
         }
         await waitForJournalFinish()
     }
@@ -979,29 +1005,29 @@ final class DictationRuntime: @unchecked Sendable {
             return (
                 isStarting: isStarting(state: session.state),
                 isRunning: isRunning(state: session.state),
-                sessionID: session.sessionID,
-                startTask: startTask)
+                sessionID: session.sessionID)
         }
         if snapshot.isStarting || snapshot.isRunning {
             if let sessionID = snapshot.sessionID {
-                cancelActiveSession(sessionID: sessionID)
+                await cancelActiveSession(sessionID: sessionID)
             }
-            await snapshot.startTask?.value
+            if let sessionID = snapshot.sessionID {
+                await startTaskCoordinator.task(for: sessionID)?.value
+            }
         }
         await waitForJournalFinish()
     }
 
-    private func cancelActiveSession(sessionID: UUID) {
-        let cancellation = withSessionLock { () -> (Task<Void, Never>?, Bool) in
-            guard sessionState.snapshot().sessionID == sessionID else { return (nil, false) }
+    private func cancelActiveSession(sessionID: UUID) async {
+        let accepted = withSessionLock { () -> Bool in
+            guard sessionState.snapshot().sessionID == sessionID else { return false }
             _ = sessionState.handle(.cancelRequested(sessionID: sessionID))
-            return (startTask, true)
+            return true
         }
-        guard cancellation.1 else { return }
+        guard accepted else { return }
         invalidateLiveInsertionTasks()
         drainLiveInsertionQueue()
-        let pendingStartTask = cancellation.0
-        pendingStartTask?.cancel()
+        let pendingStartTask = await startTaskCoordinator.cancelTask(for: sessionID)
         speechRuntimeController.currentEngine().cancelStreaming()
         do {
             try updateDurableState(
@@ -1037,13 +1063,6 @@ final class DictationRuntime: @unchecked Sendable {
     ) -> Task<Void, Never> {
         Task { [weak self] in
             guard let self else { return }
-            defer {
-                self.withSessionLock {
-                    guard self.startTaskSessionID == sessionID else { return }
-                    self.startTask = nil
-                    self.startTaskSessionID = nil
-                }
-            }
 
             guard !Task.isCancelled,
                   self.sessionState.snapshot().acceptsStartTask(sessionID: sessionID) else {
@@ -1222,36 +1241,35 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    func start(options: DictationStartOptions) {
+    func start(options: DictationStartOptions) async {
         publishDebug(
             "dictation.start.requested mode=\(options.mode == .streaming ? "streaming" : "finalize") language=\(options.language.rawValue) translation=\(options.translationOutput.rawValue) performance=\(options.performance.rawValue)"
         )
         cancelRuntimeUnloadTask()
-        let startDecision = withSessionLock { () -> (String?, Task<Void, Error>?) in
+        let startDecision = withSessionLock { () -> (String?, UUID?, Task<Void, Error>?, Task<Void, Never>?) in
             let sessionSnapshot = sessionState.snapshot()
             if audioArtifactCleanupInProgress || sessionCleanupGate.isActive || abortInProgress {
-                return ("Die lokale Wiederherstellung wird noch vorbereitet. Bitte kurz warten.", nil)
+                return ("Die lokale Wiederherstellung wird noch vorbereitet. Bitte kurz warten.", nil, nil, nil)
             }
             if isRunning(state: sessionSnapshot.state) {
-                return (DictationRuntimeError.alreadyRunning.localizedDescription, nil)
+                return (DictationRuntimeError.alreadyRunning.localizedDescription, nil, nil, nil)
             }
             if isStarting(state: sessionSnapshot.state) {
-                return ("Diktat startet bereits.", nil)
+                return ("Diktat startet bereits.", nil, nil, nil)
             }
             let sessionID = UUID()
             let mode: SessionMode = options.mode == .streaming ? .streamingInsert : .finalizeInsert
             guard sessionState.handle(.startRequested(sessionID: sessionID, mode: mode)) == .applied else {
-                return ("Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden.", nil)
+                return ("Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden.", nil, nil, nil)
             }
             invalidateASRCallbacks()
             sessionStatusCoordinator.begin(sessionID: sessionID)
             let reprocessTask = activeReprocessTask
-            startTask = makeStartTask(
+            let startTask = makeStartTask(
                 sessionID: sessionID,
                 options: options,
                 reprocessTask: reprocessTask)
-            startTaskSessionID = sessionID
-            return (nil, reprocessTask)
+            return (nil, sessionID, reprocessTask, startTask)
         }
 
         if let startPermissionMessage = startDecision.0 {
@@ -1259,7 +1277,9 @@ final class DictationRuntime: @unchecked Sendable {
             return
         }
 
-        startDecision.1?.cancel()
+        guard let sessionID = startDecision.1, let startTask = startDecision.3 else { return }
+        await startTaskCoordinator.register(startTask, for: sessionID)
+        startDecision.2?.cancel()
     }
 
     func stop() async {
@@ -2335,14 +2355,9 @@ final class DictationRuntime: @unchecked Sendable {
         _ = sessionCleanupGate.registerJournalFinish(sessionID: sessionID) {
             finishJournalAndClearSession(sessionID: sessionID)
         }
-        let tasksToCancel = withSessionLock { () -> (Task<Void, Never>?, Task<Void, Never>?, UInt64)? in
+        let tasksToCancel = withSessionLock { () -> (Task<Void, Never>?, UInt64)? in
             guard sessionState.snapshot().sessionID == sessionID else { return nil }
-            let startTask = self.startTask
             let pendingTask = self.pendingStreamingInsertionTask
-            if self.startTaskSessionID == sessionID {
-                self.startTask = nil
-                self.startTaskSessionID = nil
-            }
             self.sessionState.reset()
             self.currentOptions = nil
             self.target = nil
@@ -2358,15 +2373,15 @@ final class DictationRuntime: @unchecked Sendable {
             self.speechActivityDetector.reset()
             self.lastRecoverableInsertDiagnosticAt = nil
             self.accessibilityPermissionGranted = false
-            return (startTask, pendingTask, liveInsertionGeneration)
+            return (pendingTask, liveInsertionGeneration)
         }
         guard let tasksToCancel else {
             _ = sessionCleanupGate.release(sessionID: sessionID)
             return false
         }
+        Task { await startTaskCoordinator.cancelTask(for: sessionID) }
         tasksToCancel.0?.cancel()
-        tasksToCancel.1?.cancel()
-        notifyLiveCoordinatorOfInvalidation(before: tasksToCancel.2)
+        notifyLiveCoordinatorOfInvalidation(before: tasksToCancel.1)
         audioPreprocessor.reset()
         speechRuntimeController.currentEngine().resetStreaming()
         mediaPlaybackService.resumePlaybackPausedByCortexa(

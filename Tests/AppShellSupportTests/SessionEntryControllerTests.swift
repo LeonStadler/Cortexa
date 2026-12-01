@@ -10,7 +10,7 @@ import XCTest
 
 @MainActor
 final class SessionEntryControllerTests: XCTestCase {
-    func testHoldShortcutStartsAndStopsWhenHoldModeIsEnabled() {
+    func testHoldShortcutStartsAndStopsWhenHoldModeIsEnabled() async {
         let runtime = AppShellTestDictationRuntime()
         var refreshCount = 0
         var sessionActive = false
@@ -29,6 +29,8 @@ final class SessionEntryControllerTests: XCTestCase {
         sessionActive = true
         controller.handleHoldShortcutReleased()
 
+        let commandsCompleted = await eventually { runtime.toggleCalls.count == 2 }
+        XCTAssertTrue(commandsCompleted)
         XCTAssertEqual(refreshCount, 1)
         XCTAssertEqual(runtime.toggleCalls.count, 2)
         XCTAssertEqual(runtime.startCalls.count, 0)
@@ -36,7 +38,7 @@ final class SessionEntryControllerTests: XCTestCase {
         XCTAssertEqual(audits.last, "hotkey.hold.release recordingStatus=idle")
     }
 
-    func testResetHoldSessionActivePreventsReleaseToggle() {
+    func testResetHoldSessionActivePreventsReleaseToggle() async {
         let runtime = AppShellTestDictationRuntime()
         var sessionActive = false
         let controller = makeController(
@@ -51,10 +53,12 @@ final class SessionEntryControllerTests: XCTestCase {
         sessionActive = true
         controller.handleHoldShortcutReleased()
 
+        let commandCompleted = await eventually { runtime.toggleCalls.count == 1 }
+        XCTAssertTrue(commandCompleted)
         XCTAssertEqual(runtime.toggleCalls.count, 1)
     }
 
-    func testToggleTranscriptionFromUIStopsAnActiveSession() {
+    func testToggleTranscriptionFromUIStopsAnActiveSession() async {
         let runtime = AppShellTestDictationRuntime()
         let sessionActive = true
         var audits: [String] = []
@@ -67,12 +71,14 @@ final class SessionEntryControllerTests: XCTestCase {
 
         controller.toggleTranscriptionFromUI()
 
+        let commandCompleted = await eventually { runtime.toggleCalls.count == 1 }
+        XCTAssertTrue(commandCompleted)
         XCTAssertEqual(runtime.toggleCalls.count, 1)
         XCTAssertEqual(runtime.startCalls.count, 0)
         XCTAssertEqual(audits, ["session.toggle stop"])
     }
 
-    func testToggleTranscriptionFromMenuBarStartsRuntimeWhenDirectInsertionIsUnavailable() {
+    func testToggleTranscriptionFromMenuBarStartsRuntimeWhenDirectInsertionIsUnavailable() async {
         let runtime = AppShellTestDictationRuntime()
         var refreshCount = 0
         var audits: [String] = []
@@ -85,13 +91,15 @@ final class SessionEntryControllerTests: XCTestCase {
 
         controller.toggleTranscriptionFromMenuBar()
 
+        let commandCompleted = await eventually { runtime.startCalls.count == 1 }
+        XCTAssertTrue(commandCompleted)
         XCTAssertEqual(refreshCount, 1)
         XCTAssertEqual(runtime.startCalls.count, 1)
         XCTAssertEqual(runtime.toggleCalls.count, 0)
         XCTAssertTrue(audits.first?.hasPrefix("session.toggle.menuBar start mode=") == true)
     }
 
-    func testToggleTranscriptionFromMenuBarStopsAnActiveSession() {
+    func testToggleTranscriptionFromMenuBarStopsAnActiveSession() async {
         let runtime = AppShellTestDictationRuntime()
         let sessionActive = true
         var refreshCount = 0
@@ -104,6 +112,8 @@ final class SessionEntryControllerTests: XCTestCase {
 
         controller.toggleTranscriptionFromMenuBar()
 
+        let commandCompleted = await eventually { runtime.toggleCalls.count == 1 }
+        XCTAssertTrue(commandCompleted)
         XCTAssertEqual(refreshCount, 0)
         XCTAssertEqual(runtime.toggleCalls.count, 1)
         XCTAssertEqual(runtime.startCalls.count, 0)
@@ -160,7 +170,7 @@ final class SessionEntryControllerTests: XCTestCase {
             }))
     }
 
-    func testStartTranscriptionForShortcutFallsBackToToggleWhenRestoreDecisionIsFalse() {
+    func testStartTranscriptionForShortcutFallsBackToToggleWhenRestoreDecisionIsFalse() async {
         let runtime = AppShellTestDictationRuntime()
         let controller = makeController(
             dictationRuntime: runtime,
@@ -170,12 +180,14 @@ final class SessionEntryControllerTests: XCTestCase {
 
         controller.startTranscriptionForShortcut()
 
+        let commandCompleted = await eventually { runtime.toggleCalls.count == 1 }
+        XCTAssertTrue(commandCompleted)
         XCTAssertEqual(runtime.toggleCalls.count, 1)
         XCTAssertEqual(runtime.startCalls.count, 0)
     }
 
     func testStartTranscriptionForShortcutFallsBackToToggleWhenRestoreIsEnabledButNoPreviousApp()
-    {
+    async {
         let runtime = AppShellTestDictationRuntime()
         let controller = makeController(
             dictationRuntime: runtime,
@@ -186,6 +198,8 @@ final class SessionEntryControllerTests: XCTestCase {
 
         controller.startTranscriptionForShortcut()
 
+        let commandCompleted = await eventually { runtime.toggleCalls.count == 1 }
+        XCTAssertTrue(commandCompleted)
         XCTAssertEqual(runtime.toggleCalls.count, 1)
         XCTAssertEqual(runtime.startCalls.count, 0)
     }

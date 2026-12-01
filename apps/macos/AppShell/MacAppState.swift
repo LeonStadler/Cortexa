@@ -108,11 +108,11 @@ protocol DictationRuntimeControlling: AnyObject {
     func prepareRuntime()
     func prepareRuntimeIfModelAvailable()
     func setVoiceModelActiveDuration(_ duration: VoiceModelActiveDuration)
-    func toggle(options: DictationStartOptions)
-    func cancel()
+    func toggle(options: DictationStartOptions) async
+    func cancel() async
     func finishDictationAndPrepareForTermination() async
     func saveDictationAndPrepareForTermination() async
-    func start(options: DictationStartOptions)
+    func start(options: DictationStartOptions) async
     func openMicrophoneSettings()
     func openAccessibilitySettings()
     func promptAccessibilityTrustFromUser()

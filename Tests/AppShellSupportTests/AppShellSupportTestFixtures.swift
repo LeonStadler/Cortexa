@@ -52,7 +52,7 @@ final class AppShellTestDictationRuntime: DictationRuntimeControlling {
     func cleanupOrphanedAudioArtifacts() throws -> Int { 0 }
     func reprocessDictation(jobID: UUID) async throws { reprocessDictationIDs.append(jobID) }
     func finishDictationAndPrepareForTermination() async {}
-    func saveDictationAndPrepareForTermination() async { cancel() }
+    func saveDictationAndPrepareForTermination() async { await cancel() }
     func prepareRuntime() {
         prepareRuntimeCallCount += 1
     }
@@ -65,15 +65,15 @@ final class AppShellTestDictationRuntime: DictationRuntimeControlling {
         setVoiceModelActiveDurationCalls.append(duration)
     }
 
-    func toggle(options: DictationStartOptions) {
+    func toggle(options: DictationStartOptions) async {
         toggleCalls.append(options)
     }
 
-    func cancel() {
+    func cancel() async {
         cancelCallCount += 1
     }
 
-    func start(options: DictationStartOptions) {
+    func start(options: DictationStartOptions) async {
         startCalls.append(options)
     }
 

@@ -36,11 +36,18 @@ Die offenen Issues #1–#28 und #37–#47 wurden am 2026-12-01 gegen den Archite
 - Der CI-Workflow baut/testet das Swift-Paket auf `macos-26`, prüft das generierte macOS-Projekt und generiert das iOS-Projekt. Er archiviert oder startet die iOS-App und Keyboard-Extension nicht; daraus wird kein iOS-Release- oder Geräte-Nachweis abgeleitet.
 - macOS-Projektcheck und nativer arm64-Debug-App-Build bestehen für den aktuellen Architekturbranch. Das ist kein Launch-, DMG-Installations- oder Berechtigungs-Smoke; diese Nachweise bleiben in #5/#46 offen.
 
+## Runtime-Task-Ownership (Zwischenstand)
+
+- Start-, Toggle- und Cancel-Kommandos sind asynchron; die Runtime hält weiterhin die Session-State-Machine als einzige fachliche Zustandsquelle.
+- `DictationStartTaskCoordinator` besitzt Start-Tasks je Session-ID und stellt den Task für Abbruch sowie App-Beenden bereit. Der Runtime-Lock hält diese Task-Handles nicht mehr.
+- `SessionEntryController` reiht UI-Kommandos in derselben Reihenfolge ein, in der sie empfangen wurden. Das verhindert, dass parallel erzeugte Swift-Tasks Start/Stop-Ereignisse vertauschen.
+- Dies ist ein begrenzter Schritt aus #38, kein vollständiger Actor-Umbau: Aufnahmezustand und mehrere synchronen Callback-Pfade verwenden weiterhin den lock-geschützten Zustand. Die vollständige Eigentümerschaft von Session-Übergängen und die reale ASR-/Audiointegration bleiben offene Kriterien.
+
 ## Verhaltensmatrix
 
 | Bereich | Erhaltener Vertrag / wichtige Kombinationen | Automatisierte Nachweise im Repository | Noch erforderlicher Nachweis | Implementierungs-Issue |
 |---|---|---|---|---|
-| Start und Stop | Toggle, Hold-to-Dictate, Abbruch eines verzögerten Starts, atomare Start-Task-Registrierung, mehrfaches Starten und Stoppen | `SessionEntryControllerTests`, `SessionStateMachineTests`, `AppShellCharacterizationTests`, `SessionCleanupGateTests` | Manuelle Hotkey-Aufnahme mit Mikrofonberechtigung sowie schneller Toggle-/Hold-Folge auf macOS 26; Runtime-Race-Smoke für Cleanup und direkt folgendes Starten | #38, #43 |
+| Start und Stop | Toggle, Hold-to-Dictate, Abbruch eines verzögerten Starts, Actor-verwaltete Start-Task-Ownership, Reihenfolge von UI-Kommandos, mehrfaches Starten und Stoppen | `SessionEntryControllerTests`, `SessionStateMachineTests`, `AppShellCharacterizationTests`, `SessionCleanupGateTests`, `DictationReprocessingPriorityTests.testSaveAndQuitCancelsAndWaitsForPendingStartTask` | Manuelle Hotkey-Aufnahme mit Mikrofonberechtigung sowie schneller Toggle-/Hold-Folge auf macOS 26; Runtime-Race-Smoke für Cleanup und direkt folgendes Starten | #38, #43 |
 | App-Lifecycle | Aktivierung und System-Wake aktualisieren Hotkey, Capability-Anzeige, AI-Stack, Berechtigungen, ASR, Updater und Audit in fester Reihenfolge; FluidAudio überspringt Whisper-Prepare, Onboarding steuert Prepare-Variante | `AppOperationalRefreshCoordinatorTests`, `AppLifecycleCoordinator` | Reale Aktivierung/Wake-Sequenz mit wechselnden Berechtigungen und ausgewählter FluidAudio-Runtime auf macOS | #43 |
 | Sessionzustand | Aufnahme ohne Ziel, spätere Zielbindung, genau ein Stop, terminaler Cancel, alte Audio-/ASR-Sessionereignisse verwerfen; `SessionCore` definiert zentral, welche Zustände laufen oder starten; verspätete Start-Tasks sind nur für dieselbe Session im Zustand `armingTarget` gültig | `SessionStateMachineTests` (einschließlich Start-Task-Gültigkeit), `SynchronizedSessionStateTests`, `DictationRuntimeEventBridgeTests`, `ASRCallbackBindingTests` | Integrationstest mit echter Runtime und echten ASR-Callbacks; UI-Zustand muss denselben Lauf widerspiegeln | #38, #40 |
 | Moduswahl | Streaming oder Finalize abhängig von Modellfähigkeiten und Zustellmodus; Clipboard-only nutzt Finalize | `SessionConfigurationBuilderTests`, `AppShellCharacterizationTests` | Modellmatrix für alle installierten Sprachmodellfamilien inkl. Kombination aus Override und Zustelloption | #37, #40 |

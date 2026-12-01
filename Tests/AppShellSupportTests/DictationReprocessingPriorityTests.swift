@@ -26,7 +26,7 @@ final class DictationReprocessingPriorityTests: XCTestCase {
         let background = Task { try await runtime.reprocessDictation(jobID: UUID()) }
         await fulfillment(of: [started], timeout: 2)
 
-        runtime.start(options: makeStartOptions())
+        await runtime.start(options: makeStartOptions())
         await release.open()
         do {
             try await background.value
@@ -61,7 +61,7 @@ final class DictationReprocessingPriorityTests: XCTestCase {
         let background = Task { try await runtime.reprocessDictation(jobID: UUID()) }
         await fulfillment(of: [started], timeout: 2)
 
-        runtime.start(options: makeStartOptions())
+        await runtime.start(options: makeStartOptions())
         await fulfillment(of: [cancelled], timeout: 2)
         do {
             try await runtime.reprocessDictation(jobID: UUID())
@@ -83,6 +83,26 @@ final class DictationReprocessingPriorityTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
         await fulfillment(of: [permissionRequested], timeout: 2)
+    }
+
+    func testSaveAndQuitCancelsAndWaitsForPendingStartTask() async {
+        let permissionRequested = expectation(description: "Microphone permission requested")
+        let runtime = DictationRuntime(microphonePermissionOperation: {
+            permissionRequested.fulfill()
+            try? await Task.sleep(for: .seconds(30))
+            return false
+        })
+        var diagnostics: [String] = []
+        runtime.onDiagnostic = { diagnostics.append($0) }
+
+        await runtime.start(options: makeStartOptions())
+        await fulfillment(of: [permissionRequested], timeout: 2)
+        await runtime.saveDictationAndPrepareForTermination()
+
+        XCTAssertFalse(
+            diagnostics.contains(DictationRuntimeError.microphonePermissionDenied.localizedDescription),
+            "A cancelled permission request must not be reported as a denied permission."
+        )
     }
 
     private func makeStartOptions() -> DictationStartOptions {

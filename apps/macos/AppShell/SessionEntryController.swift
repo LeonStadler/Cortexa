@@ -23,6 +23,7 @@ final class SessionEntryController {
     private let waitForFrontmostApplicationOperation: (String, UInt64) async -> Bool
     private var holdSessionActive = false
     private var pendingRestoreStartTask: Task<Void, Never>?
+    private var runtimeCommandTask: Task<Void, Never>?
 
     init(
         dictationRuntime: DictationRuntimeControlling,
@@ -83,6 +84,12 @@ final class SessionEntryController {
         pendingRestoreStartTask = nil
     }
 
+    func cancelRuntime() {
+        scheduleRuntimeCommand { [dictationRuntime] in
+            await dictationRuntime.cancel()
+        }
+    }
+
     func handleHoldShortcutPressed() {
         appendAudit("hotkey.hold.press recordingStatus=\(currentRecordingStatus())")
         guard holdToDictateEnabled() else { return }
@@ -100,7 +107,7 @@ final class SessionEntryController {
         guard holdSessionActive else { return }
         holdSessionActive = false
         guard isSessionActive() else { return }
-        dictationRuntime.toggle(options: currentStartOptions())
+        requestRuntimeToggle(options: currentStartOptions())
     }
 
     func toggleTranscriptionFromUI() {
@@ -108,7 +115,7 @@ final class SessionEntryController {
         if isSessionActive() {
             appendAudit("session.toggle stop")
             holdSessionActive = false
-            dictationRuntime.toggle(options: currentStartOptions())
+            requestRuntimeToggle(options: currentStartOptions())
             return
         }
 
@@ -146,7 +153,7 @@ final class SessionEntryController {
         )
 
         guard dictationCapabilityAllowsDirectInsertion() else {
-            dictationRuntime.start(options: options)
+            requestRuntimeStart(options: options)
             return
         }
 
@@ -155,7 +162,7 @@ final class SessionEntryController {
             return
         }
 
-        dictationRuntime.start(options: options)
+        requestRuntimeStart(options: options)
     }
 
     func startTranscriptionForShortcut() {
@@ -181,7 +188,7 @@ final class SessionEntryController {
             return
         }
 
-        dictationRuntime.toggle(options: options)
+        requestRuntimeToggle(options: options)
     }
 
     private func ensureDictationCanStart() -> Bool {
@@ -194,6 +201,36 @@ final class SessionEntryController {
             return false
         }
         return true
+    }
+
+    private func requestRuntimeToggle(options: DictationStartOptions) {
+        scheduleRuntimeCommand { [dictationRuntime] in
+            await dictationRuntime.toggle(options: options)
+        }
+    }
+
+    private func requestRuntimeStart(options: DictationStartOptions) {
+        scheduleRuntimeCommand { [dictationRuntime] in
+            await dictationRuntime.start(options: options)
+        }
+    }
+
+    private func scheduleRuntimeCommand(_ operation: @escaping () async -> Void) {
+        let previousCommand = runtimeCommandTask
+        runtimeCommandTask = Task { @MainActor in
+            await previousCommand?.value
+            await operation()
+        }
+    }
+
+    private func performRuntimeCommand(_ operation: @escaping () async -> Void) async {
+        let previousCommand = runtimeCommandTask
+        let command = Task { @MainActor in
+            await previousCommand?.value
+            await operation()
+        }
+        runtimeCommandTask = command
+        await command.value
     }
 
     private func restorePreviousApplicationAndStart(
@@ -277,7 +314,9 @@ final class SessionEntryController {
 
             guard !Task.isCancelled else { return }
             self.appendAudit("session.restore_start source=\(source)")
-            self.dictationRuntime.start(options: options)
+            await self.performRuntimeCommand { [dictationRuntime = self.dictationRuntime] in
+                await dictationRuntime.start(options: options)
+            }
         }
     }
 

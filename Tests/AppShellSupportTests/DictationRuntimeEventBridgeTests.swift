@@ -155,13 +155,13 @@ private final class BridgeTestRuntime: DictationRuntimeControlling {
     func cleanupOrphanedAudioArtifacts() throws -> Int { 0 }
     func reprocessDictation(jobID: UUID) async throws {}
     func finishDictationAndPrepareForTermination() async {}
-    func saveDictationAndPrepareForTermination() async { cancel() }
+    func saveDictationAndPrepareForTermination() async { await cancel() }
     func prepareRuntime() {}
     func prepareRuntimeIfModelAvailable() {}
     func setVoiceModelActiveDuration(_ duration: VoiceModelActiveDuration) {}
-    func toggle(options: DictationStartOptions) {}
-    func cancel() {}
-    func start(options: DictationStartOptions) {}
+    func toggle(options: DictationStartOptions) async {}
+    func cancel() async {}
+    func start(options: DictationStartOptions) async {}
     func openMicrophoneSettings() {}
     func openAccessibilitySettings() {}
     func promptAccessibilityTrustFromUser() {}
