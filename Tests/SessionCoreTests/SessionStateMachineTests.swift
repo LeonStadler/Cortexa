@@ -44,6 +44,27 @@ final class SessionStateMachineTests: XCTestCase {
         XCTAssertEqual(machine.targetBindingID, first)
     }
 
+    func testStartTaskIsAcceptedOnlyForMatchingArmingSession() {
+        var machine = TranscriptionSessionStateMachine()
+        let sessionID = UUID()
+        machine.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert))
+
+        XCTAssertTrue(machine.snapshot().acceptsStartTask(sessionID: sessionID))
+        XCTAssertFalse(machine.snapshot().acceptsStartTask(sessionID: UUID()))
+
+        machine.handle(.cancelRequested(sessionID: sessionID))
+        XCTAssertFalse(machine.snapshot().acceptsStartTask(sessionID: sessionID))
+    }
+
+    func testStartTaskIsRejectedAfterSessionStartsRecording() {
+        var machine = TranscriptionSessionStateMachine()
+        let sessionID = UUID()
+        machine.handle(.startRequested(sessionID: sessionID, mode: .finalizeInsert))
+        machine.handle(.recordingStarted(sessionID: sessionID))
+
+        XCTAssertFalse(machine.snapshot().acceptsStartTask(sessionID: sessionID))
+    }
+
     func testCommittedTextAppendOnly() {
         var machine = TranscriptionSessionStateMachine()
         let sessionID = UUID()

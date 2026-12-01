@@ -141,6 +141,7 @@ Core invariants:
 - Quality presets tune chunking/beam/thread behavior but no longer silently switch between bundled Whisper models.
 - Language-specific model variants may only be used when the input language matches or when the session runs in `Auto`.
 - AI processing is optional post-processing and must fail closed to the raw transcript path.
+- A start task may continue only while its session ID is the current snapshot ID and the state remains `armingTarget`. Cancellation/state transitions invalidate delayed preparation even before task cancellation has propagated.
 
 ## Permission / Security Matrix
 

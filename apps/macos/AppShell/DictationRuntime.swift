@@ -708,7 +708,7 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func ensureStartTaskActive(sessionID: UUID) throws {
         try Task.checkCancellation()
-        guard sessionState.snapshot().sessionID == sessionID else {
+        guard sessionState.snapshot().acceptsStartTask(sessionID: sessionID) else {
             throw CancellationError()
         }
     }

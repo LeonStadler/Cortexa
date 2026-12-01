@@ -63,6 +63,10 @@ public struct SessionSnapshot: Sendable {
     public let committedText: String
     public let uncommittedTail: String
 
+    public func acceptsStartTask(sessionID: UUID) -> Bool {
+        self.sessionID == sessionID && state.isStarting
+    }
+
     public init(
         sessionID: UUID?,
         state: SessionState,
