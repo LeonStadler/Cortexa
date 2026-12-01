@@ -64,14 +64,15 @@ struct SpeechRuntimeConfigurationResolver {
             asrConfiguration: asrConfiguration)
     }
 
-    func resolveFluidAudio(
+    func resolveManagedModel(
         options: DictationStartOptions,
-        runtimeMode: DictationMode
+        runtimeMode: DictationMode,
+        expectedRuntime: VoiceModelRuntime
     ) throws -> SpeechRuntimeConfigurationResolution {
         guard let descriptor = LocalVoiceModelCatalog.model(
             id: options.selectedVoiceModelID,
             includeParakeet: true),
-            descriptor.runtime == .fluidAudio,
+            descriptor.runtime == expectedRuntime,
             let modelFileName = descriptor.localFileName
         else {
             throw ASREngineError.modelNotLoaded
@@ -143,9 +144,11 @@ struct SpeechRuntimeConfigurationResolver {
     func model(_ descriptor: VoiceModelDescriptor, supports language: DictationLanguage) -> Bool {
         if language == .auto { return descriptor.supportsAutomaticLanguageDetection }
         if descriptor.languageCode == language.rawValue { return true }
-        guard descriptor.supportsLanguageSelection else { return false }
         if let fixedCode = descriptor.languageCode, fixedCode != language.rawValue { return false }
-        return descriptor.supportedLanguageCodes?.contains(language.rawValue) ?? true
+        if let supportedLanguageCodes = descriptor.supportedLanguageCodes {
+            return supportedLanguageCodes.contains(language.rawValue)
+        }
+        return descriptor.supportsLanguageSelection
     }
 
     private func selectEnginePreset(

@@ -74,9 +74,10 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
             language: .german,
             translationOutput: .english,
             performance: .accurate)
-        let streaming = try resolver.resolveFluidAudio(
+        let streaming = try resolver.resolveManagedModel(
             options: streamingOptions,
-            runtimeMode: .streaming)
+            runtimeMode: .streaming,
+            expectedRuntime: .fluidAudio)
 
         XCTAssertEqual(streaming.modelDescriptor.runtime, .fluidAudio)
         XCTAssertEqual(streaming.modelFileName, streaming.modelDescriptor.localFileName)
@@ -86,9 +87,10 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
         XCTAssertEqual(streaming.asrConfiguration.translationMode, .original)
         XCTAssertEqual(streaming.asrConfiguration.latencyProfile, .streaming)
 
-        let finalization = try resolver.resolveFluidAudio(
+        let finalization = try resolver.resolveManagedModel(
             options: streamingOptions,
-            runtimeMode: .finalize)
+            runtimeMode: .finalize,
+            expectedRuntime: .fluidAudio)
 
         XCTAssertEqual(finalization.asrConfiguration.latencyProfile, .quality)
         XCTAssertEqual(finalization.asrConfiguration.modelID, streaming.asrConfiguration.modelID)
@@ -102,7 +104,10 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
             performance: .auto)
 
         XCTAssertThrowsError(
-            try resolver.resolveFluidAudio(options: options, runtimeMode: .streaming)) { error in
+            try resolver.resolveManagedModel(
+                options: options,
+                runtimeMode: .streaming,
+                expectedRuntime: .fluidAudio)) { error in
                 guard let asrError = error as? ASREngineError,
                       case .backendUnavailable(let reason) = asrError else {
                     XCTFail("Expected an unsupported-language ASR error.")
@@ -112,6 +117,25 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
                     reason,
                     "Choose a supported language or explicitly select another installed model.")
             }
+    }
+
+    func testNemoSpeechConfigurationUsesManagedModelIdentity() throws {
+        let options = makeOptions(
+            selectedModelID: "parakeet.multilingual",
+            language: .german,
+            translationOutput: .english,
+            performance: .accurate)
+
+        let resolution = try resolver.resolveManagedModel(
+            options: options,
+            runtimeMode: .finalize,
+            expectedRuntime: .nemoSpeech)
+
+        XCTAssertEqual(resolution.modelDescriptor.runtime, .nemoSpeech)
+        XCTAssertEqual(resolution.modelFileName, "parakeet-tdt-0.6b-v3.q8_0.gguf")
+        XCTAssertEqual(resolution.asrConfiguration.modelID, "parakeet.multilingual")
+        XCTAssertEqual(resolution.asrConfiguration.translationMode, .original)
+        XCTAssertEqual(resolution.asrConfiguration.latencyProfile, .quality)
     }
 
     func testBootstrapConfigurationUsesStableCatalogModelIdentity() {

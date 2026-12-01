@@ -1866,26 +1866,43 @@ final class DictationRuntime: @unchecked Sendable {
         await speechRuntimeController.cancelPreparationAndWait()
         try Task.checkCancellation()
 
-        let isFluidAudioRuntime = LocalVoiceModelCatalog.model(
+        let requestedModel = LocalVoiceModelCatalog.model(
             id: options.selectedVoiceModelID,
             includeParakeet: true
-        )?.runtime == .fluidAudio
+        )
+        let isFluidAudioRuntime = requestedModel?.runtime == .fluidAudio
+        let installedNemoModelURL: URL? = {
+            guard requestedModel?.runtime == .nemoSpeech,
+                  let fileName = requestedModel?.localFileName,
+                  let modelURL = try? VoiceModelInstaller.parakeetModelURL(fileName: fileName),
+                  FileManager.default.fileExists(atPath: modelURL.path) else {
+                return nil
+            }
+            return modelURL
+        }()
+        let usesManagedRuntime = isFluidAudioRuntime || installedNemoModelURL != nil
 
         let resolution: SpeechRuntimeConfigurationResolution
         let modelURL: URL
         let onPreparation: () -> Void
 
-        if isFluidAudioRuntime {
-            resolution = try speechRuntimeConfigurationResolver.resolveFluidAudio(
+        if usesManagedRuntime, let expectedRuntime = requestedModel?.runtime {
+            resolution = try speechRuntimeConfigurationResolver.resolveManagedModel(
                 options: options,
-                runtimeMode: runtimeMode)
-            modelURL = try speechModelArtifactLocator.resolve(
-                for: resolution.modelDescriptor,
-                modelFileName: resolution.modelFileName)
-            onPreparation = {
-                self.publishStatus("Preparing speech model", forSessionID: sessionID)
-                self.publishDiagnostic(
-                    "Preparing speech model for the Neural Engine. The first preparation can take several minutes.")
+                runtimeMode: runtimeMode,
+                expectedRuntime: expectedRuntime)
+            if let installedNemoModelURL {
+                modelURL = installedNemoModelURL
+                onPreparation = {}
+            } else {
+                modelURL = try speechModelArtifactLocator.resolve(
+                    for: resolution.modelDescriptor,
+                    modelFileName: resolution.modelFileName)
+                onPreparation = {
+                    self.publishStatus("Preparing speech model", forSessionID: sessionID)
+                    self.publishDiagnostic(
+                        "Preparing speech model for the Neural Engine. The first preparation can take several minutes.")
+                }
             }
         } else {
             let runtime = try await prepareInstalledRuntime()
@@ -1913,12 +1930,12 @@ final class DictationRuntime: @unchecked Sendable {
             sessionID: sessionID,
             onPreparation: onPreparation)
         if !didPrepare {
-            if !isFluidAudioRuntime {
+            if !usesManagedRuntime {
                 publishDebug("engine.configure.reuse model=\(modelURL.lastPathComponent)")
             }
             return
         }
-        guard !isFluidAudioRuntime else { return }
+        guard !usesManagedRuntime else { return }
         publishDebug(
             "engine.configure.loaded model=\(modelURL.lastPathComponent) latency=\(resolution.asrConfiguration.latencyProfile.rawValue) threads=\(resolution.asrConfiguration.threadCount) beam=\(resolution.asrConfiguration.beamSize) chunkMs=\(resolution.asrConfiguration.chunkMilliseconds)"
         )
