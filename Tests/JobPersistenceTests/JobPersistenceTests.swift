@@ -73,6 +73,88 @@ final class JobPersistenceTests: XCTestCase {
             XCTAssertEqual(try restored.attempt(id: attempt.id), attempt)
         }
     }
+
+    func testHistoricalVersionTwoDatabasePreservesSnapshotOnRecoveryAndReopen() throws {
+        let databaseURL = try temporaryDatabaseURL()
+        let fixtureDirectory = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/JobPersistence", isDirectory: true)
+        let schemaSQL = try String(
+            contentsOf: fixtureDirectory.appendingPathComponent("schema-v2-with-result.sql"),
+            encoding: .utf8)
+        let historicalSnapshotJSON = try Data(
+            contentsOf: fixtureDirectory.appendingPathComponent("snapshot-v1.json"))
+        let snapshotHex = historicalSnapshotJSON
+            .map { String(format: "%02X", $0) }
+            .joined()
+        XCTAssertTrue(schemaSQL.contains("__SNAPSHOT_JSON_HEX__"))
+
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(databaseURL.path, &handle), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        let fixtureSQL = schemaSQL.replacingOccurrences(
+            of: "__SNAPSHOT_JSON_HEX__",
+            with: snapshotHex)
+        XCTAssertEqual(sqlite3_exec(database, fixtureSQL, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+
+        let jobID = try XCTUnwrap(UUID(uuidString: "11111111-1111-4111-8111-111111111111"))
+        let attemptID = try XCTUnwrap(UUID(uuidString: "22222222-2222-4222-8222-222222222222"))
+        do {
+            let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+            XCTAssertEqual(try repository.job(id: jobID).state, .completed)
+            let attempt = try repository.attempt(id: attemptID)
+            let snapshot = attempt.configuration
+            XCTAssertEqual(snapshot.snapshotSchemaVersion, 1)
+            XCTAssertEqual(snapshot.pipelineVersion, 1)
+            XCTAssertEqual(snapshot.modelID, "whisper-small")
+            XCTAssertEqual(snapshot.languageCode, "de-AT")
+            XCTAssertEqual(snapshot.asrPrompt, "Cortexa, Wien")
+            XCTAssertEqual(snapshot.legacyAIPromptContext, "Historischer Kontext für Live- und Finaltext")
+            XCTAssertEqual(snapshot.livePromptContext, snapshot.legacyAIPromptContext)
+            XCTAssertEqual(snapshot.finalPromptContext, snapshot.legacyAIPromptContext)
+            XCTAssertFalse(snapshot.hasCompleteReprocessingOptions)
+            XCTAssertEqual(snapshot.asrOptions.effectiveLatencyProfile, "legacy")
+            XCTAssertEqual(snapshot.dictionaryTerms, ["Cortexa", "Wien"])
+            XCTAssertEqual(snapshot.legacyDictionaryTerms?.map(\.term), ["Cortexa", "Wien"])
+            XCTAssertEqual(snapshot.legacyDictionaryTerms?.map(\.category), ["product", "place"])
+            XCTAssertEqual(snapshot.legacyDictionaryTerms?.map(\.languageCode), ["de-AT", nil])
+            XCTAssertEqual(snapshot.snippetRules.first?.replacement, "Grüß Gott")
+            XCTAssertTrue(snapshot.aiOptions.enabled)
+
+            let encodedSnapshot = try JSONSerialization.jsonObject(
+                with: JSONEncoder().encode(snapshot)) as? [String: Any]
+            XCTAssertNil(encodedSnapshot?["audioProcessing"])
+            XCTAssertNil(encodedSnapshot?["asrOptions"])
+            XCTAssertNotNil(encodedSnapshot?["aiPromptContext"])
+            XCTAssertEqual((encodedSnapshot?["dictionaryTerms"] as? [[String: Any]])?.count, 2)
+
+            let results = try repository.listActiveHistoryResults()
+            XCTAssertEqual(results.count, 1)
+            XCTAssertEqual(results.first?.jobID, jobID)
+            XCTAssertEqual(results.first?.transcript, "Historisches Transkript")
+            XCTAssertEqual(results.first?.languageCode, "de-AT")
+            XCTAssertEqual(results.first?.pipeline, .live)
+
+            try repository.updateAttempt(attempt)
+        }
+
+        do {
+            let reopened = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+            let attempt = try reopened.attempt(id: attemptID)
+            XCTAssertEqual(attempt.configuration.legacyDictionaryTerms?.first?.category, "product")
+            XCTAssertEqual(attempt.configuration.legacyAIPromptContext, "Historischer Kontext für Live- und Finaltext")
+            XCTAssertEqual(try reopened.listActiveHistoryResults().first?.transcript, "Historisches Transkript")
+        }
+
+        let backupDirectory = databaseURL.deletingLastPathComponent()
+            .appendingPathComponent("sqlite-schema-backups", isDirectory: true)
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(at: backupDirectory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "sqlite" }.count,
+            1)
+    }
     func testSchemaMigrationCreatesVerifiedBackupAndDeletionRemovesIt() throws {
         let url = try temporaryDatabaseURL()
         let job = makeJob()
@@ -557,6 +639,13 @@ final class JobPersistenceTests: XCTestCase {
             effectiveChunkMilliseconds: 560,
             maximumRecordingDurationSeconds: 1_440
         ))
+        XCTAssertTrue(decoded.hasCompleteReprocessingOptions)
+        let encodedObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertNil(encodedObject["legacyDictionaryTerms"])
+        XCTAssertNil(encodedObject["legacyAIPromptContext"])
+        XCTAssertNotNil(encodedObject["audioProcessing"])
+        XCTAssertNotNil(encodedObject["asrOptions"])
     }
 
     func testResultRevisionsAreTransactionalVersionedAndKeepOneActive() throws {

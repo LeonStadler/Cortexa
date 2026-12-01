@@ -133,6 +133,49 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
     private let startTaskCoordinator = DictationStartTaskCoordinator()
+    private lazy var sessionLifecycleCoordinator = DictationSessionLifecycleCoordinator(
+        startTasks: startTaskCoordinator,
+        operations: DictationSessionLifecycleOperations(
+            cleanupIsActive: { [weak self] in self?.sessionCleanupGate.isActive ?? false },
+            waitForCleanup: { [weak self] in await self?.sessionCleanupGate.waitUntilInactive() },
+            admitCancellation: { [weak self] sessionID in
+                guard let self else { return false }
+                return self.withSessionLock {
+                    guard self.sessionState.snapshot().sessionID == sessionID,
+                          !self.sessionCleanupGate.isActive,
+                          !self.abortInProgress else { return false }
+                    return self.sessionState.handle(
+                        .cancelRequested(sessionID: sessionID)) == .applied
+                }
+            },
+            invalidateLiveInsertion: { [weak self] in self?.invalidateLiveInsertionTasks() },
+            waitForInsertion: { [weak self] in await self?.waitForInsertionQueue() },
+            cancelSpeech: { [weak self] in
+                self?.speechEngineConfigurationCoordinator.currentEngine().cancelStreaming()
+            },
+            markInterrupted: { [weak self] sessionID in
+                guard let self else { throw CancellationError() }
+                try self.updateDurableState(
+                    sessionID: sessionID,
+                    jobState: .interrupted,
+                    attemptState: .interrupted,
+                    failureMessage: nil)
+            },
+            stopAudioAndDrain: { [weak self] in
+                guard let self else { throw CancellationError() }
+                try await self.stopAudioCaptureAndDrain()
+            },
+            flushAudioJournal: { [weak self] in
+                guard let self else { throw CancellationError() }
+                try self.flushAudioJournalBuffer()
+            },
+            cleanupSession: { [weak self] sessionID in
+                await self?.cleanupSession(sessionID: sessionID) ?? false
+            },
+            finishJournal: { [weak self] sessionID in
+                self?.finishJournalAndClearSession(sessionID: sessionID)
+            },
+            publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) }))
     private var runtimePrepared: Bool {
         speechEngineConfigurationCoordinator.snapshot().loadedModelPath != nil
     }
@@ -705,50 +748,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func cancelActiveSession(sessionID: UUID) async -> Bool {
-        if sessionCleanupGate.isActive {
-            await sessionCleanupGate.waitUntilInactive()
-        }
-        let accepted = withSessionLock { () -> Bool in
-            guard sessionState.snapshot().sessionID == sessionID,
-                  !sessionCleanupGate.isActive,
-                  !abortInProgress else { return false }
-            return sessionState.handle(.cancelRequested(sessionID: sessionID)) == .applied
-        }
-        guard accepted else {
-            if sessionCleanupGate.isActive {
-                await sessionCleanupGate.waitUntilInactive()
-            }
-            return false
-        }
-        invalidateLiveInsertionTasks()
-        await waitForInsertionQueue()
-        let hadStartTask = await startTaskCoordinator.cancelTask(for: sessionID)
-        speechEngineConfigurationCoordinator.currentEngine().cancelStreaming()
-        do {
-            try updateDurableState(
-                sessionID: sessionID,
-                jobState: .interrupted,
-                attemptState: .interrupted,
-                failureMessage: nil)
-        } catch is CancellationError {
-            // The durable job belongs to a different session.
-        } catch {
-            publishDiagnostic("Diktatstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
-        }
-        do {
-            try await stopAudioCaptureAndDrain()
-        } catch {
-            publishDiagnostic("Audioaufnahme konnte nicht vollständig abgeschlossen werden: \(error.localizedDescription)")
-        }
-        do {
-            try flushAudioJournalBuffer()
-        } catch {
-            publishDiagnostic("Gesichertes Audio konnte nicht vollständig geschrieben werden: \(error.localizedDescription)")
-        }
-        if await cleanupSession(sessionID: sessionID), !hadStartTask {
-            finishJournalAndClearSession(sessionID: sessionID)
-        }
-        return true
+        await sessionLifecycleCoordinator.cancel(sessionID: sessionID)
     }
 
     private func makeStartTask(

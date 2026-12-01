@@ -135,9 +135,15 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         let hasConfirmedAudio = audioJournalReadLease != nil
             && audioArtifacts.hasConfirmedAudio(jobID: jobID, sampleCount: sourceAttempt.checkpointOffset)
         if !hasConfirmedAudio { audioJournalReadLease?.release() }
+        let canReprocessAudio = hasConfirmedAudio
+            && sourceAttempt.configuration.hasCompleteReprocessingOptions
         let canReprocessText = sourceAttempt.configuration.pipelineVersion > 0
             && activeTranscript != nil
-        guard hasConfirmedAudio || canResumeTextProcessing || canReprocessText else {
+        guard canReprocessAudio || canResumeTextProcessing || canReprocessText else {
+            if hasConfirmedAudio {
+                throw JobPersistenceError.invalidData(
+                    "Audio kann für dieses ältere Diktat nicht erneut transkribiert werden, weil die ursprünglichen Audio- und ASR-Einstellungen fehlen.")
+            }
             throw JobPersistenceError.invalidData(
                 "Für dieses Diktat sind weder bestätigtes Audio noch ein gespeichertes Transkript verfügbar.")
         }
@@ -153,7 +159,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             updatedAt: startedAt,
             checkpointStage: canResumeTextProcessing
                 ? DictationProcessingCheckpointStage.asrComplete.rawValue
-                : (hasConfirmedAudio
+                : (canReprocessAudio
                     ? DictationProcessingCheckpointStage.asr.rawValue
                     : DictationProcessingCheckpointStage.text.rawValue),
             checkpointOffset: sourceAttempt.checkpointOffset,
@@ -176,7 +182,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                 recognition = nil
                 transcript = textProcessor.normalize(savedASRTranscript)
                 resultLanguageCode = sourceAttempt.recognizedLanguageCode ?? sourceAttempt.configuration.languageCode
-            } else if hasConfirmedAudio {
+            } else if canReprocessAudio {
                 try PCMJournalWAVConverter.convert(
                     journalURL: audioURL,
                     sampleCount: sourceAttempt.checkpointOffset,

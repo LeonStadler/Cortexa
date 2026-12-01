@@ -52,6 +52,20 @@ public struct SnapshotSnippetRule: Codable, Equatable, Sendable {
     }
 }
 
+public struct SnapshotDictionaryTerm: Codable, Equatable, Sendable {
+    public let id: UUID
+    public let term: String
+    public let category: String
+    public let languageCode: String?
+
+    public init(id: UUID, term: String, category: String, languageCode: String?) {
+        self.id = id
+        self.term = term
+        self.category = category
+        self.languageCode = languageCode
+    }
+}
+
 public struct SnapshotAudioProcessingOptions: Codable, Equatable, Sendable {
     public let inputLevelCompensationEnabled: Bool
     public let silenceRemovalEnabled: Bool
@@ -157,6 +171,17 @@ public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
     public let asrPrompt: String?
     public let livePromptContext: String?
     public let finalPromptContext: String?
+    /// Full historical dictionary records are retained when a pre-v3 snapshot is read.
+    public let legacyDictionaryTerms: [SnapshotDictionaryTerm]?
+    /// Historical snapshots used one shared prompt context for live and final processing.
+    public let legacyAIPromptContext: String?
+
+    private let wasMissingAudioProcessingOptions: Bool
+    private let wasMissingASROptions: Bool
+
+    public var hasCompleteReprocessingOptions: Bool {
+        !wasMissingAudioProcessingOptions && !wasMissingASROptions
+    }
 
     public init(
         snapshotSchemaVersion: Int,
@@ -196,7 +221,132 @@ public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
         self.asrPrompt = asrPrompt
         self.livePromptContext = livePromptContext
         self.finalPromptContext = finalPromptContext
+        self.legacyDictionaryTerms = nil
+        self.legacyAIPromptContext = nil
+        wasMissingAudioProcessingOptions = false
+        wasMissingASROptions = false
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case snapshotSchemaVersion
+        case pipelineVersion
+        case modelProviderID
+        case modelID
+        case modelRevision
+        case languageCode
+        case translationEnabled
+        case preprocessingVersion
+        case audioProcessing
+        case asrOptions
+        case aiProviderID
+        case aiModelID
+        case snippetRules
+        case dictionaryTerms
+        case aiOptions
+        case asrPrompt
+        case aiPromptContext
+        case livePromptContext
+        case finalPromptContext
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        snapshotSchemaVersion = try container.decode(Int.self, forKey: .snapshotSchemaVersion)
+        pipelineVersion = try container.decode(Int.self, forKey: .pipelineVersion)
+        modelProviderID = try container.decode(String.self, forKey: .modelProviderID)
+        modelID = try container.decode(String.self, forKey: .modelID)
+        modelRevision = try container.decodeIfPresent(String.self, forKey: .modelRevision)
+        languageCode = try container.decode(String.self, forKey: .languageCode)
+        translationEnabled = try container.decode(Bool.self, forKey: .translationEnabled)
+        preprocessingVersion = try container.decode(Int.self, forKey: .preprocessingVersion)
+
+        let decodedAudioProcessing = try container.decodeIfPresent(
+            SnapshotAudioProcessingOptions.self,
+            forKey: .audioProcessing)
+        wasMissingAudioProcessingOptions = decodedAudioProcessing == nil
+        audioProcessing = decodedAudioProcessing ?? Self.legacyAudioProcessingOptions
+
+        let decodedASROptions = try container.decodeIfPresent(
+            SnapshotASROptions.self,
+            forKey: .asrOptions)
+        wasMissingASROptions = decodedASROptions == nil
+        asrOptions = decodedASROptions ?? Self.legacyASROptions
+
+        aiProviderID = try container.decodeIfPresent(String.self, forKey: .aiProviderID)
+        aiModelID = try container.decodeIfPresent(String.self, forKey: .aiModelID)
+        snippetRules = try container.decode([SnapshotSnippetRule].self, forKey: .snippetRules)
+        aiOptions = try container.decode(SnapshotAIOptions.self, forKey: .aiOptions)
+        asrPrompt = try container.decodeIfPresent(String.self, forKey: .asrPrompt)
+
+        if let terms = try? container.decode([String].self, forKey: .dictionaryTerms) {
+            dictionaryTerms = terms
+            legacyDictionaryTerms = nil
+        } else {
+            let historicalTerms = try container.decode(
+                [SnapshotDictionaryTerm].self,
+                forKey: .dictionaryTerms)
+            dictionaryTerms = historicalTerms.map(\.term)
+            legacyDictionaryTerms = historicalTerms
+        }
+
+        let sharedPromptContext = try container.decodeIfPresent(
+            String.self,
+            forKey: .aiPromptContext)
+        legacyAIPromptContext = sharedPromptContext
+        livePromptContext = try container.decodeIfPresent(
+            String.self,
+            forKey: .livePromptContext) ?? sharedPromptContext
+        finalPromptContext = try container.decodeIfPresent(
+            String.self,
+            forKey: .finalPromptContext) ?? sharedPromptContext
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(snapshotSchemaVersion, forKey: .snapshotSchemaVersion)
+        try container.encode(pipelineVersion, forKey: .pipelineVersion)
+        try container.encode(modelProviderID, forKey: .modelProviderID)
+        try container.encode(modelID, forKey: .modelID)
+        try container.encodeIfPresent(modelRevision, forKey: .modelRevision)
+        try container.encode(languageCode, forKey: .languageCode)
+        try container.encode(translationEnabled, forKey: .translationEnabled)
+        try container.encode(preprocessingVersion, forKey: .preprocessingVersion)
+        if !wasMissingAudioProcessingOptions {
+            try container.encode(audioProcessing, forKey: .audioProcessing)
+        }
+        if !wasMissingASROptions {
+            try container.encode(asrOptions, forKey: .asrOptions)
+        }
+        try container.encodeIfPresent(aiProviderID, forKey: .aiProviderID)
+        try container.encodeIfPresent(aiModelID, forKey: .aiModelID)
+        try container.encode(snippetRules, forKey: .snippetRules)
+        if let legacyDictionaryTerms {
+            try container.encode(legacyDictionaryTerms, forKey: .dictionaryTerms)
+        } else {
+            try container.encode(dictionaryTerms, forKey: .dictionaryTerms)
+        }
+        try container.encode(aiOptions, forKey: .aiOptions)
+        try container.encodeIfPresent(asrPrompt, forKey: .asrPrompt)
+        if let legacyAIPromptContext {
+            try container.encode(legacyAIPromptContext, forKey: .aiPromptContext)
+        } else {
+            try container.encodeIfPresent(livePromptContext, forKey: .livePromptContext)
+            try container.encodeIfPresent(finalPromptContext, forKey: .finalPromptContext)
+        }
+    }
+
+    private static let legacyAudioProcessingOptions = SnapshotAudioProcessingOptions(
+        inputLevelCompensationEnabled: false,
+        silenceRemovalEnabled: false,
+        dynamicNormalizationEnabled: false,
+        noiseSuppressionLevel: 0)
+
+    private static let legacyASROptions = SnapshotASROptions(
+        effectiveLatencyProfile: "legacy",
+        effectiveThreadCount: 0,
+        effectiveBeamSize: 0,
+        effectiveChunkMilliseconds: 0,
+        maximumRecordingDurationSeconds: nil)
 }
 
 extension DictationConfigurationSnapshot {

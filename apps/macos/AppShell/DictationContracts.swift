@@ -299,6 +299,7 @@ struct RecoverableDictationSummary: Identifiable, Equatable {
     let languageCode: String
     let confirmedSampleCount: Int64
     let hasConfirmedAudio: Bool
+    let canReprocessAudio: Bool
     let canResumeTextProcessing: Bool
     let canReprocessText: Bool
     let failureMessage: String?

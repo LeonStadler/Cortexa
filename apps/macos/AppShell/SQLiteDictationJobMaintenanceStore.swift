@@ -102,6 +102,7 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
                 languageCode: attempt.configuration.languageCode,
                 confirmedSampleCount: attempt.checkpointOffset,
                 hasConfirmedAudio: audioAvailable,
+                canReprocessAudio: audioAvailable && attempt.configuration.hasCompleteReprocessingOptions,
                 canResumeTextProcessing: canResumeTextProcessing,
                 canReprocessText: hasActiveTranscript,
                 failureMessage: attempt.failureMessage)

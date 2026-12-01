@@ -63,6 +63,7 @@ final class AppShellCharacterizationTests: XCTestCase {
             languageCode: "de",
             confirmedSampleCount: 0,
             hasConfirmedAudio: false,
+            canReprocessAudio: false,
             canResumeTextProcessing: false,
             canReprocessText: true,
             failureMessage: nil

@@ -75,6 +75,105 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         XCTAssertNil(tracker.publishedTranscript)
     }
 
+    func testLegacySnapshotBlocksAudioASRAndKeepsSavedTextReprocessingAvailable() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("reprocess-legacy-snapshot-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let jobID = UUID()
+        let createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let attempt = DictationProcessingAttempt(
+            id: UUID(), jobID: jobID, pipeline: .finalize, state: .failed,
+            configuration: try makeLegacySnapshot(), createdAt: createdAt, updatedAt: createdAt,
+            checkpointStage: DictationProcessingCheckpointStage.asr.rawValue,
+            checkpointOffset: 16_000, failureMessage: "interrupted")
+        try repository.createJobAndAttempt(
+            job: DictationJob(
+                id: jobID, createdAt: createdAt, updatedAt: createdAt,
+                state: .interrupted, activeResultRevisionID: nil),
+            attempt: attempt)
+        let audioURL = audioDirectory.appendingPathComponent("\(jobID.uuidString).f32")
+        let audioSamples = [Float](repeating: 0.01, count: 16_000)
+        try audioSamples.withUnsafeBytes { try Data($0).write(to: audioURL) }
+
+        let tracker = ReprocessingTracker()
+        let repositoryProvider = SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL)
+        let audioArtifacts = AudioJournalArtifactStore(directoryURL: audioDirectory)
+        let maintenanceStore = SQLiteDictationJobMaintenanceStore(
+            repositoryProvider: repositoryProvider,
+            audioArtifacts: audioArtifacts,
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root))
+        let legacySummary = try XCTUnwrap(
+            maintenanceStore.loadRecoverableDictations().first(where: { $0.id == jobID }))
+        XCTAssertTrue(legacySummary.hasConfirmedAudio)
+        XCTAssertFalse(legacySummary.canReprocessAudio)
+        XCTAssertFalse(legacySummary.canReprocessText)
+        let jobStore = DurableDictationJobCoordinator(
+            repositoryProvider: repositoryProvider,
+            maintenanceStore: maintenanceStore,
+            audioJournalArtifactStore: audioArtifacts,
+            processQueue: DispatchQueue(label: "cortexa.test.reprocess-legacy-snapshot"))
+        let coordinator = DictationReprocessingCoordinator(
+            jobStore: jobStore,
+            audioArtifacts: jobStore.audioJournalArtifactStore,
+            speechModelArtifactLocator: SpeechModelArtifactLocator(),
+            textProcessor: DictationTextProcessor(),
+            aiServiceProvider: { AIProcessingService() },
+            publishFinalTranscript: { event in tracker.recordPublishedTranscript(event.text) },
+            publishDiagnostic: { _ in },
+            publishProcessingOutcome: { _ in },
+            injectedOperation: nil,
+            audioTranscriptionOperation: { _, _ in
+                tracker.recordTranscription()
+                return FinalTranscript(text: "unexpected", segments: [], language: nil)
+            })
+
+        let task = try XCTUnwrap(coordinator.start(jobID: jobID))
+        do {
+            try await coordinator.waitForCompletion(of: task)
+            XCTFail("Legacy audio must not be reprocessed without its saved ASR/audio options.")
+        } catch let error as JobPersistenceError {
+            guard case .invalidData(let message) = error else {
+                return XCTFail("Unexpected persistence error: \(error)")
+            }
+            XCTAssertTrue(message.contains("ursprünglichen Audio- und ASR-Einstellungen"))
+        }
+
+        XCTAssertEqual(try repository.listAttempts(jobID: jobID).count, 1)
+        XCTAssertEqual(tracker.transcriptionCount, 0)
+        XCTAssertNil(tracker.publishedTranscript)
+
+        let textJobID = UUID()
+        let textAttempt = DictationProcessingAttempt(
+            id: UUID(), jobID: textJobID, pipeline: .finalize, state: .failed,
+            configuration: try makeLegacySnapshot(), createdAt: createdAt, updatedAt: createdAt,
+            checkpointStage: DictationProcessingCheckpointStage.asr.rawValue,
+            checkpointOffset: 16_000, failureMessage: "interrupted")
+        try repository.createJobAndAttempt(
+            job: DictationJob(
+                id: textJobID, createdAt: createdAt, updatedAt: createdAt,
+                state: .interrupted, activeResultRevisionID: nil),
+            attempt: textAttempt)
+        _ = try repository.appendResultRevision(
+            jobID: textJobID,
+            attemptID: textAttempt.id,
+            transcript: "Gesichertes Alttranskript",
+            createdAt: createdAt)
+        let textAudioURL = audioDirectory.appendingPathComponent("\(textJobID.uuidString).f32")
+        try audioSamples.withUnsafeBytes { try Data($0).write(to: textAudioURL) }
+
+        let textTask = try XCTUnwrap(coordinator.start(jobID: textJobID))
+        try await coordinator.waitForCompletion(of: textTask)
+
+        XCTAssertEqual(tracker.transcriptionCount, 0)
+        XCTAssertEqual(tracker.publishedTranscript, "Gesichertes Alttranskript")
+        XCTAssertEqual(try repository.listAttempts(jobID: textJobID).count, 2)
+    }
+
     func testAudioReprocessingPersistsASRCheckpointAndRetrySkipsRecognition() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("reprocess-asr-checkpoint-\(UUID().uuidString)", isDirectory: true)
@@ -189,6 +288,25 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
                 toneAdjustmentEnabled: false, salutationAdjustmentEnabled: false,
                 formatAdaptationEnabled: false),
             asrPrompt: nil, livePromptContext: nil, finalPromptContext: nil)
+    }
+
+    private func makeLegacySnapshot() throws -> DictationConfigurationSnapshot {
+        let data = try JSONEncoder().encode(makeSnapshot())
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["dictionaryTerms"] = [[
+            "id": UUID().uuidString,
+            "term": "Cortexa",
+            "category": "product",
+            "languageCode": "de"
+        ]]
+        object["aiPromptContext"] = "Historischer Kontext"
+        object.removeValue(forKey: "audioProcessing")
+        object.removeValue(forKey: "asrOptions")
+        object.removeValue(forKey: "livePromptContext")
+        object.removeValue(forKey: "finalPromptContext")
+        return try JSONDecoder().decode(
+            DictationConfigurationSnapshot.self,
+            from: JSONSerialization.data(withJSONObject: object))
     }
 
     private struct SimulatedTextPipelineInterruption: Error {}
