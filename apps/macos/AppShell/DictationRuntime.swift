@@ -656,7 +656,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
         guard accepted else { return }
         invalidateLiveInsertionTasks()
-        drainLiveInsertionQueue()
+        await waitForInsertionQueue()
         let hadStartTask = await startTaskCoordinator.cancelTask(for: sessionID)
         speechRuntimeController.currentEngine().cancelStreaming()
         do {
