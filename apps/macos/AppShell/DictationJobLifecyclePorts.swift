@@ -50,8 +50,12 @@ protocol DictationAudioJournalControlling: Sendable {
     func waitForJournalFinish() async
 }
 
-protocol DictationJobMaintenanceStoring: Sendable {
-    func deleteHistoryJob(id: UUID, activeReprocessJobID: UUID?) throws
+protocol AudioRetentionApplying: Sendable {
+    func applyAudioRetention(jobID: UUID, onFailure: (Error) -> Void)
+}
+
+protocol DictationJobMaintenanceStoring: AudioRetentionApplying {
+    func deleteHistoryJob(id: UUID) throws
     func cleanupPendingJobDeletions() throws -> [UUID]
     func cleanupOrphanedAudioArtifacts() throws -> Int
     func markOrphanedJobsInterrupted() throws -> [UUID]
@@ -74,8 +78,7 @@ protocol AudioJournalArtifactAccessing: Sendable {
     func cleanupOrphanedAudioArtifacts(knownJobIDs: Set<UUID>) throws -> Int
 }
 
-protocol DictationReprocessingJobStoring: Sendable {
-    func applyAudioRetention(jobID: UUID, onFailure: (Error) -> Void)
+protocol DictationReprocessingJobStoring: AudioRetentionApplying {
     func loadReprocessingSnapshot(
         jobID: UUID
     ) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?)
@@ -106,6 +109,6 @@ protocol DictationFinalizationJobAccessing: DictationSessionJobStoring, Dictatio
 }
 
 extension DurableDictationJobCoordinator: DictationSessionJobStoring, DictationAudioJournalControlling,
-    DictationJobMaintenanceStoring, DictationReprocessingJobStoring, DictationFinalizationJobAccessing {}
+    DictationReprocessingJobStoring, DictationFinalizationJobAccessing {}
 
 extension AudioJournalArtifactStore: AudioJournalArtifactAccessing {}

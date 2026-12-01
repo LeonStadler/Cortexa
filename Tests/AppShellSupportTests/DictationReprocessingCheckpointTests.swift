@@ -31,10 +31,16 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         try repository.beginJobDeletion(id: jobID, updatedAt: createdAt.addingTimeInterval(1))
 
         let tracker = ReprocessingTracker()
+        let repositoryProvider = SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL)
+        let audioArtifacts = AudioJournalArtifactStore(directoryURL: audioDirectory)
+        let maintenanceStore = SQLiteDictationJobMaintenanceStore(
+            repositoryProvider: repositoryProvider,
+            audioArtifacts: audioArtifacts,
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root))
         let jobStore = DurableDictationJobCoordinator(
-            repositoryProvider: SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL),
-            audioJournalArtifactStore: AudioJournalArtifactStore(directoryURL: audioDirectory),
-            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
+            repositoryProvider: repositoryProvider,
+            maintenanceStore: maintenanceStore,
+            audioJournalArtifactStore: audioArtifacts,
             processQueue: DispatchQueue(label: "cortexa.test.reprocess-deleting-job"))
         let coordinator = DictationReprocessingCoordinator(
             jobStore: jobStore,
@@ -97,10 +103,16 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         try audioSamples.withUnsafeBytes { try Data($0).write(to: audioURL) }
 
         let tracker = ReprocessingTracker()
+        let repositoryProvider = SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL)
+        let audioArtifacts = AudioJournalArtifactStore(directoryURL: audioDirectory)
+        let maintenanceStore = SQLiteDictationJobMaintenanceStore(
+            repositoryProvider: repositoryProvider,
+            audioArtifacts: audioArtifacts,
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root))
         let jobStore = DurableDictationJobCoordinator(
-            repositoryProvider: SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL),
-            audioJournalArtifactStore: AudioJournalArtifactStore(directoryURL: audioDirectory),
-            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
+            repositoryProvider: repositoryProvider,
+            maintenanceStore: maintenanceStore,
+            audioJournalArtifactStore: audioArtifacts,
             processQueue: DispatchQueue(label: "cortexa.test.reprocess-checkpoint"))
         let coordinator = DictationReprocessingCoordinator(
             jobStore: jobStore,

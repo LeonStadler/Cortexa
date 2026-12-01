@@ -33,17 +33,23 @@ final class AudioJournalAccessLeaseTests: XCTestCase {
         try Data(repeating: 1, count: 4_000).write(to: audioURL)
         try Data(repeating: 1, count: 4_000).write(to: unrelatedAudioURL)
 
+        let repositoryProvider = SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL)
+        let audioArtifacts = AudioJournalArtifactStore(directoryURL: audioDirectory)
+        let maintenanceStore = SQLiteDictationJobMaintenanceStore(
+            repositoryProvider: repositoryProvider,
+            audioArtifacts: audioArtifacts,
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root))
         let coordinator = DurableDictationJobCoordinator(
-            repositoryProvider: SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL),
-            audioJournalArtifactStore: AudioJournalArtifactStore(directoryURL: audioDirectory),
-            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
+            repositoryProvider: repositoryProvider,
+            maintenanceStore: maintenanceStore,
+            audioJournalArtifactStore: audioArtifacts,
             processQueue: DispatchQueue(label: "cortexa.test.audio-journal-lease"))
         let result = RetentionResult()
         let lease = coordinator.acquireAudioJournalReadLease(jobID: jobID)
         let unrelatedRemovalFinished = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                try coordinator.removeAudioJournal(jobID: unrelatedJobID)
+                try audioArtifacts.removeAudioJournal(jobID: unrelatedJobID)
             } catch {
                 result.setError(error)
             }
@@ -58,7 +64,7 @@ final class AudioJournalAccessLeaseTests: XCTestCase {
         DispatchQueue.global(qos: .userInitiated).async {
             retentionStarted.signal()
             do {
-                try coordinator.cleanupCompletedAudioJournals(policy: .immediately, now: Date())
+                try maintenanceStore.cleanupCompletedAudioJournals(policy: .immediately, now: Date())
             } catch {
                 result.setError(error)
             }

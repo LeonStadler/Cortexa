@@ -206,7 +206,7 @@ final class DictationRuntime: @unchecked Sendable {
             processQueue: infrastructure.processQueue,
             sessionJobStore: infrastructure.durableJobCoordinator,
             audioJournalStore: infrastructure.durableJobCoordinator,
-            jobMaintenanceStore: infrastructure.durableJobCoordinator,
+            jobMaintenanceStore: infrastructure.maintenanceStore,
             reprocessingJobStore: infrastructure.durableJobCoordinator,
             audioJournalArtifactAccess: infrastructure.audioJournalArtifactStore,
             finalizationJobAccess: infrastructure.durableJobCoordinator,
@@ -359,7 +359,7 @@ final class DictationRuntime: @unchecked Sendable {
                 "Das Diktat wird gerade verarbeitet oder gelöscht und kann deshalb nicht gelöscht werden.")
         }
         defer { _ = withSessionLock { jobDeletionReservations.remove(id) } }
-        try jobMaintenanceStore.deleteHistoryJob(id: id, activeReprocessJobID: nil)
+        try jobMaintenanceStore.deleteHistoryJob(id: id)
     }
 
     func makeReprocessingController() -> DictationReprocessingController {

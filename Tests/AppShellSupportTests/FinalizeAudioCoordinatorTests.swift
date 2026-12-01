@@ -110,10 +110,16 @@ final class FinalizeAudioCoordinatorTests: XCTestCase {
         let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
         let repositoryProvider = SQLiteDictationJobRepositoryProvider(
             databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root))
+        let audioArtifacts = AudioJournalArtifactStore(directoryURL: audioDirectory)
+        let historyFileURL = AppShellStoragePaths.historyStorageURL(rootDirectory: root)
+        let maintenanceStore = SQLiteDictationJobMaintenanceStore(
+            repositoryProvider: repositoryProvider,
+            audioArtifacts: audioArtifacts,
+            historyFileURL: historyFileURL)
         let durableJobs = DurableDictationJobCoordinator(
             repositoryProvider: repositoryProvider,
-            audioJournalArtifactStore: AudioJournalArtifactStore(directoryURL: audioDirectory),
-            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
+            maintenanceStore: maintenanceStore,
+            audioJournalArtifactStore: audioArtifacts,
             processQueue: DispatchQueue(label: "cortexa.test.finalize-audio"))
         let sessionID = UUID()
         let jobID = try durableJobs.begin(

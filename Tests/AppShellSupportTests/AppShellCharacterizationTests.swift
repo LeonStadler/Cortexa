@@ -101,8 +101,11 @@ final class AppShellCharacterizationTests: XCTestCase {
             .appendingPathComponent("runtime-composition-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: storageRoot) }
 
+        let infrastructure = DictationRuntimeFactory.makeInfrastructure(storageRootDirectory: storageRoot)
         let composition = DictationRuntimeFactory.make(storageRootDirectory: storageRoot)
 
+        XCTAssertTrue(infrastructure.maintenanceStore is SQLiteDictationJobMaintenanceStore)
+        XCTAssertFalse(infrastructure.maintenanceStore is DurableDictationJobCoordinator)
         XCTAssertFalse(composition.runtime is DictationJobPersistenceControlling)
         XCTAssertFalse(composition.runtime is DictationReprocessingControlling)
         XCTAssertTrue(composition.jobs is DictationJobPersistenceAdapter)

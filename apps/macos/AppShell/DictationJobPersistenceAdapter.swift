@@ -71,6 +71,7 @@ struct DictationRuntimeComposition {
 
 struct DictationRuntimeInfrastructure {
     let processQueue: DispatchQueue
+    let maintenanceStore: any DictationJobMaintenanceStoring
     let durableJobCoordinator: DurableDictationJobCoordinator
     let audioJournalArtifactStore: any AudioJournalArtifactAccessing
 }
@@ -82,13 +83,19 @@ enum DictationRuntimeFactory {
             databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: storageRootDirectory))
         let audioJournalArtifactStore = AudioJournalArtifactStore(
             directoryURL: AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: storageRootDirectory))
+        let historyFileURL = AppShellStoragePaths.historyStorageURL(rootDirectory: storageRootDirectory)
+        let maintenanceStore = SQLiteDictationJobMaintenanceStore(
+            repositoryProvider: repositoryProvider,
+            audioArtifacts: audioJournalArtifactStore,
+            historyFileURL: historyFileURL)
         let durableJobCoordinator = DurableDictationJobCoordinator(
             repositoryProvider: repositoryProvider,
+            maintenanceStore: maintenanceStore,
             audioJournalArtifactStore: audioJournalArtifactStore,
-            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: storageRootDirectory),
             processQueue: processQueue)
         return DictationRuntimeInfrastructure(
             processQueue: processQueue,
+            maintenanceStore: maintenanceStore,
             durableJobCoordinator: durableJobCoordinator,
             audioJournalArtifactStore: audioJournalArtifactStore)
     }
@@ -99,7 +106,7 @@ enum DictationRuntimeFactory {
             processQueue: infrastructure.processQueue,
             sessionJobStore: infrastructure.durableJobCoordinator,
             audioJournalStore: infrastructure.durableJobCoordinator,
-            jobMaintenanceStore: infrastructure.durableJobCoordinator,
+            jobMaintenanceStore: infrastructure.maintenanceStore,
             reprocessingJobStore: infrastructure.durableJobCoordinator,
             audioJournalArtifactAccess: infrastructure.audioJournalArtifactStore,
             finalizationJobAccess: infrastructure.durableJobCoordinator,
