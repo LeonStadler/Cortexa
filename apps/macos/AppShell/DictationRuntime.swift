@@ -1563,7 +1563,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func copyTranscriptToClipboard(_ text: String) {
-        streamingTextInsertionService.copyTranscriptToClipboard(text)
+        adapters.copyTranscriptToClipboard(text)
     }
 
     private func configureEngine(

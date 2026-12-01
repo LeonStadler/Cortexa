@@ -13,7 +13,11 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
 
         let capture = BlockingStartAudioCapture()
         let engine = RuntimeLifecycleTestEngine()
-        let runtime = makeRuntime(storageRoot: storageRoot, capture: capture, engine: engine)
+        let runtime = makeRuntime(
+            storageRoot: storageRoot,
+            capture: capture,
+            engine: engine,
+            copyTranscriptToClipboard: { _ in })
         let statuses = LockedRuntimeStatuses()
         runtime.onStatus = { statuses.append($0) }
 
@@ -36,7 +40,11 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
 
         let capture = ImmediateAudioCapture()
         let engine = RuntimeLifecycleTestEngine()
-        let runtime = makeRuntime(storageRoot: storageRoot, capture: capture, engine: engine)
+        let runtime = makeRuntime(
+            storageRoot: storageRoot,
+            capture: capture,
+            engine: engine,
+            copyTranscriptToClipboard: { _ in })
         let recordingExpectation = expectation(description: "Runtime reaches recording")
         let failureExpectation = expectation(description: "ASR failure reaches runtime")
         runtime.onStatus = { status in
@@ -57,10 +65,82 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
         XCTAssertTrue(engine.didCancelStreaming)
     }
 
+    func testFinalizePipelinePersistsResultAndUsesInjectedClipboardDelivery() async throws {
+        let storageRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cortexa-runtime-finalize-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: storageRoot) }
+
+        let capture = ImmediateAudioCapture()
+        let engine = RuntimeLifecycleTestEngine()
+        engine.resultText = "final transcript from runtime"
+        let clipboard = LockedRuntimeClipboard()
+        let runtime = makeRuntime(
+            storageRoot: storageRoot,
+            capture: capture,
+            engine: engine,
+            copyTranscriptToClipboard: { clipboard.copy($0) })
+        let recordingExpectation = expectation(description: "Runtime reaches recording")
+        let finalTranscriptExpectation = expectation(description: "Runtime finalizes and persists text")
+        let finalEvent = LockedRuntimeFinalTranscript()
+        runtime.onStatus = { status in
+            if status == "Recording" {
+                recordingExpectation.fulfill()
+            }
+        }
+        runtime.onFinalTranscript = { event in
+            finalEvent.store(event)
+            finalTranscriptExpectation.fulfill()
+        }
+
+        let options = DictationStartOptions(
+            mode: .finalize,
+            language: .english,
+            translationOutput: .original,
+            performance: .auto,
+            selectedVoiceProviderID: "fermion.phonon2",
+            selectedVoiceModelID: "fermion.phonon2",
+            liveRewriteScope: .currentSentence,
+            snippetRules: [],
+            finalResultDeliveryMode: .clipboardOnly,
+            clipboardFallbackWhenNoTarget: false,
+            simulateKeypresses: false,
+            restoreClipboardAfterPaste: true,
+            autoSendAfterPaste: false,
+            muteMusicWhileDictating: false,
+            asrInitialPrompt: nil,
+            dictionaryTerms: [],
+            liveContextText: nil,
+            finalContextText: nil,
+            aiProcessing: AIProcessingConfiguration(enabled: false, selectedModelID: nil),
+            audioProcessing: AudioProcessingConfiguration(),
+            soundFeedback: SoundFeedbackConfiguration(enabled: false, volume: 0))
+
+        await runtime.start(options: options)
+        await fulfillment(of: [recordingExpectation], timeout: 5)
+        capture.emit(AudioChunk(
+            pcm16kMonoFloat: Array(repeating: 0.25, count: 16_000),
+            sampleRate: 16_000,
+            channelCount: 1,
+            frameCount: 16_000))
+        await runtime.stop()
+        await fulfillment(of: [finalTranscriptExpectation], timeout: 5)
+
+        XCTAssertEqual(clipboard.value, "final transcript from runtime")
+        XCTAssertEqual(finalEvent.value?.text, "final transcript from runtime")
+        XCTAssertEqual(finalEvent.value?.deliveryOutcome, .copiedToClipboard)
+        XCTAssertNotNil(finalEvent.value?.jobID)
+        XCTAssertTrue(capture.didStop)
+        let persistedEntries = try runtime.jobMaintenanceStore.loadCompletedHistoryEntries()
+        XCTAssertEqual(persistedEntries.count, 1)
+        XCTAssertEqual(persistedEntries.first?.id, finalEvent.value?.jobID)
+        XCTAssertEqual(persistedEntries.first?.text, "final transcript from runtime")
+    }
+
     private func makeRuntime(
         storageRoot: URL,
         capture: any AudioCapture,
-        engine: RuntimeLifecycleTestEngine
+        engine: RuntimeLifecycleTestEngine,
+        copyTranscriptToClipboard: @escaping @Sendable (String) -> Void
     ) -> DictationRuntime {
         let initialEngine = RuntimeLifecycleTestEngine()
         let modelURL = storageRoot.appendingPathComponent("phonon2.mlmodelc")
@@ -74,7 +154,8 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
             speechModelArtifactLocator: SpeechModelArtifactLocator(
                 whisperModelsDirectoryProvider: { storageRoot },
                 parakeetModelURLProvider: { _ in modelURL },
-                nativeModelURLProvider: { _ in modelURL }))
+                nativeModelURLProvider: { _ in modelURL }),
+            copyTranscriptToClipboard: copyTranscriptToClipboard)
         return DictationRuntime(
             storageRootDirectory: storageRoot,
             reprocessingOperation: nil,
@@ -149,6 +230,10 @@ private final class ImmediateAudioCapture: AudioCapture, @unchecked Sendable {
     private let lock = NSLock()
     private var storedDidStop = false
 
+    func emit(_ chunk: AudioChunk) {
+        onChunk?(chunk)
+    }
+
     var didStop: Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -169,6 +254,7 @@ private final class RuntimeLifecycleTestEngine: SpeechRecognitionEngine, @unchec
     var onDiagnostic: ((String) -> Void)?
     var onPartial: ((PartialTranscript) -> Void)?
     var onFinalSegment: ((FinalSegment) -> Void)?
+    var resultText = ""
 
     private let lock = NSLock()
     private var storedDidCancelStreaming = false
@@ -185,7 +271,7 @@ private final class RuntimeLifecycleTestEngine: SpeechRecognitionEngine, @unchec
     func pushAudioPCM16kMono(_ buffer: UnsafePointer<Float>, frameCount: Int) throws {}
     func finishStreamingForFileTranscription() async throws {}
     func stopStreaming() async throws -> FinalTranscript {
-        FinalTranscript(text: "", segments: [], language: nil)
+        FinalTranscript(text: resultText, segments: [], language: nil)
     }
     func resetStreaming() {}
     func cancelStreaming() {
@@ -195,7 +281,7 @@ private final class RuntimeLifecycleTestEngine: SpeechRecognitionEngine, @unchec
     }
     func releaseResources() {}
     func transcribeFile(url: URL) async throws -> FinalTranscript {
-        FinalTranscript(text: "", segments: [], language: nil)
+        FinalTranscript(text: resultText, segments: [], language: nil)
     }
     func transcribeFile(url: URL, configuration: ASRConfig) async throws -> FinalTranscript {
         try await transcribeFile(url: url)
@@ -203,6 +289,40 @@ private final class RuntimeLifecycleTestEngine: SpeechRecognitionEngine, @unchec
 
     func emitFailure() {
         onFailure?(NSError(domain: "RuntimeLifecycleTestEngine", code: 1))
+    }
+}
+
+private final class LockedRuntimeClipboard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedValue = ""
+
+    var value: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedValue
+    }
+
+    func copy(_ text: String) {
+        lock.lock()
+        storedValue = text
+        lock.unlock()
+    }
+}
+
+private final class LockedRuntimeFinalTranscript: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedValue: FinalTranscriptEvent?
+
+    var value: FinalTranscriptEvent? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedValue
+    }
+
+    func store(_ event: FinalTranscriptEvent) {
+        lock.lock()
+        storedValue = event
+        lock.unlock()
     }
 }
 
