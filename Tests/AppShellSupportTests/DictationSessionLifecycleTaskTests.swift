@@ -26,23 +26,26 @@ final class DictationSessionLifecycleTaskTests: XCTestCase {
         await coordinator.waitForStartTask(for: UUID())
     }
 
-    func testCompletingOldSessionTaskDoesNotAffectNewSessionTask() async {
+    func testCompletingReplacedTaskDoesNotRemoveNewTaskForSameSession() async {
         let coordinator = makeCoordinator()
-        let oldSessionID = UUID()
-        let newSessionID = UUID()
-        let oldTask = Task<Void, Never> {}
+        let sessionID = UUID()
+        let oldTaskCompletion = AsyncStream<Void>.makeStream()
+        let oldTask = Task<Void, Never> {
+            for await _ in oldTaskCompletion.stream { break }
+        }
         let newTask = Task<Void, Never> {
             try? await Task.sleep(for: .seconds(30))
         }
 
-        await coordinator.registerStartTask(oldTask, for: oldSessionID)
-        await coordinator.registerStartTask(newTask, for: newSessionID)
-        await coordinator.waitForStartTask(for: oldSessionID)
+        await coordinator.registerStartTask(oldTask, for: sessionID)
+        await coordinator.registerStartTask(newTask, for: sessionID)
+        oldTaskCompletion.continuation.yield(())
+        await oldTask.value
 
-        let cancelledNewSessionTask = await coordinator.cancelStartTask(for: newSessionID)
+        let cancelledNewSessionTask = await coordinator.cancelStartTask(for: sessionID)
         XCTAssertTrue(cancelledNewSessionTask)
-        await coordinator.waitForStartTask(for: newSessionID)
-        let foundTaskAfterCompletion = await coordinator.cancelStartTask(for: newSessionID)
+        await coordinator.waitForStartTask(for: sessionID)
+        let foundTaskAfterCompletion = await coordinator.cancelStartTask(for: sessionID)
         XCTAssertFalse(foundTaskAfterCompletion)
     }
 
