@@ -105,7 +105,6 @@ final class AppShellCharacterizationTests: XCTestCase {
         let composition = DictationRuntimeFactory.make(storageRootDirectory: storageRoot)
 
         XCTAssertTrue(infrastructure.maintenanceStore is SQLiteDictationJobMaintenanceStore)
-        XCTAssertFalse(infrastructure.maintenanceStore is DurableDictationJobCoordinator)
         XCTAssertFalse(composition.runtime is DictationJobPersistenceControlling)
         XCTAssertFalse(composition.runtime is DictationReprocessingControlling)
         XCTAssertTrue(composition.jobs is DictationJobPersistenceAdapter)

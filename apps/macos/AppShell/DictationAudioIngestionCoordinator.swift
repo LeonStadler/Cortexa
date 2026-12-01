@@ -1,0 +1,126 @@
+import ASRCore
+import AudioCore
+import Foundation
+import SessionCore
+
+/// Owns the live audio path from capture chunks through journaling, preprocessing, and ASR.
+final class DictationAudioIngestionCoordinator: @unchecked Sendable {
+    typealias AudioConfigurationProvider = () -> AudioProcessingConfiguration
+    typealias EngineProvider = () throws -> any SpeechRecognitionEngine
+    typealias SessionEventHandler = (SessionEvent, UUID) -> SessionEventDisposition
+    typealias AbortHandler = @Sendable (String, UUID) async -> Void
+
+    private let captureCoordinator: AudioCaptureSessionCoordinator
+    private let audioJournalStore: any DictationAudioJournalControlling
+    private let audioProcessingCoordinator: DictationAudioProcessingCoordinator
+    private let sessionState: SynchronizedSessionState
+    private let audioConfigurationProvider: AudioConfigurationProvider
+    private let engineProvider: EngineProvider
+    private let sessionEventHandler: SessionEventHandler
+    private let abortHandler: AbortHandler
+
+    init(
+        captureCoordinator: AudioCaptureSessionCoordinator,
+        audioJournalStore: any DictationAudioJournalControlling,
+        audioProcessingCoordinator: DictationAudioProcessingCoordinator,
+        sessionState: SynchronizedSessionState,
+        audioConfigurationProvider: @escaping AudioConfigurationProvider,
+        engineProvider: @escaping EngineProvider,
+        sessionEventHandler: @escaping SessionEventHandler,
+        abortHandler: @escaping AbortHandler
+    ) {
+        self.captureCoordinator = captureCoordinator
+        self.audioJournalStore = audioJournalStore
+        self.audioProcessingCoordinator = audioProcessingCoordinator
+        self.sessionState = sessionState
+        self.audioConfigurationProvider = audioConfigurationProvider
+        self.engineProvider = engineProvider
+        self.sessionEventHandler = sessionEventHandler
+        self.abortHandler = abortHandler
+    }
+
+    func start(sessionID: UUID) throws {
+        try captureCoordinator.start(
+            handleChunk: { [weak self] queuedChunk in
+                guard let self,
+                      self.sessionState.snapshot().sessionID == sessionID else { return }
+                self.handleAudioSamples(queuedChunk.pcm16kMonoFloat, sessionID: sessionID)
+            },
+            onOverflow: { [weak self] in
+                self?.scheduleAbort("Audioverarbeitung ist überlastet.", sessionID: sessionID)
+            },
+            onInvalidChunk: { [weak self] in
+                self?.scheduleAbort(
+                    "Die Audioaufnahme lieferte einen ungültigen normalisierten Audioblock.",
+                    sessionID: sessionID)
+            },
+            onInterruption: { [weak self] event in
+                guard let self else { return }
+                let reason = self.reason(for: event)
+                Task { [weak self] in
+                    guard let self else { return }
+                    _ = self.sessionEventHandler(
+                        .audioInterrupted(sessionID: sessionID, reason: reason),
+                        sessionID)
+                    await self.abortHandler("Audioaufnahme fehlgeschlagen: \(reason)", sessionID)
+                }
+            })
+    }
+
+    func stop() throws {
+        try captureCoordinator.stop()
+    }
+
+    func stopAndDrain() async throws {
+        try await captureCoordinator.stopAndDrain()
+    }
+
+    private func handleAudioSamples(_ audioSamples: [Float], sessionID: UUID) {
+        let sessionSnapshot = sessionState.snapshot()
+        guard sessionSnapshot.sessionID == sessionID, !audioSamples.isEmpty else { return }
+
+        if audioJournalStore.isAudioJournalOpen {
+            do {
+                try audioJournalStore.appendAudio(sessionID: sessionID, samples: audioSamples)
+            } catch {
+                scheduleAbort(
+                    "Audio journal could not accept captured audio: \(error.localizedDescription)",
+                    sessionID: sessionID)
+                return
+            }
+        }
+
+        guard sessionSnapshot.state.isRunning,
+              let processed = audioProcessingCoordinator.process(
+                audioSamples,
+                configuration: audioConfigurationProvider()),
+              !processed.wasSilenceSuppressed
+        else { return }
+
+        do {
+            _ = sessionEventHandler(.audioChunk(sessionID: sessionID), sessionID)
+            try engineProvider().pushAudioPCM16kMono(
+                processed.samples,
+                frameCount: processed.samples.count)
+        } catch {
+            _ = sessionEventHandler(
+                .audioInterrupted(sessionID: sessionID, reason: error.localizedDescription),
+                sessionID)
+            scheduleAbort("Audio push failed: \(error.localizedDescription)", sessionID: sessionID)
+        }
+    }
+
+    private func scheduleAbort(_ reason: String, sessionID: UUID) {
+        Task { [abortHandler] in
+            await abortHandler(reason, sessionID)
+        }
+    }
+
+    private func reason(for event: AudioInterruptionEvent) -> String {
+        switch event {
+        case .began(let message): message
+        case .ended: "Audioaufnahme wurde unterbrochen."
+        case .routeChanged(let message): message
+        }
+    }
+}

@@ -70,6 +70,27 @@ final class DictationRuntime: @unchecked Sendable {
     private let audioJournalArtifactAccess: any AudioJournalArtifactAccessing
     private let finalizationJobAccess: any DictationFinalizationJobAccessing
     private let audioCaptureSessionCoordinator: AudioCaptureSessionCoordinator
+    private lazy var audioIngestionCoordinator = DictationAudioIngestionCoordinator(
+        captureCoordinator: audioCaptureSessionCoordinator,
+        audioJournalStore: audioJournalStore,
+        audioProcessingCoordinator: audioProcessingCoordinator,
+        sessionState: sessionState,
+        audioConfigurationProvider: { [weak self] in
+            guard let self else { return AudioProcessingConfiguration() }
+            return self.withSessionLock {
+                self.currentOptions?.audioProcessing ?? AudioProcessingConfiguration()
+            }
+        },
+        engineProvider: { [weak self] in
+            guard let self else { throw CancellationError() }
+            return self.speechEngineConfigurationCoordinator.currentEngine()
+        },
+        sessionEventHandler: { [weak self] event, sessionID in
+            self?.handleSessionEvent(event, forSessionID: sessionID) ?? .ignoredStaleSession
+        },
+        abortHandler: { [weak self] reason, sessionID in
+            await self?.abortSession(reason: reason, requiredActiveSession: sessionID)
+        })
     private let speechModelArtifactLocator = SpeechModelArtifactLocator()
     private let bundledWhisperRuntimeCoordinator = BundledWhisperCLIRuntimeCoordinator()
     private let mediaPlaybackService: MediaPlaybackService
@@ -420,10 +441,6 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func flushAudioJournalBuffer() throws {
         try audioJournalStore.flushAudioJournalBuffer()
-    }
-
-    private func appendToAudioJournal(_ samples: [Float], sessionID: UUID) throws {
-        try audioJournalStore.appendAudio(sessionID: sessionID, samples: samples)
     }
 
     private func finishJournalAndClearSession(sessionID: UUID) {
@@ -845,7 +862,7 @@ final class DictationRuntime: @unchecked Sendable {
                     mediaPlaybackService.pausePlaybackForActivePlayers(
                         publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
                 }
-                try startAudioCapture()
+                try startAudioCapture(sessionID: sessionID)
                 try ensureStartTaskActive(sessionID: sessionID)
                 publishDebug(
                     "dictation.start.ready effectiveMode=\(effectiveMode == .streaming ? "streaming" : "finalize")"
@@ -1340,105 +1357,19 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    private func startAudioCapture() throws {
-        guard let sessionID = sessionState.snapshot().sessionID else {
-            throw DictationRuntimeError.invalidAudioPipeline
-        }
-        try audioCaptureSessionCoordinator.start(
-            handleChunk: { [weak self] queuedChunk in
-                guard let self,
-                      self.sessionState.snapshot().sessionID == sessionID else { return }
-                self.handleAudioSamples(queuedChunk.pcm16kMonoFloat, sessionID: sessionID)
-            },
-            onOverflow: { [weak self] in
-                Task { [weak self] in
-                    await self?.abortSession(
-                        reason: "Audioverarbeitung ist überlastet.",
-                        requiredActiveSession: sessionID)
-                }
-            },
-            onInvalidChunk: { [weak self] in
-                Task { [weak self] in
-                    await self?.abortSession(
-                        reason: "Die Audioaufnahme lieferte einen ungültigen normalisierten Audioblock.",
-                        requiredActiveSession: sessionID)
-                }
-            },
-            onInterruption: { [weak self] event in
-                let reason: String
-                switch event {
-                case .began(let message): reason = message
-                case .ended: reason = "Audioaufnahme wurde unterbrochen."
-                case .routeChanged(let message): reason = message
-                }
-                Task { [weak self] in
-                    guard let self else { return }
-                    _ = self.handleSessionEvent(
-                        .audioInterrupted(sessionID: sessionID, reason: reason),
-                        forSessionID: sessionID)
-                    await self.abortSession(
-                        reason: "Audioaufnahme fehlgeschlagen: \(reason)",
-                        requiredActiveSession: sessionID)
-                }
-            })
+    private func startAudioCapture(sessionID: UUID) throws {
+        try audioIngestionCoordinator.start(sessionID: sessionID)
         publishDebug("audio.capture.started sampleRate=16000 channels=1")
     }
 
     private func stopAudioCapture() throws {
-        try audioCaptureSessionCoordinator.stop()
+        try audioIngestionCoordinator.stop()
         publishDebug("audio.capture.stopped")
     }
 
     private func stopAudioCaptureAndDrain() async throws {
-        try await audioCaptureSessionCoordinator.stopAndDrain()
+        try await audioIngestionCoordinator.stopAndDrain()
         publishDebug("audio.capture.stopped")
-    }
-
-    private func handleAudioSamples(_ audioSamples: [Float], sessionID: UUID) {
-        let sessionSnapshot = sessionState.snapshot()
-        guard sessionSnapshot.sessionID == sessionID else { return }
-        let isCurrentlyRunning = isRunning(state: sessionSnapshot.state)
-        guard !audioSamples.isEmpty else { return }
-        if audioJournalStore.isAudioJournalOpen {
-            do {
-                try appendToAudioJournal(audioSamples, sessionID: sessionID)
-            } catch {
-                Task { [weak self] in
-                    await self?.abortSession(
-                        reason: "Audio journal could not accept captured audio: \(error.localizedDescription)",
-                        requiredActiveSession: sessionID)
-                }
-                return
-            }
-        }
-        guard isCurrentlyRunning else { return }
-
-        let audioConfiguration = withSessionLock {
-            currentOptions?.audioProcessing ?? AudioProcessingConfiguration()
-        }
-        guard
-            let processed = audioProcessingCoordinator.process(
-                audioSamples, configuration: audioConfiguration)
-        else {
-            return
-        }
-        guard !processed.wasSilenceSuppressed else {
-            return
-        }
-        do {
-            _ = handleSessionEvent(.audioChunk(sessionID: sessionID), forSessionID: sessionID)
-            try speechEngineConfigurationCoordinator.currentEngine().pushAudioPCM16kMono(
-                processed.samples, frameCount: processed.samples.count)
-        } catch {
-            _ = handleSessionEvent(
-                .audioInterrupted(sessionID: sessionID, reason: error.localizedDescription),
-                forSessionID: sessionID)
-            Task { [weak self] in
-                await self?.abortSession(
-                    reason: "Audio push failed: \(error.localizedDescription)",
-                    requiredActiveSession: sessionSnapshot.sessionID)
-            }
-        }
     }
 
     private func handleRecoverableStreamingInsertionFailure(_ error: Error, patchText: String)
