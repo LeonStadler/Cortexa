@@ -114,6 +114,43 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
         XCTAssertEqual(sessionState.snapshot().sessionID, activeSessionID)
     }
 
+    func testChunkQueuedBeforeStopIsNotPushedAfterSessionEntersFinalizing() async throws {
+        let sessionID = UUID()
+        let sessionState = makeRunningSession(sessionID: sessionID)
+        let capture = RecordingAudioCapture()
+        let captureCoordinator = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: DispatchQueue(label: "dictation-stop-audio-race-test"),
+            maximumBufferedFrames: 2_000)
+        let journal = RecordingAudioJournalStore(appendError: nil)
+        let engine = RecordingSpeechRecognitionEngine()
+        let chunkProcessed = expectation(description: "queued chunk reaches the session guard")
+        let coordinator = DictationAudioIngestionCoordinator(
+            captureCoordinator: captureCoordinator,
+            audioJournalStore: journal,
+            audioProcessingCoordinator: DictationAudioProcessingCoordinator(),
+            sessionState: sessionState,
+            audioConfigurationProvider: {
+                _ = sessionState.handle(.stopRequested(sessionID: sessionID), forSessionID: sessionID)
+                chunkProcessed.fulfill()
+                return AudioProcessingConfiguration()
+            },
+            engineProvider: { engine },
+            sessionEventHandler: { event, activeSessionID in
+                sessionState.handle(event, forSessionID: activeSessionID)
+            },
+            abortHandler: { _, _ in XCTFail("A stop race must not abort the session.") })
+
+        try coordinator.start(sessionID: sessionID)
+        capture.emit(makeChunk())
+        try await coordinator.stopAndDrain()
+        await fulfillment(of: [chunkProcessed], timeout: 2)
+
+        XCTAssertEqual(sessionState.snapshot().state, .finalizing)
+        XCTAssertEqual(engine.pushedSampleCount, 0)
+        XCTAssertEqual(journal.appendedChunks.count, 1, "Captured audio stays journaled across stop.")
+    }
+
     private func makeRunningSession(sessionID: UUID) -> SynchronizedSessionState {
         let sessionState = SynchronizedSessionState()
         _ = sessionState.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert))

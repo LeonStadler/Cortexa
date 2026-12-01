@@ -98,7 +98,9 @@ final class DictationAudioIngestionCoordinator: @unchecked Sendable {
         else { return }
 
         do {
-            _ = sessionEventHandler(.audioChunk(sessionID: sessionID), sessionID)
+            guard sessionEventHandler(.audioChunk(sessionID: sessionID), sessionID) == .applied else {
+                return
+            }
             try engineProvider().pushAudioPCM16kMono(
                 processed.samples,
                 frameCount: processed.samples.count)
