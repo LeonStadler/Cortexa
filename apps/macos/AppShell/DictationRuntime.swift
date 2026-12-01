@@ -818,7 +818,8 @@ final class DictationRuntime: @unchecked Sendable {
                 try ensureStartTaskActive(sessionID: sessionID)
                 try speechRuntimeController.currentEngine().startStreamingForFileTranscription()
                 try ensureStartTaskActive(sessionID: sessionID)
-                processQueue.sync { self.durableJobCoordinator.clearAudioJournalBuffer() }
+                await waitForProcessingQueue()
+                durableJobCoordinator.clearAudioJournalBuffer()
                 if options.muteMusicWhileDictating {
                     mediaPlaybackService.pausePlaybackForActivePlayers(
                         publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
@@ -1920,6 +1921,14 @@ final class DictationRuntime: @unchecked Sendable {
         guard DispatchQueue.getSpecific(key: insertionQueueKey) != true else { return }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             insertionQueue.async {
+                continuation.resume()
+            }
+        }
+    }
+
+    private func waitForProcessingQueue() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            processQueue.async {
                 continuation.resume()
             }
         }
