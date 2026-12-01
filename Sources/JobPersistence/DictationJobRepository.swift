@@ -746,10 +746,6 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     private func migrate() throws {
         try withLock {
-            try verifyDatabaseIntegrity()
-            try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
-            try verifyForeignKeyIntegrity()
-
             var version = try { () throws -> Int in
                 let statement = try prepare("PRAGMA user_version")
                 defer { sqlite3_finalize(statement) }
@@ -759,6 +755,10 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             guard version <= 5 else {
                 throw JobPersistenceError.invalidData("Database schema version \(version) is newer than this app supports.")
             }
+            try verifyDatabaseIntegrity()
+            try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
+            try verifyForeignKeyIntegrity()
+
             if version > 0 && version < 5 {
                 let directory = schemaMigrationBackupDirectory()
                 let backupURL = directory.appendingPathComponent("schema-v\(version)-\(UUID().uuidString).sqlite")
