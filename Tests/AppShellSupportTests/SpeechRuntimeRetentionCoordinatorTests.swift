@@ -111,7 +111,7 @@ final class SpeechRuntimeRetentionCoordinatorTests: XCTestCase {
         XCTAssertEqual(diagnostics.value, 1)
     }
 
-    func testCancellationWaitsForAnUnloadThatAlreadyEnteredItsCriticalSection() {
+    func testCancellationCanAwaitAnInFlightUnloadWithoutBlockingItsCaller() async {
         let coordinator = makeCoordinator()
         let attemptEntered = expectation(description: "unload attempt entered")
         let cancellationDidNotFinishEarly = expectation(description: "cancellation waits for the attempt")
@@ -129,15 +129,15 @@ final class SpeechRuntimeRetentionCoordinatorTests: XCTestCase {
             onRetry: { _ in XCTFail("Unexpected retry") },
             onScheduled: { _ in })
 
-        wait(for: [attemptEntered], timeout: 2)
-        DispatchQueue.global().async {
-            coordinator.cancel()
+        await fulfillment(of: [attemptEntered], timeout: 2)
+        Task {
+            await coordinator.cancelAndWait()
             cancellationFinished.fulfill()
         }
-        wait(for: [cancellationDidNotFinishEarly], timeout: 0.03)
+        await fulfillment(of: [cancellationDidNotFinishEarly], timeout: 0.03)
 
         releaseAttempt.signal()
-        wait(for: [cancellationFinished], timeout: 2)
+        await fulfillment(of: [cancellationFinished], timeout: 2)
     }
 
     private func makeCoordinator() -> SpeechRuntimeRetentionCoordinator {

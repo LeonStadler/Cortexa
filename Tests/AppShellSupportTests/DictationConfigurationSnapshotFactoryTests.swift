@@ -49,9 +49,7 @@ final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
                 toneAdjustmentEnabled: true,
                 salutationAdjustmentEnabled: true,
                 formatAdaptationEnabled: true),
-            asrPrompt: "Fachbegriffe behalten",
-            liveContextText: "Live-Kontext",
-            finalContextText: "Final-Kontext")
+            asrPrompt: "Fachbegriffe behalten")
 
         let snapshot = DictationConfigurationSnapshotFactory().make(from: input)
 
@@ -94,8 +92,6 @@ final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
         XCTAssertEqual(snapshot.aiOptions.salutationAdjustmentEnabled, true)
         XCTAssertEqual(snapshot.aiOptions.formatAdaptationEnabled, true)
         XCTAssertEqual(snapshot.asrPrompt, "Fachbegriffe behalten")
-        XCTAssertEqual(snapshot.livePromptContext, "Live-Kontext")
-        XCTAssertEqual(snapshot.finalPromptContext, "Final-Kontext")
     }
 
     func testSnapshotUsesExplicitFallbackModelIdentityAndAllowsMissingAIModel() {
@@ -121,9 +117,7 @@ final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
         aiProcessing: AIProcessingConfiguration = AIProcessingConfiguration(
             enabled: false,
             selectedModelID: nil),
-        asrPrompt: String? = nil,
-        liveContextText: String? = nil,
-        finalContextText: String? = nil
+        asrPrompt: String? = nil
     ) -> DictationConfigurationSnapshotInput {
         DictationConfigurationSnapshotInput(
             selectedVoiceProviderID: "selected-provider",
@@ -145,9 +139,7 @@ final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
             dictionaryTerms: dictionaryTerms,
             aiProcessing: aiProcessing,
             aiModel: aiModel,
-            asrPrompt: asrPrompt,
-            liveContextText: liveContextText,
-            finalContextText: finalContextText)
+            asrPrompt: asrPrompt)
     }
 
     private func voiceModel(id: String, providerID: String) -> VoiceModelDescriptor {

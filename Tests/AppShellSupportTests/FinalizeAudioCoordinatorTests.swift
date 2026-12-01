@@ -176,9 +176,7 @@ final class FinalizeAudioCoordinatorTests: XCTestCase {
                 toneAdjustmentEnabled: false,
                 salutationAdjustmentEnabled: false,
                 formatAdaptationEnabled: false),
-            asrPrompt: nil,
-            livePromptContext: nil,
-            finalPromptContext: nil)
+            asrPrompt: nil)
     }
 
     private struct Fixture {

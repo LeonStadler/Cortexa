@@ -36,7 +36,7 @@ final class JournalCrashRecoveryTests: XCTestCase {
                 salutation: "none", cleanupEnabled: false, cleanupIntensity: 0,
                 toneAdjustmentEnabled: false, salutationAdjustmentEnabled: false,
                 formatAdaptationEnabled: false),
-            asrPrompt: nil, livePromptContext: nil, finalPromptContext: nil)
+            asrPrompt: nil)
         let attemptID = UUID()
         try repository.createJobAndAttempt(
             job: DictationJob(
@@ -108,9 +108,7 @@ final class JournalCrashRecoveryTests: XCTestCase {
                 salutation: "none", cleanupEnabled: false, cleanupIntensity: 0,
                 toneAdjustmentEnabled: false, salutationAdjustmentEnabled: false,
                 formatAdaptationEnabled: false),
-            asrPrompt: sourceConfiguration.asrPrompt,
-            livePromptContext: sourceConfiguration.livePromptContext,
-            finalPromptContext: sourceConfiguration.finalPromptContext)
+            asrPrompt: sourceConfiguration.asrPrompt)
         let checkpointAttempt = DictationProcessingAttempt(
             id: UUID(), jobID: jobID, pipeline: .finalize, state: .running,
             configuration: validConfiguration, createdAt: createdAt, updatedAt: createdAt,

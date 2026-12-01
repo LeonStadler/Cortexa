@@ -12,10 +12,17 @@ final class SpeechRuntimeRetentionCoordinator: @unchecked Sendable {
     typealias Attempt = @Sendable () -> SpeechRuntimeRetentionOutcome
     typealias RetryHandler = @Sendable (String) -> Void
 
+    private enum AttemptAction {
+        case stale
+        case wait(Task<SpeechRuntimeRetentionOutcome, Never>)
+        case run(Task<SpeechRuntimeRetentionOutcome, Never>)
+    }
+
     private let lock = NSLock()
     private let sleep: Sleep
     private var generation: UInt64 = 0
     private var task: Task<Void, Never>?
+    private var inFlightAttempt: Task<SpeechRuntimeRetentionOutcome, Never>?
 
     init(sleep: @escaping Sleep) {
         self.sleep = sleep
@@ -36,12 +43,23 @@ final class SpeechRuntimeRetentionCoordinator: @unchecked Sendable {
     }
 
     func cancel() {
+        cancelScheduledWork()
+    }
+
+    func cancelAndWait() async {
+        let taskToWaitFor = cancelScheduledWork()
+        await taskToWaitFor?.value
+    }
+
+    @discardableResult
+    private func cancelScheduledWork() -> Task<Void, Never>? {
         lock.lock()
         generation &+= 1
         let taskToCancel = task
         task = nil
         lock.unlock()
         taskToCancel?.cancel()
+        return taskToCancel
     }
 
     private func schedule(
@@ -72,7 +90,7 @@ final class SpeechRuntimeRetentionCoordinator: @unchecked Sendable {
                 return
             }
             guard !Task.isCancelled,
-                  let outcome = self.performIfCurrent(scheduledGeneration, attempt: attempt) else {
+                  let outcome = await self.performIfCurrent(scheduledGeneration, attempt: attempt) else {
                 return
             }
             switch outcome {
@@ -94,6 +112,7 @@ final class SpeechRuntimeRetentionCoordinator: @unchecked Sendable {
                     onRetry: onRetry,
                     onScheduled: onScheduled)
             }
+            self.finishScheduledTask(generation: scheduledGeneration)
         }
         lock.unlock()
         previousTask?.cancel()
@@ -102,12 +121,51 @@ final class SpeechRuntimeRetentionCoordinator: @unchecked Sendable {
 
     private func performIfCurrent(
         _ expectedGeneration: UInt64,
-        attempt: Attempt
+        attempt: @escaping Attempt
+    ) async -> SpeechRuntimeRetentionOutcome? {
+        while true {
+            switch makeAttemptAction(expectedGeneration, attempt: attempt) {
+            case .stale:
+                return nil
+            case .wait(let inFlightAttempt):
+                _ = await inFlightAttempt.value
+            case .run(let attemptTask):
+                let outcome = await attemptTask.value
+                return finishAttempt(outcome: outcome, generation: expectedGeneration)
+            }
+        }
+    }
+
+    private func makeAttemptAction(
+        _ expectedGeneration: UInt64,
+        attempt: @escaping Attempt
+    ) -> AttemptAction {
+        lock.lock()
+        defer { lock.unlock() }
+        guard generation == expectedGeneration else { return .stale }
+        if let inFlightAttempt { return .wait(inFlightAttempt) }
+        let attemptTask = Task.detached(priority: .utility) {
+            await Task.yield()
+            return attempt()
+        }
+        inFlightAttempt = attemptTask
+        return .run(attemptTask)
+    }
+
+    private func finishAttempt(
+        outcome: SpeechRuntimeRetentionOutcome,
+        generation expectedGeneration: UInt64
     ) -> SpeechRuntimeRetentionOutcome? {
         lock.lock()
         defer { lock.unlock() }
-        guard generation == expectedGeneration else { return nil }
+        inFlightAttempt = nil
+        return generation == expectedGeneration ? outcome : nil
+    }
+
+    private func finishScheduledTask(generation expectedGeneration: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard generation == expectedGeneration else { return }
         task = nil
-        return attempt()
     }
 }

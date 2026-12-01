@@ -626,9 +626,7 @@ final class DictationRuntime: @unchecked Sendable {
                 dictionaryTerms: options.dictionaryTerms,
                 aiProcessing: options.aiProcessing,
                 aiModel: aiModel,
-                asrPrompt: options.asrInitialPrompt,
-                liveContextText: options.liveContextText,
-                finalContextText: options.finalContextText))
+                asrPrompt: options.asrInitialPrompt))
     }
 
     private func updateDurableState(
@@ -789,11 +787,11 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func prepareRuntime() {
-        cancelRuntimeUnloadTask()
         publishDebug("runtime.prepare.begin")
         let statusGeneration = sessionStatusCoordinator.currentGeneration()
         Task { [weak self] in
             guard let self else { return }
+            await self.cancelRuntimeUnloadTaskAndWait()
             do {
                 _ = try await self.speechEngineConfigurationCoordinator.prepareInstalledRuntime()
             } catch {
@@ -805,11 +803,11 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func prepareRuntimeIfModelAvailable() {
-        cancelRuntimeUnloadTask()
         publishDebug("runtime.prepare.begin")
         let statusGeneration = sessionStatusCoordinator.currentGeneration()
         Task { [weak self] in
             guard let self else { return }
+            await self.cancelRuntimeUnloadTaskAndWait()
             await self.prepareRuntimeIfModelAvailable(statusGeneration: statusGeneration)
         }
     }
@@ -1176,7 +1174,7 @@ final class DictationRuntime: @unchecked Sendable {
         publishDebug(
             "dictation.start.requested mode=\(options.mode == .streaming ? "streaming" : "finalize") language=\(options.language.rawValue) translation=\(options.translationOutput.rawValue) performance=\(options.performance.rawValue)"
         )
-        cancelRuntimeUnloadTask()
+        await cancelRuntimeUnloadTaskAndWait()
         let startDecision = withSessionLock { () -> (String?, UUID?, Task<Void, Error>?, Task<Void, Never>?) in
             let sessionSnapshot = sessionState.snapshot()
             if jobOperationAdmission.isAudioCleanupInProgress || sessionCleanupGate.isActive || abortInProgress {
@@ -2059,6 +2057,10 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func cancelRuntimeUnloadTask() {
         runtimeRetentionCoordinator.cancel()
+    }
+
+    private func cancelRuntimeUnloadTaskAndWait() async {
+        await runtimeRetentionCoordinator.cancelAndWait()
     }
 
     private func unloadPreparedRuntimeIfNeeded() -> SpeechRuntimeRetentionOutcome {

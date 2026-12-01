@@ -64,7 +64,7 @@ final class DictationJobOperationAdmissionTests: XCTestCase {
 
     func testReprocessingRejectsBusyRuntimeAndAnyActiveJob() {
         let jobID = UUID()
-        var admission = DictationJobOperationAdmission()
+        let admission = DictationJobOperationAdmission()
 
         XCTAssertFalse(admission.canStartReprocessing(
             jobID: jobID,

@@ -287,7 +287,7 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
                 salutation: "none", cleanupEnabled: false, cleanupIntensity: 0,
                 toneAdjustmentEnabled: false, salutationAdjustmentEnabled: false,
                 formatAdaptationEnabled: false),
-            asrPrompt: nil, livePromptContext: nil, finalPromptContext: nil)
+            asrPrompt: nil)
     }
 
     private func makeLegacySnapshot() throws -> DictationConfigurationSnapshot {
@@ -302,8 +302,8 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         object["aiPromptContext"] = "Historischer Kontext"
         object.removeValue(forKey: "audioProcessing")
         object.removeValue(forKey: "asrOptions")
-        object.removeValue(forKey: "livePromptContext")
-        object.removeValue(forKey: "finalPromptContext")
+        object["livePromptContext"] = "historical private context"
+        object["finalPromptContext"] = "historical private context"
         return try JSONDecoder().decode(
             DictationConfigurationSnapshot.self,
             from: JSONSerialization.data(withJSONObject: object))

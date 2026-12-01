@@ -103,6 +103,12 @@ final class JobPersistenceTests: XCTestCase {
         let attemptID = try XCTUnwrap(UUID(uuidString: "22222222-2222-4222-8222-222222222222"))
         do {
             let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+            let migratedSnapshotData = try persistedSnapshotData(databaseURL: databaseURL)
+            XCTAssertFalse(migratedSnapshotData.contains(utf8: "Historischer Kontext für Live- und Finaltext"))
+            XCTAssertFalse(migratedSnapshotData.contains(utf8: "aiPromptContext"))
+            XCTAssertFalse(migratedSnapshotData.contains(utf8: "livePromptContext"))
+            XCTAssertFalse(migratedSnapshotData.contains(utf8: "finalPromptContext"))
+            try assertPromptContextAbsentFromSQLiteArtifacts(databaseURL: databaseURL)
             XCTAssertEqual(try repository.job(id: jobID).state, .completed)
             let attempt = try repository.attempt(id: attemptID)
             let snapshot = attempt.configuration
@@ -111,9 +117,6 @@ final class JobPersistenceTests: XCTestCase {
             XCTAssertEqual(snapshot.modelID, "whisper-small")
             XCTAssertEqual(snapshot.languageCode, "de-AT")
             XCTAssertEqual(snapshot.asrPrompt, "Cortexa, Wien")
-            XCTAssertEqual(snapshot.legacyAIPromptContext, "Historischer Kontext für Live- und Finaltext")
-            XCTAssertEqual(snapshot.livePromptContext, snapshot.legacyAIPromptContext)
-            XCTAssertEqual(snapshot.finalPromptContext, snapshot.legacyAIPromptContext)
             XCTAssertFalse(snapshot.hasCompleteReprocessingOptions)
             XCTAssertEqual(snapshot.asrOptions.effectiveLatencyProfile, "legacy")
             XCTAssertEqual(snapshot.dictionaryTerms, ["Cortexa", "Wien"])
@@ -127,7 +130,9 @@ final class JobPersistenceTests: XCTestCase {
                 with: JSONEncoder().encode(snapshot)) as? [String: Any]
             XCTAssertNil(encodedSnapshot?["audioProcessing"])
             XCTAssertNil(encodedSnapshot?["asrOptions"])
-            XCTAssertNotNil(encodedSnapshot?["aiPromptContext"])
+            XCTAssertNil(encodedSnapshot?["aiPromptContext"])
+            XCTAssertNil(encodedSnapshot?["livePromptContext"])
+            XCTAssertNil(encodedSnapshot?["finalPromptContext"])
             XCTAssertEqual((encodedSnapshot?["dictionaryTerms"] as? [[String: Any]])?.count, 2)
 
             let results = try repository.listActiveHistoryResults()
@@ -144,12 +149,18 @@ final class JobPersistenceTests: XCTestCase {
             let reopened = try SQLiteDictationJobRepository(databaseURL: databaseURL)
             let attempt = try reopened.attempt(id: attemptID)
             XCTAssertEqual(attempt.configuration.legacyDictionaryTerms?.first?.category, "product")
-            XCTAssertEqual(attempt.configuration.legacyAIPromptContext, "Historischer Kontext für Live- und Finaltext")
             XCTAssertEqual(try reopened.listActiveHistoryResults().first?.transcript, "Historisches Transkript")
         }
 
         let backupDirectory = databaseURL.deletingLastPathComponent()
             .appendingPathComponent("sqlite-schema-backups", isDirectory: true)
+        let migrationBackupURL = try XCTUnwrap(
+            FileManager.default.contentsOfDirectory(at: backupDirectory, includingPropertiesForKeys: nil)
+                .first { $0.pathExtension == "sqlite" })
+        let sanitizedBackupData = try persistedSnapshotData(databaseURL: migrationBackupURL)
+        XCTAssertFalse(sanitizedBackupData.contains(utf8: "Historischer Kontext für Live- und Finaltext"))
+        XCTAssertFalse(sanitizedBackupData.contains(utf8: "aiPromptContext"))
+        try assertPromptContextAbsentFromSQLiteArtifacts(databaseURL: migrationBackupURL)
         XCTAssertEqual(
             try FileManager.default.contentsOfDirectory(at: backupDirectory, includingPropertiesForKeys: nil)
                 .filter { $0.pathExtension == "sqlite" }.count,
@@ -692,8 +703,6 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(decoded, snapshot)
         XCTAssertEqual(decoded.snapshotSchemaVersion, 3)
         XCTAssertEqual(decoded.dictionaryTerms, ["Cortexa", "Cortex Audio"])
-        XCTAssertEqual(decoded.livePromptContext, "Shorten live text")
-        XCTAssertEqual(decoded.finalPromptContext, "Use concise final sentences")
         XCTAssertEqual(decoded.audioProcessing, SnapshotAudioProcessingOptions(
             inputLevelCompensationEnabled: true,
             silenceRemovalEnabled: true,
@@ -711,7 +720,9 @@ final class JobPersistenceTests: XCTestCase {
         let encodedObject = try XCTUnwrap(
             JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         XCTAssertNil(encodedObject["legacyDictionaryTerms"])
-        XCTAssertNil(encodedObject["legacyAIPromptContext"])
+        XCTAssertNil(encodedObject["aiPromptContext"])
+        XCTAssertNil(encodedObject["livePromptContext"])
+        XCTAssertNil(encodedObject["finalPromptContext"])
         XCTAssertNotNil(encodedObject["audioProcessing"])
         XCTAssertNotNil(encodedObject["asrOptions"])
     }
@@ -915,6 +926,35 @@ final class JobPersistenceTests: XCTestCase {
         return directory.appendingPathComponent("jobs.sqlite")
     }
 
+    private func persistedSnapshotData(databaseURL: URL) throws -> Data {
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(databaseURL.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        defer { sqlite3_close(database) }
+        var statement: OpaquePointer?
+        XCTAssertEqual(
+            sqlite3_prepare_v2(database, "SELECT config_snapshot FROM attempts LIMIT 1", -1, &statement, nil),
+            SQLITE_OK)
+        let query = try XCTUnwrap(statement)
+        defer { sqlite3_finalize(query) }
+        XCTAssertEqual(sqlite3_step(query), SQLITE_ROW)
+        let count = Int(sqlite3_column_bytes(query, 0))
+        let bytes = try XCTUnwrap(sqlite3_column_blob(query, 0))
+        return Data(bytes: bytes, count: count)
+    }
+
+    private func assertPromptContextAbsentFromSQLiteArtifacts(databaseURL: URL) throws {
+        let walURL = URL(fileURLWithPath: databaseURL.path + "-wal")
+        let artifactURLs = [databaseURL, walURL].filter { FileManager.default.fileExists(atPath: $0.path) }
+        for artifactURL in artifactURLs {
+            let bytes = try Data(contentsOf: artifactURL)
+            XCTAssertFalse(bytes.contains(utf8: "Historischer Kontext für Live- und Finaltext"), artifactURL.path)
+            XCTAssertFalse(bytes.contains(utf8: "aiPromptContext"), artifactURL.path)
+            XCTAssertFalse(bytes.contains(utf8: "livePromptContext"), artifactURL.path)
+            XCTAssertFalse(bytes.contains(utf8: "finalPromptContext"), artifactURL.path)
+        }
+    }
+
     private func makeJob() -> DictationJob {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         return DictationJob(
@@ -969,14 +1009,18 @@ final class JobPersistenceTests: XCTestCase {
             )],
             dictionaryTerms: ["Cortexa", "Cortex Audio"],
             aiOptions: aiOptions,
-            asrPrompt: "Cortexa",
-            livePromptContext: "Shorten live text",
-            finalPromptContext: "Use concise final sentences"
+            asrPrompt: "Cortexa"
         )
         return DictationProcessingAttempt(
             id: UUID(), jobID: jobID, pipeline: .live, state: .running,
             configuration: snapshot, createdAt: now, updatedAt: now,
             checkpointStage: "transcription", checkpointOffset: 16_000, failureMessage: nil
         )
+    }
+}
+
+private extension Data {
+    func contains(utf8 string: String) -> Bool {
+        range(of: Data(string.utf8)) != nil
     }
 }

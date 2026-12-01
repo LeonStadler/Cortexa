@@ -243,7 +243,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                     snippetMatcher: snippetMatcher,
                     aiService: try aiServiceProvider(),
                     configuration: aiSettings,
-                    context: snapshot.finalPromptContext,
+                    context: nil,
                     dictionaryTerms: snapshot.dictionaryTerms,
                     aiDisabledReason: "Final AI processing is disabled in the saved attempt settings."))
             try Task.checkCancellation()

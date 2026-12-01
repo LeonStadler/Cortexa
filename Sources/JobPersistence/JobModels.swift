@@ -151,7 +151,7 @@ public struct SnapshotAIOptions: Codable, Equatable, Sendable {
     }
 }
 
-/// Versioned, non-secret settings required to reproduce an attempt. Prompt context is user content and is stored locally.
+/// Versioned settings required to reproduce an attempt. Focused-field context is transient user content and is not persisted.
 public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
     public let snapshotSchemaVersion: Int
     public let pipelineVersion: Int
@@ -169,12 +169,8 @@ public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
     public let dictionaryTerms: [String]
     public let aiOptions: SnapshotAIOptions
     public let asrPrompt: String?
-    public let livePromptContext: String?
-    public let finalPromptContext: String?
     /// Full historical dictionary records are retained when a pre-v3 snapshot is read.
     public let legacyDictionaryTerms: [SnapshotDictionaryTerm]?
-    /// Historical snapshots used one shared prompt context for live and final processing.
-    public let legacyAIPromptContext: String?
 
     private let wasMissingAudioProcessingOptions: Bool
     private let wasMissingASROptions: Bool
@@ -199,9 +195,7 @@ public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
         snippetRules: [SnapshotSnippetRule],
         dictionaryTerms: [String],
         aiOptions: SnapshotAIOptions,
-        asrPrompt: String?,
-        livePromptContext: String?,
-        finalPromptContext: String?
+        asrPrompt: String?
     ) {
         self.snapshotSchemaVersion = snapshotSchemaVersion
         self.pipelineVersion = pipelineVersion
@@ -219,10 +213,7 @@ public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
         self.dictionaryTerms = dictionaryTerms
         self.aiOptions = aiOptions
         self.asrPrompt = asrPrompt
-        self.livePromptContext = livePromptContext
-        self.finalPromptContext = finalPromptContext
         self.legacyDictionaryTerms = nil
-        self.legacyAIPromptContext = nil
         wasMissingAudioProcessingOptions = false
         wasMissingASROptions = false
     }
@@ -244,9 +235,6 @@ public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
         case dictionaryTerms
         case aiOptions
         case asrPrompt
-        case aiPromptContext
-        case livePromptContext
-        case finalPromptContext
     }
 
     public init(from decoder: Decoder) throws {
@@ -289,16 +277,6 @@ public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
             legacyDictionaryTerms = historicalTerms
         }
 
-        let sharedPromptContext = try container.decodeIfPresent(
-            String.self,
-            forKey: .aiPromptContext)
-        legacyAIPromptContext = sharedPromptContext
-        livePromptContext = try container.decodeIfPresent(
-            String.self,
-            forKey: .livePromptContext) ?? sharedPromptContext
-        finalPromptContext = try container.decodeIfPresent(
-            String.self,
-            forKey: .finalPromptContext) ?? sharedPromptContext
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -327,12 +305,6 @@ public struct DictationConfigurationSnapshot: Codable, Equatable, Sendable {
         }
         try container.encode(aiOptions, forKey: .aiOptions)
         try container.encodeIfPresent(asrPrompt, forKey: .asrPrompt)
-        if let legacyAIPromptContext {
-            try container.encode(legacyAIPromptContext, forKey: .aiPromptContext)
-        } else {
-            try container.encodeIfPresent(livePromptContext, forKey: .livePromptContext)
-            try container.encodeIfPresent(finalPromptContext, forKey: .finalPromptContext)
-        }
     }
 
     private static let legacyAudioProcessingOptions = SnapshotAudioProcessingOptions(
@@ -393,9 +365,7 @@ extension DictationConfigurationSnapshot {
                 salutationAdjustmentEnabled: false,
                 formatAdaptationEnabled: false
             ),
-            asrPrompt: nil,
-            livePromptContext: nil,
-            finalPromptContext: nil
+            asrPrompt: nil
         )
     }
 }

@@ -752,18 +752,19 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 guard sqlite3_step(statement) == SQLITE_ROW else { throw databaseError("read schema version") }
                 return Int(sqlite3_column_int(statement, 0))
             }()
-            guard version <= 5 else {
+            guard version <= 6 else {
                 throw JobPersistenceError.invalidData("Database schema version \(version) is newer than this app supports.")
             }
             try verifyDatabaseIntegrity()
             try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
             try verifyForeignKeyIntegrity()
 
-            if version > 0 && version < 5 {
+            if version > 0 && version < 6 {
                 let directory = schemaMigrationBackupDirectory()
                 let backupURL = directory.appendingPathComponent("schema-v\(version)-\(UUID().uuidString).sqlite")
                 do {
                     try SQLiteDatabaseSnapshot.copy(source: database, to: backupURL)
+                    try SQLiteDatabaseSnapshot.removePersistedPromptContexts(from: backupURL)
                 } catch let backupError {
                     for path in [backupURL.path, backupURL.path + "-wal", backupURL.path + "-shm", backupURL.path + "-journal"] {
                         if FileManager.default.fileExists(atPath: path) {
@@ -882,6 +883,78 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                     """, operation: "migrate jobs v5")
                 version = 5
             }
+
+            if version == 5 {
+                try execute("PRAGMA secure_delete = ON", operation: "enable secure deletion for prompt context migration")
+                try removePersistedPromptContexts()
+                try execute("VACUUM", operation: "compact sanitized prompt context database")
+                try checkpointSanitizedPromptContext()
+                try execute("PRAGMA user_version = 6", operation: "set jobs schema version 6")
+                version = 6
+            }
+        }
+    }
+
+    private func removePersistedPromptContexts() throws {
+        try execute("BEGIN IMMEDIATE", operation: "begin prompt context migration")
+        do {
+            let query = try prepare("SELECT id, config_snapshot FROM attempts")
+            defer { sqlite3_finalize(query) }
+            var snapshots: [(String, Data)] = []
+            while true {
+                let result = sqlite3_step(query)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW,
+                      let id = text(query, column: 0),
+                      let data = blob(query, column: 1) else {
+                    throw JobPersistenceError.invalidData("Ein gespeicherter Diktatversuch enthält keinen gültigen Konfigurations-Snapshot.")
+                }
+                guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw JobPersistenceError.invalidData("Ein gespeicherter Diktatversuch enthält kein gültiges JSON-Objekt.")
+                }
+                object.removeValue(forKey: "aiPromptContext")
+                object.removeValue(forKey: "livePromptContext")
+                object.removeValue(forKey: "finalPromptContext")
+                let sanitized = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+                snapshots.append((id, sanitized))
+            }
+
+            let update = try prepare("UPDATE attempts SET config_snapshot = ? WHERE id = ?")
+            defer { sqlite3_finalize(update) }
+            for (id, snapshot) in snapshots {
+                sqlite3_reset(update)
+                sqlite3_clear_bindings(update)
+                try bind(snapshot, at: 1, to: update)
+                try bind(id, at: 2, to: update, operation: "bind prompt context migration attempt id")
+                try stepDone(update, operation: "remove persisted prompt context")
+            }
+            try execute("COMMIT", operation: "commit prompt context migration")
+        } catch let operationError {
+            do {
+                try execute("ROLLBACK", operation: "rollback prompt context migration")
+            } catch let rollbackError {
+                throw JobPersistenceError.transactionRollbackFailed(
+                    originalError: String(describing: operationError),
+                    rollbackError: String(describing: rollbackError))
+            }
+            throw operationError
+        }
+    }
+
+    private func checkpointSanitizedPromptContext() throws {
+        var logFrames: Int32 = -1
+        var checkpointedFrames: Int32 = -1
+        let result = sqlite3_wal_checkpoint_v2(
+            database,
+            nil,
+            SQLITE_CHECKPOINT_TRUNCATE,
+            &logFrames,
+            &checkpointedFrames)
+        guard result == SQLITE_OK, logFrames == 0, checkpointedFrames == 0 else {
+            throw JobPersistenceError.database(
+                code: result == SQLITE_OK ? SQLITE_BUSY : result,
+                message: String(cString: sqlite3_errmsg(database)),
+                operation: "verify sanitized prompt context checkpoint")
         }
     }
 
@@ -1323,6 +1396,115 @@ private enum SQLiteDatabaseSnapshot {
         try SecurePersistence.hardenFileIfPresent(at: destinationURL)
     }
 
+    static func removePersistedPromptContexts(from url: URL) throws {
+        var handle: OpaquePointer?
+        let openResult = sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE, nil)
+        guard openResult == SQLITE_OK, let database = handle else {
+            if let handle { sqlite3_close(handle) }
+            throw JobPersistenceError.database(
+                code: openResult,
+                message: handle.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite backup could not be opened.",
+                operation: "open schema backup for prompt context cleanup")
+        }
+        defer { sqlite3_close(database) }
+        try execute("PRAGMA secure_delete = ON", on: database, operation: "enable secure deletion in schema backup")
+        try execute("BEGIN IMMEDIATE", on: database, operation: "begin schema backup prompt context cleanup")
+        do {
+            var query: OpaquePointer?
+            let queryResult = sqlite3_prepare_v2(database, "SELECT id, config_snapshot FROM attempts", -1, &query, nil)
+            guard queryResult == SQLITE_OK, let query else {
+                throw databaseError(database, code: queryResult, operation: "prepare schema backup prompt context cleanup")
+            }
+            defer { sqlite3_finalize(query) }
+            var snapshots: [(String, Data)] = []
+            while true {
+                let result = sqlite3_step(query)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW,
+                      let rawID = sqlite3_column_text(query, 0),
+                      let rawData = sqlite3_column_blob(query, 1) else {
+                    throw JobPersistenceError.invalidData("Schema backup contains an invalid attempt snapshot.")
+                }
+                let id = String(cString: rawID)
+                let data = Data(bytes: rawData, count: Int(sqlite3_column_bytes(query, 1)))
+                guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw JobPersistenceError.invalidData("Schema backup contains an invalid attempt snapshot object.")
+                }
+                object.removeValue(forKey: "aiPromptContext")
+                object.removeValue(forKey: "livePromptContext")
+                object.removeValue(forKey: "finalPromptContext")
+                snapshots.append((id, try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])))
+            }
+
+            var update: OpaquePointer?
+            let updateResult = sqlite3_prepare_v2(
+                database,
+                "UPDATE attempts SET config_snapshot = ? WHERE id = ?",
+                -1,
+                &update,
+                nil)
+            guard updateResult == SQLITE_OK, let update else {
+                throw databaseError(database, code: updateResult, operation: "prepare schema backup prompt context update")
+            }
+            defer { sqlite3_finalize(update) }
+            for (id, snapshot) in snapshots {
+                sqlite3_reset(update)
+                sqlite3_clear_bindings(update)
+                let bindSnapshotResult = snapshot.withUnsafeBytes { bytes in
+                    sqlite3_bind_blob(update, 1, bytes.baseAddress, Int32(bytes.count), transient)
+                }
+                guard bindSnapshotResult == SQLITE_OK else {
+                    throw databaseError(database, code: bindSnapshotResult, operation: "bind schema backup snapshot")
+                }
+                let bindIDResult = sqlite3_bind_text(update, 2, id, -1, transient)
+                guard bindIDResult == SQLITE_OK else {
+                    throw databaseError(database, code: bindIDResult, operation: "bind schema backup attempt id")
+                }
+                let stepResult = sqlite3_step(update)
+                guard stepResult == SQLITE_DONE else {
+                    throw databaseError(database, code: stepResult, operation: "remove prompt context from schema backup")
+                }
+            }
+            try execute("COMMIT", on: database, operation: "commit schema backup prompt context cleanup")
+        } catch let operationError {
+            do { try execute("ROLLBACK", on: database, operation: "rollback schema backup prompt context cleanup") }
+            catch let rollbackError {
+                throw JobPersistenceError.transactionRollbackFailed(
+                    originalError: String(describing: operationError),
+                    rollbackError: String(describing: rollbackError))
+            }
+            throw operationError
+        }
+        try execute("VACUUM", on: database, operation: "compact sanitized schema backup")
+        try verify(database)
+        try SecurePersistence.hardenFileIfPresent(at: url)
+    }
+
+    private static func execute(_ sql: String, on database: OpaquePointer, operation: String) throws {
+        var errorMessage: UnsafeMutablePointer<CChar>?
+        let result = sqlite3_exec(database, sql, nil, nil, &errorMessage)
+        guard result == SQLITE_OK else {
+            let message = errorMessage.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(database))
+            sqlite3_free(errorMessage)
+            throw JobPersistenceError.database(code: result, message: message, operation: operation)
+        }
+    }
+
+    private static func databaseError(
+        _ database: OpaquePointer,
+        code: Int32,
+        operation: String
+    ) -> JobPersistenceError {
+        JobPersistenceError.database(
+            code: code,
+            message: String(cString: sqlite3_errmsg(database)),
+            operation: operation)
+    }
+
+    private static var transient: sqlite3_destructor_type {
+        unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    }
+
     static func verify(_ database: OpaquePointer) throws {
         var integrityStatement: OpaquePointer?
         let prepareResult = sqlite3_prepare_v2(database, "PRAGMA integrity_check", -1, &integrityStatement, nil)
@@ -1353,7 +1535,7 @@ private enum SQLiteDatabaseSnapshot {
             throw JobPersistenceError.invalidData("Database snapshot has no schema version.")
         }
         let version = Int(sqlite3_column_int(versionStatement, 0))
-        guard version > 0, version <= 5 else {
+        guard version > 0, version <= 6 else {
             throw JobPersistenceError.invalidData("Database snapshot has unsupported schema version \(version).")
         }
     }

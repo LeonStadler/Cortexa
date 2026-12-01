@@ -18,8 +18,6 @@ struct DictationConfigurationSnapshotInput {
     let aiProcessing: AIProcessingConfiguration
     let aiModel: AIModelDescriptor?
     let asrPrompt: String?
-    let liveContextText: String?
-    let finalContextText: String?
 }
 
 struct DictationConfigurationSnapshotFactory {
@@ -69,8 +67,6 @@ struct DictationConfigurationSnapshotFactory {
                 toneAdjustmentEnabled: aiOptions.toneAdjustmentEnabled,
                 salutationAdjustmentEnabled: aiOptions.salutationAdjustmentEnabled,
                 formatAdaptationEnabled: aiOptions.formatAdaptationEnabled),
-            asrPrompt: input.asrPrompt,
-            livePromptContext: input.liveContextText,
-            finalPromptContext: input.finalContextText)
+            asrPrompt: input.asrPrompt)
     }
 }
