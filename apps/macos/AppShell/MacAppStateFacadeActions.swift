@@ -83,6 +83,14 @@ extension MacAppState {
         }
     }
 
+    func copyRecoverableDictationTranscript(_ jobID: UUID) {
+        guard let entry = transcriptHistory.first(where: { $0.id == jobID }) else {
+            appendDiagnostic("Gesichertes Transkript für Diktat \(jobID.uuidString) ist nicht verfügbar.")
+            return
+        }
+        copyHistoryEntry(entry)
+    }
+
     func discardRecoverableDictation(_ jobID: UUID) {
         do {
             try dictationJobs.deleteHistoryJob(id: jobID)

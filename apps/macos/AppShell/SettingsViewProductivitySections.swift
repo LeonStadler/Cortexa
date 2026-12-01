@@ -278,6 +278,16 @@ extension SettingsView {
                             !(dictation.hasConfirmedAudio || dictation.canResumeTextProcessing || dictation.canReprocessText)
                                 || appState.reprocessingDictationID != nil)
 
+                        if dictation.canReprocessText {
+                            Button {
+                                appState.copyRecoverableDictationTranscript(dictation.id)
+                            } label: {
+                                Text(text("Text kopieren", "Copy text"))
+                            }
+                            .disabled(appState.reprocessingDictationID == dictation.id)
+                            .accessibilityLabel(text("Gesichertes Transkript kopieren", "Copy saved transcript"))
+                        }
+
                         Button(role: .destructive) {
                             appState.discardRecoverableDictation(dictation.id)
                         } label: {
