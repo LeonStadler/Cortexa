@@ -28,6 +28,12 @@ public enum SessionState: Equatable, Sendable {
     public var isStarting: Bool {
         self == .armingTarget
     }
+
+    public var isAbortable: Bool {
+        if isStarting || isRunning { return true }
+        if case .error(recoverable: true, _) = self { return true }
+        return false
+    }
 }
 
 public enum SessionEvent: Sendable {

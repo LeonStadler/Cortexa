@@ -153,6 +153,14 @@ final class SessionStateMachineTests: XCTestCase {
         machine.handle(.audioInterrupted(sessionID: sessionID, reason: "noise"))
 
         XCTAssertEqual(machine.state, .error(recoverable: true, message: "Audio interruption: noise"))
+        XCTAssertTrue(machine.state.isAbortable)
+    }
+
+    func testTerminalStatesAreNotAbortable() {
+        XCTAssertFalse(SessionState.idle.isAbortable)
+        XCTAssertFalse(SessionState.cancelled.isAbortable)
+        XCTAssertFalse(SessionState.completed.isAbortable)
+        XCTAssertFalse(SessionState.error(recoverable: false, message: "fatal").isAbortable)
     }
 
     func testResetClearsInsertedOperationIDsForNextSession() {

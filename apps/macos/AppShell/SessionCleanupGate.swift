@@ -5,6 +5,7 @@ final class SessionCleanupGate: @unchecked Sendable {
     private let lock = NSLock()
     private var cleanupSessionID: UUID?
     private var journalFinishRegistered = false
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
 
     var isActive: Bool {
         lock.lock()
@@ -33,11 +34,30 @@ final class SessionCleanupGate: @unchecked Sendable {
 
     func release(sessionID: UUID) -> Bool {
         lock.lock()
-        defer { lock.unlock() }
         guard cleanupSessionID == sessionID,
-              journalFinishRegistered else { return false }
+              journalFinishRegistered else {
+            lock.unlock()
+            return false
+        }
         cleanupSessionID = nil
         journalFinishRegistered = false
+        let waiters = releaseWaiters
+        releaseWaiters.removeAll(keepingCapacity: true)
+        lock.unlock()
+        waiters.forEach { $0.resume() }
         return true
+    }
+
+    func waitUntilInactive() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            guard cleanupSessionID != nil else {
+                lock.unlock()
+                continuation.resume()
+                return
+            }
+            releaseWaiters.append(continuation)
+            lock.unlock()
+        }
     }
 }
