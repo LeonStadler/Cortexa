@@ -3,13 +3,6 @@ import Foundation
 import JobPersistence
 import SnippetCore
 
-struct ActiveDurableDictationJob {
-    let repository: any DictationJobRepository
-    let jobID: UUID
-    let attemptID: UUID
-    let sessionID: UUID
-}
-
 final class AudioJournalReadLease: @unchecked Sendable {
     private let releaseOperation: () -> Void
     private let lock = NSLock()
@@ -43,6 +36,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     typealias AudioJournalFailureHandler = DictationAudioJournalFailureHandler
 
     private struct ActiveJob {
+        let repository: any DictationJobRepository
         let jobID: UUID
         let attemptID: UUID
         let sessionID: UUID
@@ -53,7 +47,6 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     private let historyFileURL: URL
     let audioJournalArtifactStore: any AudioJournalArtifactAccessing
     private var activeJobValue: ActiveJob?
-    private var activeRepository: (any DictationJobRepository)?
     private var audioRetentionPolicy: AudioRetentionPolicy = .immediately
     private let audioJournalRecordingStore: PCMJournalRecordingStore
 
@@ -79,15 +72,8 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         try repositoryProvider.openRepository()
     }
 
-    var activeJob: ActiveDurableDictationJob? {
-        withLock {
-            guard let activeJobValue, let activeRepository else { return nil }
-            return ActiveDurableDictationJob(
-                repository: activeRepository,
-                jobID: activeJobValue.jobID,
-                attemptID: activeJobValue.attemptID,
-                sessionID: activeJobValue.sessionID)
-        }
+    private var activeJob: ActiveJob? {
+        withLock { activeJobValue }
     }
 
     var activeJobIdentity: ActiveDictationJobIdentity? {
@@ -210,8 +196,11 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
 
         try repository.createJobAndAttempt(job: job, attempt: attempt)
         withLock {
-            activeRepository = repository
-            activeJobValue = ActiveJob(jobID: jobID, attemptID: attemptID, sessionID: sessionID)
+            activeJobValue = ActiveJob(
+                repository: repository,
+                jobID: jobID,
+                attemptID: attemptID,
+                sessionID: sessionID)
         }
 
         try audioJournalRecordingStore.start(
@@ -274,7 +263,6 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
             if activeJobValue?.jobID == job.jobID,
                activeJobValue?.sessionID == sessionID {
                 activeJobValue = nil
-                activeRepository = nil
             }
         }
         return job.jobID
@@ -432,7 +420,6 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
             if activeJobValue?.jobID == job.jobID,
                activeJobValue?.sessionID == sessionID {
                 activeJobValue = nil
-                activeRepository = nil
             }
         }
     }
@@ -469,7 +456,6 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
                 self?.withLock {
                     guard self?.activeJobValue?.sessionID == sessionID else { return }
                     self?.activeJobValue = nil
-                    self?.activeRepository = nil
                 }
             })
     }

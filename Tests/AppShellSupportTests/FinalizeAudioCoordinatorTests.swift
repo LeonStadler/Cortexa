@@ -27,8 +27,8 @@ final class FinalizeAudioCoordinatorTests: XCTestCase {
 
         try await fixture.durableJobs.finishAudioJournal()
 
-        let activeJob = try XCTUnwrap(fixture.durableJobs.activeJob)
-        let attempt = try activeJob.repository.attempt(id: activeJob.attemptID)
+        let activeJob = try XCTUnwrap(fixture.durableJobs.activeJobIdentity)
+        let attempt = try fixture.repository.attempt(id: activeJob.attemptID)
         XCTAssertEqual(attempt.checkpointOffset, Int64(sampleCount + 3))
     }
 
@@ -108,9 +108,10 @@ final class FinalizeAudioCoordinatorTests: XCTestCase {
             .appendingPathComponent("finalize-audio-(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        let repositoryProvider = SQLiteDictationJobRepositoryProvider(
+            databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root))
         let durableJobs = DurableDictationJobCoordinator(
-            repositoryProvider: SQLiteDictationJobRepositoryProvider(
-                databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)),
+            repositoryProvider: repositoryProvider,
             audioJournalArtifactStore: AudioJournalArtifactStore(directoryURL: audioDirectory),
             historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
             processQueue: DispatchQueue(label: "cortexa.test.finalize-audio"))
@@ -121,11 +122,11 @@ final class FinalizeAudioCoordinatorTests: XCTestCase {
             sessionID: sessionID,
             onFailure: { error, _, _ in XCTFail("Audio journal failed: \(error.localizedDescription)") })
         try durableJobs.appendAudio(sessionID: sessionID, samples: [0.25, -0.5, 0.75])
-        let job = try XCTUnwrap(durableJobs.activeJob)
+        let job = try XCTUnwrap(durableJobs.activeJobIdentity)
         return Fixture(
             root: root,
             durableJobs: durableJobs,
-            repository: job.repository,
+            repository: try repositoryProvider.openRepository(),
             sessionID: sessionID,
             jobID: jobID,
             attemptID: job.attemptID)
