@@ -142,13 +142,7 @@ struct SpeechRuntimeConfigurationResolver {
     }
 
     func model(_ descriptor: VoiceModelDescriptor, supports language: DictationLanguage) -> Bool {
-        if language == .auto { return descriptor.supportsAutomaticLanguageDetection }
-        if descriptor.languageCode == language.rawValue { return true }
-        if let fixedCode = descriptor.languageCode, fixedCode != language.rawValue { return false }
-        if let supportedLanguageCodes = descriptor.supportedLanguageCodes {
-            return supportedLanguageCodes.contains(language.rawValue)
-        }
-        return descriptor.supportsLanguageSelection
+        descriptor.supports(languageCode: language.rawValue)
     }
 
     private func selectEnginePreset(

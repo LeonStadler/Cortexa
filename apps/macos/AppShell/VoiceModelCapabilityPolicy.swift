@@ -67,12 +67,7 @@ struct VoiceModelCapabilityPolicy {
     }
 
     func supports(language: DictationLanguage, model: VoiceModelDescriptor) -> Bool {
-        if language == .auto { return model.supportsAutomaticLanguageDetection }
-        if let fixed = model.languageCode { return fixed == language.rawValue }
-        if let supportedLanguageCodes = model.supportedLanguageCodes {
-            return supportedLanguageCodes.contains(language.rawValue)
-        }
-        return model.supportsLanguageSelection
+        model.supports(languageCode: language.rawValue)
     }
 
     func suggestedModel(

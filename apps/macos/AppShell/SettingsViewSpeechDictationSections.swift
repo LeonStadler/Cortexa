@@ -67,9 +67,7 @@ enum SpeechModelLanguageFilter: Hashable, Identifiable {
 
 enum SpeechModelManagementMatcher {
     static func supports(_ language: DictationLanguage, model: VoiceModelDescriptor) -> Bool {
-        if language == .auto { return model.supportsAutomaticLanguageDetection }
-        if let fixedCode = model.languageCode { return fixedCode == language.rawValue }
-        return model.supportedLanguageCodes?.contains(language.rawValue) ?? true
+        model.supports(languageCode: language.rawValue)
     }
 
     static func matches(

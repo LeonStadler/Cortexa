@@ -115,6 +115,7 @@ Zwischen `4d2d561` und `4dbc918` wurden 31 versionierte Dateien mit 1.002 hinzug
 
 - PR #35 / Issue #34 ergänzt Phonon-2 und Parakeet Redux über das neue SwiftPM-Ziel `FluidASRMac` und die exakt gebundene Abhängigkeit FluidAudio `0.17.7`.
 - Native Core-ML-Bundles besitzen revisionsgebundene Dateimanifeste mit Größen und SHA-256-Prüfung; Modellkatalog, Installation, Entfernung und Sprachkompatibilität wurden erweitert.
+- Die Sprachkompatibilitätsregel liegt nun auf `VoiceModelDescriptor` und wird von Modellpolitik, Runtime-Konfigurationsauflösung und Settings-Modellfilterung geteilt; katalogbezogene Tests schützen Auto-, feste und explizit unterstützte Sprachcodes.
 - Native Modelle werden vor Aufnahmebeginn geladen und vorgewärmt. Live-Verarbeitung nutzt überlappende Fenster; das finale Transkript verarbeitet weiterhin die gesammelten Samples.
 - Die jüngste Änderung beschreibt Live-Einfügung genauer: simulierte Tastatur gilt für finale Zustellung; Live-Patches erfolgen per AX beziehungsweise bestehendem Paste-Pfad.
 - Das Paket verwendet nun Swift-Tools 6.2, aber Sprachmodus 5. Das XcodeGen-App-Projekt setzt weiterhin `SWIFT_VERSION: 5.10`. Tools-, SDK-, Sprachmodus- und Deployment-Version sind getrennte Verträge und gemeinsam abzugleichen.

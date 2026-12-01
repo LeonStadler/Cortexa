@@ -108,5 +108,21 @@ final class VoiceModelCatalogTests: XCTestCase {
         XCTAssertEqual(model?.installState, .downloadable)
         XCTAssertEqual(model?.runtimeID, "nemo-speech")
     }
+
+    func testLanguageCapabilityResolutionUsesCatalogRules() throws {
+        let germanWhisper = try XCTUnwrap(LocalVoiceModelCatalog.model(id: "whisper.nano"))
+        let englishWhisper = try XCTUnwrap(LocalVoiceModelCatalog.model(id: "whisper.nano.en"))
+        let redux = try XCTUnwrap(LocalVoiceModelCatalog.model(id: "moondream.parakeet-redux"))
+        let nemo = try XCTUnwrap(LocalVoiceModelCatalog.model(id: "parakeet.multilingual"))
+
+        XCTAssertTrue(germanWhisper.supports(languageCode: "de"))
+        XCTAssertTrue(germanWhisper.supports(languageCode: "auto"))
+        XCTAssertFalse(englishWhisper.supports(languageCode: "de"))
+        XCTAssertTrue(englishWhisper.supports(languageCode: "en"))
+        XCTAssertTrue(redux.supports(languageCode: "de"))
+        XCTAssertTrue(redux.supports(languageCode: "auto"))
+        XCTAssertTrue(nemo.supports(languageCode: "de"))
+        XCTAssertTrue(nemo.supports(languageCode: "auto"))
+    }
 }
 #endif

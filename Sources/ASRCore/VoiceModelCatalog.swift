@@ -85,6 +85,15 @@ public struct VoiceModelDescriptor: Identifiable, Codable, Equatable, Sendable {
         }
     }
 
+    public func supports(languageCode: String) -> Bool {
+        if languageCode == "auto" { return supportsAutomaticLanguageDetection }
+        if let fixedLanguageCode = self.languageCode { return fixedLanguageCode == languageCode }
+        if let supportedLanguageCodes {
+            return supportedLanguageCodes.contains(languageCode)
+        }
+        return supportsLanguageSelection
+    }
+
     public init(
         id: String,
         providerID: String,
