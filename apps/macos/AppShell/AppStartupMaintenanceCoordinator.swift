@@ -19,11 +19,11 @@ struct AppStartupMaintenanceOperations {
     let setAudioRetentionPolicy: (AudioRetentionPolicy) -> Void
     let markOrphanedJobsInterrupted: () throws -> [UUID]
 
-    init(runtime: DictationRuntimeControlling) {
-        cleanupPendingDeletions = { try runtime.cleanupPendingJobDeletions() }
-        cleanupOrphanedAudio = { try runtime.cleanupOrphanedAudioArtifacts() }
-        setAudioRetentionPolicy = { runtime.setAudioRetentionPolicy($0) }
-        markOrphanedJobsInterrupted = { try runtime.markOrphanedJobsInterrupted() }
+    init(jobs: DictationJobPersistenceControlling) {
+        cleanupPendingDeletions = { try jobs.cleanupPendingJobDeletions() }
+        cleanupOrphanedAudio = { try jobs.cleanupOrphanedAudioArtifacts() }
+        setAudioRetentionPolicy = { jobs.setAudioRetentionPolicy($0) }
+        markOrphanedJobsInterrupted = { try jobs.markOrphanedJobsInterrupted() }
     }
 
     init(

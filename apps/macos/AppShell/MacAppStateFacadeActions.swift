@@ -55,7 +55,7 @@ extension MacAppState {
 
     func refreshRecoverableDictations() {
         do {
-            setRecoverableDictations(try dictationRuntime.loadRecoverableDictations())
+            setRecoverableDictations(try dictationJobs.loadRecoverableDictations())
         } catch {
             appendDiagnostic("Wiederherstellbare Diktate konnten nicht geladen werden: \(error.localizedDescription)")
         }
@@ -68,7 +68,7 @@ extension MacAppState {
             guard let self else { return }
             defer { self.setReprocessingDictationID(nil) }
             do {
-                try await self.dictationRuntime.reprocessDictation(jobID: jobID)
+                try await self.dictationJobs.reprocessDictation(jobID: jobID)
                 self.refreshRecoverableDictations()
                 self.reloadTranscriptHistory()
             } catch is CancellationError {
@@ -83,7 +83,7 @@ extension MacAppState {
 
     func discardRecoverableDictation(_ jobID: UUID) {
         do {
-            try dictationRuntime.deleteHistoryJob(id: jobID)
+            try dictationJobs.deleteHistoryJob(id: jobID)
             removeRecoverableDictation(jobID)
         } catch {
             appendDiagnostic("Diktat konnte nicht verworfen werden: \(error.localizedDescription)")

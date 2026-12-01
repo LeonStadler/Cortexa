@@ -86,6 +86,18 @@ final class VoiceModelOperationStore: ObservableObject {
     }
 }
 
+protocol DictationJobPersistenceControlling: AnyObject {
+    func deleteHistoryJob(id: UUID) throws
+    func markOrphanedJobsInterrupted() throws -> [UUID]
+    func loadRecoverableDictations() throws -> [RecoverableDictationSummary]
+    func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry]
+    func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int
+    func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy)
+    func cleanupPendingJobDeletions() throws -> [UUID]
+    func cleanupOrphanedAudioArtifacts() throws -> Int
+    func reprocessDictation(jobID: UUID) async throws
+}
+
 protocol DictationRuntimeControlling: AnyObject {
     var onStatus: ((String) -> Void)? { get set }
     var onDiagnostic: ((String) -> Void)? { get set }
@@ -96,15 +108,6 @@ protocol DictationRuntimeControlling: AnyObject {
     var onPermissionInteractionFinished: (() -> Void)? { get set }
 
     func releaseModelBeforeRemoval(modelID: String) throws
-    func deleteHistoryJob(id: UUID) throws
-    func markOrphanedJobsInterrupted() throws -> [UUID]
-    func loadRecoverableDictations() throws -> [RecoverableDictationSummary]
-    func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry]
-    func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int
-    func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy)
-    func cleanupPendingJobDeletions() throws -> [UUID]
-    func cleanupOrphanedAudioArtifacts() throws -> Int
-    func reprocessDictation(jobID: UUID) async throws
     func prepareRuntime()
     func prepareRuntimeIfModelAvailable()
     func setVoiceModelActiveDuration(_ duration: VoiceModelActiveDuration)
@@ -652,7 +655,7 @@ final class MacAppState: ObservableObject {
     @Published var audioRetentionPolicy: AudioRetentionPolicy {
         didSet {
             userDefaults.set(audioRetentionPolicy.rawValue, forKey: MacAppPreferencesStore.Keys.audioRetentionPolicy)
-            dictationRuntime.setAudioRetentionPolicy(audioRetentionPolicy)
+            dictationJobs.setAudioRetentionPolicy(audioRetentionPolicy)
         }
     }
 
@@ -747,6 +750,7 @@ final class MacAppState: ObservableObject {
     private let sessionConfigurationBuilder: SessionConfigurationBuilder
     private let hotkeyManager: GlobalHotkeyRegistering
     let dictationRuntime: DictationRuntimeControlling
+    let dictationJobs: DictationJobPersistenceControlling
     private let snippetStore: SnippetStore
     private let dictionaryStore: PersonalDictionaryStoring
     private let historyStore: TranscriptHistoryStoring
@@ -838,6 +842,7 @@ final class MacAppState: ObservableObject {
         configuration: MacAppConfiguration = .load(),
         permissionController: PermissionControlling = PermissionController(),
         dictationRuntime: DictationRuntimeControlling? = nil,
+        dictationJobs: DictationJobPersistenceControlling? = nil,
         runtimeEventBridge: DictationRuntimeEventBridging = DictationRuntimeEventBridge(),
         hotkeyManager: GlobalHotkeyRegistering = GlobalHotkeyManager(),
         historyStore: TranscriptHistoryStoring? = nil,
@@ -848,7 +853,13 @@ final class MacAppState: ObservableObject {
         self.userDefaults = userDefaults
         self.appConfiguration = configuration
         self.permissionController = permissionController
-        self.dictationRuntime = dictationRuntime ?? DictationRuntime(storageRootDirectory: storageRootDirectory)
+        let resolvedRuntime = dictationRuntime ?? DictationRuntime(storageRootDirectory: storageRootDirectory)
+        self.dictationRuntime = resolvedRuntime
+        guard let resolvedJobs = dictationJobs
+                ?? resolvedRuntime as? DictationJobPersistenceControlling else {
+            preconditionFailure("MacAppState requires a dictation job persistence implementation.")
+        }
+        self.dictationJobs = resolvedJobs
         self.runtimeEventBridge = runtimeEventBridge
         self.hotkeyManager = hotkeyManager
         self.aiRemoteProviderSecretStore = aiRemoteProviderSecretStore
@@ -1123,35 +1134,35 @@ final class MacAppState: ObservableObject {
             currentHistoryRetentionPolicy: { [weak self] in
                 self?.historyRetentionPolicy ?? .forever
             },
-            deletePersistentJob: { [weak runtime = self.dictationRuntime] id in
-                guard let runtime else {
+            deletePersistentJob: { [weak jobs = self.dictationJobs] id in
+                guard let jobs else {
                     throw NSError(
                         domain: "AppShell.TranscriptHistory",
                         code: 1,
-                        userInfo: [NSLocalizedDescriptionKey: "Diktatlaufzeit ist nicht verfügbar."]
+                        userInfo: [NSLocalizedDescriptionKey: "Diktatspeicher ist nicht verfügbar."]
                     )
                 }
-                try runtime.deleteHistoryJob(id: id)
+                try jobs.deleteHistoryJob(id: id)
             },
-            loadPersistentHistory: { [weak runtime = self.dictationRuntime] in
-                guard let runtime else {
+            loadPersistentHistory: { [weak jobs = self.dictationJobs] in
+                guard let jobs else {
                     throw NSError(
                         domain: "AppShell.TranscriptHistory",
                         code: 2,
-                        userInfo: [NSLocalizedDescriptionKey: "Diktatlaufzeit ist nicht verfügbar."]
+                        userInfo: [NSLocalizedDescriptionKey: "Diktatspeicher ist nicht verfügbar."]
                     )
                 }
-                return try runtime.loadCompletedHistoryEntries()
+                return try jobs.loadCompletedHistoryEntries()
             },
-            importLegacyHistory: { [weak runtime = self.dictationRuntime] entries in
-                guard let runtime else {
+            importLegacyHistory: { [weak jobs = self.dictationJobs] entries in
+                guard let jobs else {
                     throw NSError(
                         domain: "AppShell.TranscriptHistory",
                         code: 3,
-                        userInfo: [NSLocalizedDescriptionKey: "Diktatlaufzeit ist nicht verfügbar."]
+                        userInfo: [NSLocalizedDescriptionKey: "Diktatspeicher ist nicht verfügbar."]
                     )
                 }
-                return try runtime.importLegacyHistoryEntries(entries)
+                return try jobs.importLegacyHistoryEntries(entries)
             },
             retireLegacyHistory: { [historyStore = self.historyStore] in
                 try historyStore.retireLegacyHistory()
@@ -1351,7 +1362,7 @@ final class MacAppState: ObservableObject {
         loadSnippets()
         loadDictionary()
         let startupMaintenance = AppStartupMaintenanceCoordinator(
-            operations: AppStartupMaintenanceOperations(runtime: self.dictationRuntime)
+            operations: AppStartupMaintenanceOperations(jobs: self.dictationJobs)
         ).perform(audioRetentionPolicy: self.audioRetentionPolicy)
         for event in startupMaintenance.events {
             switch event {
@@ -1663,6 +1674,7 @@ final class MacAppState: ObservableObject {
 }
 
 extension DictationRuntime: DictationRuntimeControlling {}
+extension DictationRuntime: DictationJobPersistenceControlling {}
 
 extension GlobalHotkeyManager: GlobalHotkeyRegistering {}
 

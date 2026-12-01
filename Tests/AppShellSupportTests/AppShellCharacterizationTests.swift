@@ -51,6 +51,29 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertTrue(state.diagnosticsText.contains("1 unterbrochene Diktate sind für eine manuelle Wiederaufnahme gesichert."))
     }
 
+    func testRecoveryProjectionUsesSeparateJobPersistencePort() {
+        let runtime = StubDictationRuntime()
+        let jobs = AppShellTestDictationJobPersistence()
+        let dictation = RecoverableDictationSummary(
+            id: UUID(),
+            createdAt: Date(timeIntervalSince1970: 1),
+            state: .interrupted,
+            modelID: "whisper.standard",
+            languageCode: "de",
+            confirmedSampleCount: 0,
+            hasConfirmedAudio: false,
+            canResumeTextProcessing: false,
+            canReprocessText: true,
+            failureMessage: nil
+        )
+        jobs.recoverableDictations = [dictation]
+        let state = makeState(runtime: runtime, jobs: jobs)
+
+        XCTAssertEqual(state.recoverableDictations.map(\.id), [dictation.id])
+        XCTAssertEqual(jobs.loadRecoverableCallCount, 1)
+        XCTAssertEqual(runtime.loadRecoverableDictationsCallCount, 0)
+    }
+
     func testRequestAccessibilityAccessPromptsWithoutOpeningSettingsWhenDenied() async throws {
         let permissions = StubPermissionController(
             microphone: .granted,
@@ -430,6 +453,7 @@ final class AppShellCharacterizationTests: XCTestCase {
     private func makeState(
         permissionController: StubPermissionController = StubPermissionController(),
         runtime: StubDictationRuntime = StubDictationRuntime(),
+        jobs: DictationJobPersistenceControlling? = nil,
         hotkeyManager: GlobalHotkeyRegistering = StubGlobalHotkeyManager(),
         historyStore: MemoryHistoryStore = MemoryHistoryStore(loadResult: []),
         secretStore: StubSecretStore = StubSecretStore(),
@@ -454,6 +478,7 @@ final class AppShellCharacterizationTests: XCTestCase {
             userDefaults: userDefaults,
             permissionController: permissionController,
             dictationRuntime: runtime,
+            dictationJobs: jobs,
             runtimeEventBridge: runtimeEventBridge,
             hotkeyManager: hotkeyManager,
             historyStore: historyStore,
@@ -500,7 +525,7 @@ private final class StubPermissionController: PermissionControlling {
     }
 }
 
-private final class StubDictationRuntime: DictationRuntimeControlling {
+private final class StubDictationRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling {
     var onStatus: ((String) -> Void)?
     var onDiagnostic: ((String) -> Void)?
     var onDebugEvent: ((String) -> Void)?
@@ -519,6 +544,7 @@ private final class StubDictationRuntime: DictationRuntimeControlling {
     private(set) var promptAccessibilityTrustCallCount = 0
     private(set) var importedHistoryEntries: [TranscriptHistoryEntry] = []
     private(set) var deletedHistoryJobIDs: [UUID] = []
+    private(set) var loadRecoverableDictationsCallCount = 0
     var pendingDeletionCleanupError: Error?
     var pendingDeletionIDs: [UUID] = []
     var orphanedAudioCount = 0
@@ -532,7 +558,10 @@ private final class StubDictationRuntime: DictationRuntimeControlling {
         startupMaintenanceOrder.append("interrupted-jobs")
         return interruptedJobIDs
     }
-    func loadRecoverableDictations() throws -> [RecoverableDictationSummary] { [] }
+    func loadRecoverableDictations() throws -> [RecoverableDictationSummary] {
+        loadRecoverableDictationsCallCount += 1
+        return []
+    }
     func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] { importedHistoryEntries }
     func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int {
         importedHistoryEntries = entries
