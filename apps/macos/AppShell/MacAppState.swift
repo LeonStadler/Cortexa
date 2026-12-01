@@ -1370,14 +1370,6 @@ final class MacAppState: ObservableObject {
         aiProviderController.rebuildAIProcessingStack(reason: reason)
     }
 
-    private static func displayDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .short
-        formatter.timeStyle = .medium
-        return formatter.string(from: date)
-    }
-
-
 }
 
 extension DictationRuntime: DictationRuntimeControlling {}
