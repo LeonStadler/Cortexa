@@ -132,9 +132,7 @@ final class DictationRuntime: @unchecked Sendable {
         case nil: return nil
         }
     }
-    private let startTaskCoordinator = DictationStartTaskCoordinator()
     private lazy var sessionLifecycleCoordinator = DictationSessionLifecycleCoordinator(
-        startTasks: startTaskCoordinator,
         operations: DictationSessionLifecycleOperations(
             cleanupIsActive: { [weak self] in self?.sessionCleanupGate.isActive ?? false },
             waitForCleanup: { [weak self] in await self?.sessionCleanupGate.waitUntilInactive() },
@@ -845,7 +843,7 @@ final class DictationRuntime: @unchecked Sendable {
                 _ = await cancelActiveSession(sessionID: sessionID)
             }
             if let sessionID = snapshot.sessionID {
-                await startTaskCoordinator.waitForTask(for: sessionID)
+                await sessionLifecycleCoordinator.waitForStartTask(for: sessionID)
             }
         }
         await sessionCleanupGate.waitUntilInactive()
@@ -865,7 +863,7 @@ final class DictationRuntime: @unchecked Sendable {
                 _ = await cancelActiveSession(sessionID: sessionID)
             }
             if let sessionID = snapshot.sessionID {
-                await startTaskCoordinator.waitForTask(for: sessionID)
+                await sessionLifecycleCoordinator.waitForStartTask(for: sessionID)
             }
         }
         await sessionCleanupGate.waitUntilInactive()
@@ -1104,7 +1102,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
 
         guard let sessionID = startDecision.1, let startTask = startDecision.3 else { return }
-        await startTaskCoordinator.register(startTask, for: sessionID)
+        await sessionLifecycleCoordinator.registerStartTask(startTask, for: sessionID)
         startDecision.2?.cancel()
     }
 
@@ -2012,7 +2010,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
         _ = aiProcessingServiceSessionStore.endSession(id: sessionID)
         liveAIResilienceCoordinator.reset()
-        Task { _ = await startTaskCoordinator.cancelTask(for: sessionID) }
+        Task { _ = await sessionLifecycleCoordinator.cancelStartTask(for: sessionID) }
         pendingStreamingInsertionCoordinator.cancel()
         notifyLiveCoordinatorOfInvalidation(before: generationToInvalidate)
         speechEngineConfigurationCoordinator.currentEngine().resetStreaming()

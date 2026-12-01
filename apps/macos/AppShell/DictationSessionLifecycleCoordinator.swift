@@ -25,15 +25,47 @@ struct DictationSessionLifecycleOperations: Sendable {
 
 /// Owns the asynchronous cancellation sequence while the synchronous state owner admits events.
 actor DictationSessionLifecycleCoordinator {
-    private let startTasks: DictationStartTaskCoordinator
+    private struct RegisteredStartTask {
+        let registrationID: UUID
+        let task: Task<Void, Never>
+    }
+
+    private var startTasksBySessionID: [UUID: RegisteredStartTask] = [:]
     private let operations: DictationSessionLifecycleOperations
 
     init(
-        startTasks: DictationStartTaskCoordinator,
         operations: DictationSessionLifecycleOperations
     ) {
-        self.startTasks = startTasks
         self.operations = operations
+    }
+
+    func registerStartTask(_ task: Task<Void, Never>, for sessionID: UUID) {
+        let registrationID = UUID()
+        startTasksBySessionID[sessionID] = RegisteredStartTask(
+            registrationID: registrationID,
+            task: task)
+        Task { [weak self] in
+            await task.value
+            await self?.removeStartTask(for: sessionID, registrationID: registrationID)
+        }
+    }
+
+    @discardableResult
+    func cancelStartTask(for sessionID: UUID) -> Bool {
+        guard let registeredTask = startTasksBySessionID[sessionID] else { return false }
+        registeredTask.task.cancel()
+        return true
+    }
+
+    func waitForStartTask(for sessionID: UUID) async {
+        guard let registeredTask = startTasksBySessionID[sessionID] else { return }
+        await registeredTask.task.value
+        removeStartTask(for: sessionID, registrationID: registeredTask.registrationID)
+    }
+
+    private func removeStartTask(for sessionID: UUID, registrationID: UUID) {
+        guard startTasksBySessionID[sessionID]?.registrationID == registrationID else { return }
+        startTasksBySessionID[sessionID] = nil
     }
 
     func cancel(sessionID: UUID) async -> Bool {
@@ -50,7 +82,7 @@ actor DictationSessionLifecycleCoordinator {
 
         operations.invalidateLiveInsertion()
         await operations.waitForInsertion()
-        let hadStartTask = await startTasks.cancelTask(for: sessionID)
+        let hadStartTask = cancelStartTask(for: sessionID)
         operations.cancelSpeech()
 
         do {
