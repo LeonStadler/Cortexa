@@ -56,4 +56,40 @@ final class SynchronizedSessionStateTests: XCTestCase {
 
         XCTAssertEqual(appliedCount, 1)
     }
+
+    func testSessionBoundHandleRejectsEventsFromPreviousSession() {
+        let state = SynchronizedSessionState()
+        let previousSessionID = UUID()
+        let activeSessionID = UUID()
+
+        XCTAssertEqual(
+            state.handle(.startRequested(sessionID: activeSessionID, mode: .streamingInsert)),
+            .applied
+        )
+
+        XCTAssertEqual(
+            state.handle(
+                .cancelRequested(sessionID: previousSessionID),
+                forSessionID: previousSessionID
+            ),
+            .ignoredStaleSession
+        )
+        XCTAssertEqual(state.snapshot().sessionID, activeSessionID)
+        XCTAssertEqual(state.snapshot().state, .armingTarget)
+    }
+
+    func testAcceptsStartTaskRequiresMatchingArmingSession() {
+        let state = SynchronizedSessionState()
+        let sessionID = UUID()
+
+        XCTAssertEqual(
+            state.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert)),
+            .applied
+        )
+        XCTAssertTrue(state.acceptsStartTask(sessionID: sessionID))
+        XCTAssertFalse(state.acceptsStartTask(sessionID: UUID()))
+
+        XCTAssertEqual(state.handle(.cancelRequested(sessionID: sessionID)), .applied)
+        XCTAssertFalse(state.acceptsStartTask(sessionID: sessionID))
+    }
 }

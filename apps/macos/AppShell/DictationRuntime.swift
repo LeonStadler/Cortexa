@@ -703,7 +703,7 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func ensureStartTaskActive(sessionID: UUID) throws {
         try Task.checkCancellation()
-        guard sessionState.snapshot().acceptsStartTask(sessionID: sessionID) else {
+        guard sessionState.acceptsStartTask(sessionID: sessionID) else {
             throw CancellationError()
         }
     }
@@ -721,8 +721,7 @@ final class DictationRuntime: @unchecked Sendable {
     @discardableResult
     private func handleSessionEvent(_ event: SessionEvent, forSessionID sessionID: UUID) -> SessionEventDisposition {
         withSessionLock {
-            guard sessionState.snapshot().sessionID == sessionID else { return .ignoredStaleSession }
-            return sessionState.handle(event)
+            sessionState.handle(event, forSessionID: sessionID)
         }
     }
 
@@ -984,7 +983,7 @@ final class DictationRuntime: @unchecked Sendable {
             guard let self else { return }
 
             guard !Task.isCancelled,
-                  self.sessionState.snapshot().acceptsStartTask(sessionID: sessionID) else {
+                  self.sessionState.acceptsStartTask(sessionID: sessionID) else {
                 finishJournalAndClearSession(sessionID: sessionID)
                 return
             }
@@ -1000,13 +999,13 @@ final class DictationRuntime: @unchecked Sendable {
             }
             await self.waitForJournalFinish()
             guard !Task.isCancelled,
-                  self.sessionState.snapshot().acceptsStartTask(sessionID: sessionID) else {
+                  self.sessionState.acceptsStartTask(sessionID: sessionID) else {
                 finishJournalAndClearSession(sessionID: sessionID)
                 return
             }
             let micGranted = await requestMicrophonePermission()
             guard !Task.isCancelled,
-                  self.sessionState.snapshot().acceptsStartTask(sessionID: sessionID) else {
+                  self.sessionState.acceptsStartTask(sessionID: sessionID) else {
                 finishJournalAndClearSession(sessionID: sessionID)
                 return
             }

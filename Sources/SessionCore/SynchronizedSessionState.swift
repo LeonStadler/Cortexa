@@ -15,6 +15,24 @@ public final class SynchronizedSessionState: @unchecked Sendable {
         locked { machine.handle(event) }
     }
 
+    /// Validates session ownership and applies the event as one serialized operation.
+    @discardableResult
+    public func handle(
+        _ event: SessionEvent,
+        forSessionID sessionID: UUID
+    ) -> SessionEventDisposition {
+        locked {
+            guard machine.snapshot().sessionID == sessionID else {
+                return .ignoredStaleSession
+            }
+            return machine.handle(event)
+        }
+    }
+
+    public func acceptsStartTask(sessionID: UUID) -> Bool {
+        locked { machine.snapshot().acceptsStartTask(sessionID: sessionID) }
+    }
+
     public func snapshot() -> SessionSnapshot {
         locked { machine.snapshot() }
     }
