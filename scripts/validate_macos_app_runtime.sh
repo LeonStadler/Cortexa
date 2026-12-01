@@ -18,6 +18,7 @@ APP_BINARY="${APP_PATH}/Contents/MacOS/Cortexa"
 RESOURCES_DIR="${APP_PATH}/Contents/Resources"
 [[ -f "${INFO_PLIST}" ]] || error "App Info.plist is missing at ${INFO_PLIST}"
 [[ -x "${APP_BINARY}" ]] || error "Cortexa executable is missing at ${APP_BINARY}"
+[[ -s "${RESOURCES_DIR}/changelog.md" ]] || error "Bundled changelog is missing at ${RESOURCES_DIR}/changelog.md"
 
 APP_ICON_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "${INFO_PLIST}" 2>/dev/null || true)"
 [[ "${APP_ICON_NAME}" == "Cortexa" ]] || error "Compiled app icon name is missing or incorrect in ${INFO_PLIST}; expected Cortexa. Build with Xcode 26 or later."

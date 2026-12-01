@@ -34,7 +34,8 @@ Die offenen Issues #1–#28 und #37–#47 wurden am 2026-12-01 gegen den Archite
 - `Package.swift` setzt macOS 26 und iOS 17; das XcodeGen-macOS-Projekt setzt ebenfalls 26.0, Host-App und Keyboard-Extension setzen iOS 17.0.
 - Die iOS-Host-App und Keyboard-Extension hängen aktuell nur vom gemeinsamen SwiftPM-Produkt `SnippetCore` ab. `SnippetCore` cross-kompiliert mit `swift build --target SnippetCore --triple arm64-apple-ios17.0`.
 - Der CI-Workflow baut/testet das Swift-Paket auf `macos-26`, prüft das generierte macOS-Projekt und generiert das iOS-Projekt. Er archiviert oder startet die iOS-App und Keyboard-Extension nicht; daraus wird kein iOS-Release- oder Geräte-Nachweis abgeleitet.
-- macOS-Projektcheck und nativer arm64-Debug-App-Build bestehen für den aktuellen Architekturbranch. Das ist kein Launch-, DMG-Installations- oder Berechtigungs-Smoke; diese Nachweise bleiben in #5/#46 offen.
+- Die XcodeGen-Spezifikation deklariert Bundle-Ressourcen über `sources` mit `buildPhase: resources`; `changelog.md` wird damit in die App kopiert und vom Runtime-Bundle-Validator geprüft.
+- macOS-Projektcheck, verifizierter `changelog.md`-Bundle-Eintrag und nativer arm64-Debug-App-Build bestehen für den aktuellen Architekturbranch. Das ist kein Launch-, DMG-Installations- oder Berechtigungs-Smoke; diese Nachweise bleiben in #5/#46 offen.
 
 ## Runtime-Task-Ownership (Zwischenstand)
 
