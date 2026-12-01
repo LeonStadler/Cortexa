@@ -54,19 +54,17 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private let audioJournalBufferLock = NSLock()
+    private let audioJournalBuffer = PCMJournalAppendBuffer(batchSampleCount: 16_000)
     private let databaseURL: URL
     private let historyFileURL: URL
     private let processQueue: DispatchQueue
     private var audioJournalAccessGates: [UUID: AudioJournalAccessGate] = [:]
     let audioJournalDirectoryURL: URL
-    private let audioJournalBatchSampleCount = 16_000
 
     private var repositoryValue: (any DictationJobRepository)?
     private var activeJobValue: ActiveJob?
     private var audioRetentionPolicy: AudioRetentionPolicy = .immediately
     private var audioJournalWriter: PCMJournalWriter?
-    private var audioJournalBuffer: [Float] = []
     private var audioJournalFailure: PCMJournalWriterError?
     private var audioJournalFinishTask: Task<Void, Error>?
     private var journalFinishTask: Task<Void, Never>?
@@ -207,6 +205,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     ) throws -> UUID {
         let repository = try openRepository()
         try SecurePersistence.ensureDirectory(audioJournalDirectoryURL)
+        audioJournalBuffer.clear()
 
         let now = Date()
         let jobID = UUID()
@@ -239,7 +238,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         let writer = try PCMJournalWriter(
             fileURL: journalURL,
             confirmedSampleOffset: 0,
-            maximumPendingSamples: audioJournalBatchSampleCount,
+            maximumPendingSamples: 16_000,
             checkpointHandler: { checkpoint in
                 try repository.updateAudioCheckpoint(
                     attemptID: attemptID, sampleOffset: checkpoint.sampleOffset, updatedAt: Date())
@@ -533,35 +532,16 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         guard let writer else {
             throw PCMJournalWriterError.writerClosed
         }
-        audioJournalBufferLock.lock()
-        defer { audioJournalBufferLock.unlock() }
-        var sourceOffset = 0
-        while sourceOffset < samples.count {
-            let availableCapacity = audioJournalBatchSampleCount - audioJournalBuffer.count
-            let sampleCount = min(availableCapacity, samples.count - sourceOffset)
-            let sourceEnd = sourceOffset + sampleCount
-            audioJournalBuffer.append(contentsOf: samples[sourceOffset..<sourceEnd])
-            sourceOffset = sourceEnd
-            if audioJournalBuffer.count == audioJournalBatchSampleCount {
-                try writer.enqueue(samples: audioJournalBuffer)
-                audioJournalBuffer.removeAll(keepingCapacity: true)
-            }
-        }
+        try audioJournalBuffer.append(samples, to: writer)
     }
 
     func flushAudioJournalBuffer() throws {
         guard let writer = withLock({ audioJournalWriter }) else { return }
-        audioJournalBufferLock.lock()
-        defer { audioJournalBufferLock.unlock() }
-        guard !audioJournalBuffer.isEmpty else { return }
-        try writer.enqueue(samples: audioJournalBuffer)
-        audioJournalBuffer.removeAll(keepingCapacity: true)
+        try audioJournalBuffer.flush(to: writer)
     }
 
     func clearAudioJournalBuffer() {
-        audioJournalBufferLock.lock()
-        defer { audioJournalBufferLock.unlock() }
-        audioJournalBuffer.removeAll(keepingCapacity: true)
+        audioJournalBuffer.clear()
     }
 
     func finishAudioJournal() async throws {
