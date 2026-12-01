@@ -40,6 +40,17 @@ final class DocsContractTests: XCTestCase {
         XCTAssertTrue(projectGenerator.contains(#"cat "${ROOT_DIR}/VERSION""#))
     }
 
+    func testMacOSMinimumVersionDocumentationMatchesProjectTarget() throws {
+        let projectConfiguration = try readRepositoryFile("apps/macos/WisprLocalMac/project.yml")
+        let packageManifest = try readRepositoryFile("Package.swift")
+        let macOSReadme = try readRepositoryFile("apps/macos/README.md")
+
+        XCTAssertTrue(projectConfiguration.contains("MACOSX_DEPLOYMENT_TARGET: '26.0'"))
+        XCTAssertTrue(packageManifest.contains(".macOS(.v26)"))
+        XCTAssertTrue(macOSReadme.contains("the app's minimum supported version is macOS 26"))
+        XCTAssertFalse(macOSReadme.contains("macOS 14 minimum"))
+    }
+
     func testMacOSPackagingValidatesBundledRuntimeBeforeArchiveAndSmoke() throws {
         let archiveScript = try readRepositoryFile("scripts/archive_macos_release.sh")
         let dmgScript = try readRepositoryFile("scripts/create_macos_dmg.sh")
