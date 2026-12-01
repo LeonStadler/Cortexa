@@ -899,7 +899,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 continue
             }
             let message = String(cString: value)
-            if message != "ok" { failures.append(message) }
+            if message != "ok", failures.count < 8 { failures.append(message) }
         }
 
         guard failures.isEmpty else {
@@ -924,7 +924,9 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 : String(sqlite3_column_int64(statement, 1))
             let parent = sqlite3_column_text(statement, 2).map { String(cString: $0) } ?? "unknown parent"
             let constraint = sqlite3_column_int(statement, 3)
-            violations.append("\(table) row \(row) references missing \(parent) (constraint \(constraint))")
+            if violations.count < 8 {
+                violations.append("\(table) row \(row) references missing \(parent) (constraint \(constraint))")
+            }
         }
 
         guard violations.isEmpty else {
