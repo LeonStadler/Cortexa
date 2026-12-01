@@ -1,6 +1,5 @@
 import AIProcessingCore
 import ASRCore
-import AVFoundation
 import AppKit
 import ApplicationServices
 import AudioCore
@@ -351,7 +350,7 @@ final class DictationRuntime: @unchecked Sendable {
         initialEngine: SpeechRecognitionEngineFactory.makeDefault(),
         initialRuntime: .whisperCpp,
         engineFactory: { try SpeechRecognitionEngineFactory.make(for: $0) })
-    private let processQueue = DispatchQueue(label: "wispr.dictation.process", qos: .userInitiated)
+    private let processQueue: DispatchQueue
     private let insertionQueue = DispatchQueue(label: "wispr.dictation.insert", qos: .userInitiated)
     private let insertionQueueKey = DispatchSpecificKey<Bool>()
     private let capabilityProfiler = CapabilityProfiler()
@@ -365,7 +364,7 @@ final class DictationRuntime: @unchecked Sendable {
     private let streamingTextInsertionService = StreamingTextInsertionService()
     private let finalTranscriptDeliveryService = FinalTranscriptDeliveryService()
     private let durableJobCoordinator: DurableDictationJobCoordinator
-    private let audioChunkDispatcher: BoundedAudioChunkDispatcher
+    private let audioCaptureSessionCoordinator: AudioCaptureSessionCoordinator
     private let speechModelArtifactLocator = SpeechModelArtifactLocator()
     private let mediaPlaybackService: MediaPlaybackService
     private let finalTranscriptAcceptancePolicy = FinalTranscriptAcceptancePolicy()
@@ -381,7 +380,6 @@ final class DictationRuntime: @unchecked Sendable {
     private var activeJobID: UUID? { durableJobCoordinator.activeJob?.jobID }
     private var activeAttemptID: UUID? { durableJobCoordinator.activeJob?.attemptID }
 
-    private let audioCaptureService = AVAudioCaptureService()
     private var audioPreprocessor = AudioPreprocessor()
     private let sessionState = SynchronizedSessionState()
     private var runningLocale: Locale = Locale(identifier: "de_DE")
@@ -500,6 +498,8 @@ final class DictationRuntime: @unchecked Sendable {
     ) {
         self.reprocessingOperation = reprocessingOperation
         self.microphonePermissionOperation = microphonePermissionOperation
+        let processQueue = DispatchQueue(label: "wispr.dictation.process", qos: .userInitiated)
+        self.processQueue = processQueue
         insertionQueue.setSpecific(key: insertionQueueKey, value: true)
         self.durableJobCoordinator = DurableDictationJobCoordinator(
             databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(
@@ -507,9 +507,10 @@ final class DictationRuntime: @unchecked Sendable {
             audioJournalDirectoryURL: AppShellStoragePaths.audioJournalDirectoryURL(
                 rootDirectory: storageRootDirectory),
             historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: storageRootDirectory),
-            processQueue: self.processQueue)
-        self.audioChunkDispatcher = BoundedAudioChunkDispatcher(
-            processingQueue: self.processQueue,
+            processQueue: processQueue)
+        self.audioCaptureSessionCoordinator = AudioCaptureSessionCoordinator(
+            capture: AVAudioCaptureService(),
+            processingQueue: processQueue,
             maximumBufferedFrames: 32_000)
         self.mediaPlaybackService = MediaPlaybackService.forCurrentMac()
     }
@@ -1676,55 +1677,48 @@ final class DictationRuntime: @unchecked Sendable {
         guard let sessionID = sessionState.snapshot().sessionID else {
             throw DictationRuntimeError.invalidAudioPipeline
         }
-        audioChunkDispatcher.resetAfterDrain()
-        audioCaptureService.onChunk = { [weak self] chunk in
-            guard let self else { return }
-            let result = self.audioChunkDispatcher.submit(
-                chunk,
-                handle: { [weak self] queuedChunk in
-                    guard let self,
-                          self.sessionState.snapshot().sessionID == sessionID else { return }
-                    self.handleAudioSamples(queuedChunk.pcm16kMonoFloat, sessionID: sessionID)
-                },
-                onOverflow: { [weak self] in
-                    Task { [weak self] in
-                        self?.abortSession(
-                            reason: "Audioverarbeitung ist überlastet.",
-                            requiredActiveSession: sessionID)
-                    }
-                })
-            if result == .invalidChunk {
+        try audioCaptureSessionCoordinator.start(
+            handleChunk: { [weak self] queuedChunk in
+                guard let self,
+                      self.sessionState.snapshot().sessionID == sessionID else { return }
+                self.handleAudioSamples(queuedChunk.pcm16kMonoFloat, sessionID: sessionID)
+            },
+            onOverflow: { [weak self] in
+                Task { [weak self] in
+                    self?.abortSession(
+                        reason: "Audioverarbeitung ist überlastet.",
+                        requiredActiveSession: sessionID)
+                }
+            },
+            onInvalidChunk: { [weak self] in
                 Task { [weak self] in
                     self?.abortSession(
                         reason: "Die Audioaufnahme lieferte einen ungültigen normalisierten Audioblock.",
                         requiredActiveSession: sessionID)
                 }
-            }
-        }
-        audioCaptureService.onInterruption = { [weak self] event in
-            let reason: String
-            switch event {
-            case .began(let message): reason = message
-            case .ended: reason = "Audioaufnahme wurde unterbrochen."
-            case .routeChanged(let message): reason = message
-            }
-            Task { [weak self] in
-                guard let self else { return }
-                _ = self.handleSessionEvent(
-                    .audioInterrupted(sessionID: sessionID, reason: reason),
-                    forSessionID: sessionID)
-                self.abortSession(
-                    reason: "Audioaufnahme fehlgeschlagen: \(reason)",
-                    requiredActiveSession: sessionID)
-            }
-        }
-        try audioCaptureService.start()
+            },
+            onInterruption: { [weak self] event in
+                let reason: String
+                switch event {
+                case .began(let message): reason = message
+                case .ended: reason = "Audioaufnahme wurde unterbrochen."
+                case .routeChanged(let message): reason = message
+                }
+                Task { [weak self] in
+                    guard let self else { return }
+                    _ = self.handleSessionEvent(
+                        .audioInterrupted(sessionID: sessionID, reason: reason),
+                        forSessionID: sessionID)
+                    self.abortSession(
+                        reason: "Audioaufnahme fehlgeschlagen: \(reason)",
+                        requiredActiveSession: sessionID)
+                }
+            })
         publishDebug("audio.capture.started sampleRate=16000 channels=1")
     }
 
     private func stopAudioCapture() throws {
-        defer { audioChunkDispatcher.drain() }
-        try audioCaptureService.stop()
+        try audioCaptureSessionCoordinator.stop()
         publishDebug("audio.capture.stopped")
     }
 
