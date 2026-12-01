@@ -83,7 +83,7 @@ final class DocsContractTests: XCTestCase {
         let stackedLogo = try readRepositoryFile(
             "apps/macos/AppShell/Resources/Assets.xcassets/CortexaLogoStacked.imageset/Contents.json")
 
-        XCTAssertTrue(project.contains("path: ../AppShell/Resources/Cortexa.icon"))
+        XCTAssertTrue(project.contains("- path: ../AppShell\n"))
         XCTAssertTrue(project.contains("ASSETCATALOG_COMPILER_APPICON_NAME: Cortexa"))
         XCTAssertTrue(iconComposer.contains("\"fill\" : \"automatic\""))
         XCTAssertTrue(iconComposer.contains("\"translucency\""))

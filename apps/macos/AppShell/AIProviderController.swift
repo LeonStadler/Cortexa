@@ -175,7 +175,7 @@ final class AIProviderController {
         if provider.requiresAPIKey,
             apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         {
-            appendDiagnostic("Für (providerName) fehlt ein API-Key.")
+            appendDiagnostic("Für \(providerName) fehlt ein API-Key.")
             return
         }
 

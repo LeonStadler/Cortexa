@@ -222,7 +222,7 @@ final class MacAppState: ObservableObject {
     @Published var selectedAIModelID: String? {
         didSet {
             preferencesStore.save(selectedAIModelID, forKey: MacAppPreferencesStore.Keys.selectedAIModelID)
-            rebuildAIProcessingStack(reason: "model-selection")
+            aiProviderController.selectedAIModelDidChange()
         }
     }
 
@@ -420,8 +420,7 @@ final class MacAppState: ObservableObject {
 
     @Published var remoteProviders: [AIRemoteProviderConfiguration] = [] {
         didSet {
-            persistRemoteProviders()
-            rebuildAIProcessingStack(reason: "remote-providers-updated")
+            aiProviderController.remoteProvidersDidChange(reason: "remote-providers-updated")
         }
     }
 
@@ -429,10 +428,7 @@ final class MacAppState: ObservableObject {
         didSet {
             preferencesStore.save(
                 selectedRemoteProviderID, forKey: MacAppPreferencesStore.Keys.selectedRemoteProviderID)
-            remoteProviderAPIKeyDraft =
-                selectedRemoteProviderID.flatMap {
-                    aiRemoteProviderSecretStore.loadAPIKey(providerID: $0)
-                } ?? ""
+            aiProviderController.selectedRemoteProviderDidChange()
         }
     }
 
