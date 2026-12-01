@@ -31,12 +31,14 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         try repository.beginJobDeletion(id: jobID, updatedAt: createdAt.addingTimeInterval(1))
 
         let tracker = ReprocessingTracker()
+        let jobStore = DurableDictationJobCoordinator(
+            databaseURL: databaseURL,
+            audioJournalArtifactStore: AudioJournalArtifactStore(directoryURL: audioDirectory),
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
+            processQueue: DispatchQueue(label: "cortexa.test.reprocess-deleting-job"))
         let coordinator = DictationReprocessingCoordinator(
-            jobStore: DurableDictationJobCoordinator(
-                databaseURL: databaseURL,
-                audioJournalDirectoryURL: audioDirectory,
-                historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
-                processQueue: DispatchQueue(label: "cortexa.test.reprocess-deleting-job")),
+            jobStore: jobStore,
+            audioArtifacts: jobStore.audioJournalArtifactStore,
             speechModelArtifactLocator: SpeechModelArtifactLocator(),
             textProcessor: DictationTextProcessor(),
             aiServiceProvider: { AIProcessingService() },
@@ -95,12 +97,14 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         try audioSamples.withUnsafeBytes { try Data($0).write(to: audioURL) }
 
         let tracker = ReprocessingTracker()
+        let jobStore = DurableDictationJobCoordinator(
+            databaseURL: databaseURL,
+            audioJournalArtifactStore: AudioJournalArtifactStore(directoryURL: audioDirectory),
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
+            processQueue: DispatchQueue(label: "cortexa.test.reprocess-checkpoint"))
         let coordinator = DictationReprocessingCoordinator(
-            jobStore: DurableDictationJobCoordinator(
-                databaseURL: databaseURL,
-                audioJournalDirectoryURL: audioDirectory,
-                historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
-                processQueue: DispatchQueue(label: "cortexa.test.reprocess-checkpoint")),
+            jobStore: jobStore,
+            audioArtifacts: jobStore.audioJournalArtifactStore,
             speechModelArtifactLocator: SpeechModelArtifactLocator(),
             textProcessor: DictationTextProcessor(),
             aiServiceProvider: {

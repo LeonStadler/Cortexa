@@ -35,7 +35,7 @@ final class AudioJournalAccessLeaseTests: XCTestCase {
 
         let coordinator = DurableDictationJobCoordinator(
             databaseURL: databaseURL,
-            audioJournalDirectoryURL: audioDirectory,
+            audioJournalArtifactStore: AudioJournalArtifactStore(directoryURL: audioDirectory),
             historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
             processQueue: DispatchQueue(label: "cortexa.test.audio-journal-lease"))
         let result = RetentionResult()

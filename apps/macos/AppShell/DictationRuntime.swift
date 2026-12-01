@@ -66,7 +66,8 @@ final class DictationRuntime: @unchecked Sendable {
     private let sessionJobStore: any DictationSessionJobStoring
     private let audioJournalStore: any DictationAudioJournalControlling
     let jobMaintenanceStore: any DictationJobMaintenanceStoring
-    private let reprocessingJobAccess: any DictationReprocessingJobAccessing
+    private let reprocessingJobStore: any DictationReprocessingJobStoring
+    private let audioJournalArtifactAccess: any AudioJournalArtifactAccessing
     private let finalizationJobAccess: any DictationFinalizationJobAccessing
     private let audioCaptureSessionCoordinator: AudioCaptureSessionCoordinator
     private let speechModelArtifactLocator = SpeechModelArtifactLocator()
@@ -114,7 +115,8 @@ final class DictationRuntime: @unchecked Sendable {
     private var stableCommitter = StreamingCommitStabilizer(stabilityThreshold: 2)
     private let textProcessor = DictationTextProcessor()
     private lazy var reprocessingCoordinator = DictationReprocessingCoordinator(
-        jobStore: reprocessingJobAccess,
+        jobStore: reprocessingJobStore,
+        audioArtifacts: audioJournalArtifactAccess,
         speechModelArtifactLocator: speechModelArtifactLocator,
         textProcessor: textProcessor,
         aiServiceProvider: { [weak self] in
@@ -204,7 +206,8 @@ final class DictationRuntime: @unchecked Sendable {
             sessionJobStore: infrastructure.durableJobCoordinator,
             audioJournalStore: infrastructure.durableJobCoordinator,
             jobMaintenanceStore: infrastructure.durableJobCoordinator,
-            reprocessingJobAccess: infrastructure.durableJobCoordinator,
+            reprocessingJobStore: infrastructure.durableJobCoordinator,
+            audioJournalArtifactAccess: infrastructure.audioJournalArtifactStore,
             finalizationJobAccess: infrastructure.durableJobCoordinator,
             reprocessingOperation: reprocessingOperation,
             microphonePermissionOperation: microphonePermissionOperation)
@@ -215,7 +218,8 @@ final class DictationRuntime: @unchecked Sendable {
         sessionJobStore: any DictationSessionJobStoring,
         audioJournalStore: any DictationAudioJournalControlling,
         jobMaintenanceStore: any DictationJobMaintenanceStoring,
-        reprocessingJobAccess: any DictationReprocessingJobAccessing,
+        reprocessingJobStore: any DictationReprocessingJobStoring,
+        audioJournalArtifactAccess: any AudioJournalArtifactAccessing,
         finalizationJobAccess: any DictationFinalizationJobAccessing,
         reprocessingOperation: (@Sendable (UUID) async throws -> Void)?,
         microphonePermissionOperation: (@Sendable () async -> Bool)?
@@ -227,7 +231,8 @@ final class DictationRuntime: @unchecked Sendable {
         self.sessionJobStore = sessionJobStore
         self.audioJournalStore = audioJournalStore
         self.jobMaintenanceStore = jobMaintenanceStore
-        self.reprocessingJobAccess = reprocessingJobAccess
+        self.reprocessingJobStore = reprocessingJobStore
+        self.audioJournalArtifactAccess = audioJournalArtifactAccess
         self.finalizationJobAccess = finalizationJobAccess
         self.audioCaptureSessionCoordinator = AudioCaptureSessionCoordinator(
             capture: AVAudioCaptureService(),

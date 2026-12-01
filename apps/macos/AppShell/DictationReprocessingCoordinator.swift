@@ -16,7 +16,8 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
     ) async throws -> FinalTranscript
 
     private let lock = NSLock()
-    private let jobStore: any DictationReprocessingJobAccessing
+    private let jobStore: any DictationReprocessingJobStoring
+    private let audioArtifacts: any AudioJournalArtifactAccessing
     private let speechModelArtifactLocator: SpeechModelArtifactLocator
     private let textProcessor: DictationTextProcessor
     private let aiServiceProvider: AIServiceProvider
@@ -29,7 +30,8 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
     private var activeTaskValue: Task<Void, Error>?
 
     init(
-        jobStore: any DictationReprocessingJobAccessing,
+        jobStore: any DictationReprocessingJobStoring,
+        audioArtifacts: any AudioJournalArtifactAccessing,
         speechModelArtifactLocator: SpeechModelArtifactLocator,
         textProcessor: DictationTextProcessor,
         aiServiceProvider: @escaping AIServiceProvider,
@@ -40,6 +42,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         audioTranscriptionOperation: AudioTranscriptionOperation?
     ) {
         self.jobStore = jobStore
+        self.audioArtifacts = audioArtifacts
         self.speechModelArtifactLocator = speechModelArtifactLocator
         self.textProcessor = textProcessor
         self.aiServiceProvider = aiServiceProvider
@@ -108,8 +111,8 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         let snapshot = try jobStore.loadReprocessingSnapshot(jobID: jobID)
         let job = snapshot.job
         let sourceAttempt = snapshot.sourceAttempt
-        let audioURL = jobStore.audioJournalURL(jobID: jobID)
-        let temporaryWAVURL = jobStore.audioJournalDirectoryURL
+        let audioURL = audioArtifacts.audioJournalURL(jobID: jobID)
+        let temporaryWAVURL = audioArtifacts.audioJournalDirectoryURL
             .appendingPathComponent("\(jobID.uuidString)-\(UUID().uuidString).wav", isDirectory: false)
         defer {
             if FileManager.default.fileExists(atPath: temporaryWAVURL.path) {
@@ -129,7 +132,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         let canResumeTextProcessing = savedASRTranscript?.isEmpty == false
         let audioJournalReadLease = canResumeTextProcessing
             ? nil
-            : jobStore.acquireAudioJournalReadLease(jobID: jobID)
+            : audioArtifacts.acquireAudioJournalReadLease(jobID: jobID)
         defer { audioJournalReadLease?.release() }
         try Task.checkCancellation()
         let expectedByteCount = sourceAttempt.checkpointOffset.multipliedReportingOverflow(by: 4)

@@ -39,11 +39,6 @@ final class AudioJournalReadLease: @unchecked Sendable {
     }
 }
 
-private final class AudioJournalAccessGate {
-    let semaphore = DispatchSemaphore(value: 1)
-    var users = 0
-}
-
 final class DurableDictationJobCoordinator: @unchecked Sendable {
     typealias AudioJournalFailureHandler = DictationAudioJournalFailureHandler
 
@@ -58,8 +53,8 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     private let databaseURL: URL
     private let historyFileURL: URL
     private let processQueue: DispatchQueue
-    private var audioJournalAccessGates: [UUID: AudioJournalAccessGate] = [:]
-    let audioJournalDirectoryURL: URL
+    let audioJournalArtifactStore: AudioJournalArtifactStore
+    var audioJournalDirectoryURL: URL { audioJournalArtifactStore.audioJournalDirectoryURL }
 
     private var repositoryValue: (any DictationJobRepository)?
     private var activeJobValue: ActiveJob?
@@ -72,12 +67,12 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
 
     init(
         databaseURL: URL,
-        audioJournalDirectoryURL: URL,
+        audioJournalArtifactStore: AudioJournalArtifactStore,
         historyFileURL: URL,
         processQueue: DispatchQueue
     ) {
         self.databaseURL = databaseURL
-        self.audioJournalDirectoryURL = audioJournalDirectoryURL
+        self.audioJournalArtifactStore = audioJournalArtifactStore
         self.historyFileURL = historyFileURL
         self.processQueue = processQueue
     }
@@ -204,7 +199,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         onFailure: @escaping AudioJournalFailureHandler
     ) throws -> UUID {
         let repository = try openRepository()
-        try SecurePersistence.ensureDirectory(audioJournalDirectoryURL)
+        try audioJournalArtifactStore.ensureDirectory()
         audioJournalBuffer.clear()
 
         let now = Date()
@@ -356,32 +351,9 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     }
 
     func cleanupOrphanedAudioArtifacts() throws -> Int {
-        guard FileManager.default.fileExists(atPath: audioJournalDirectoryURL.path) else { return 0 }
         let repository = try openRepository()
         let jobIDs = Set(try repository.listJobs(limit: Int.max).map(\.id))
-        let files = try FileManager.default.contentsOfDirectory(
-            at: audioJournalDirectoryURL,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles])
-        var removedCount = 0
-
-        for fileURL in files {
-            switch fileURL.pathExtension.lowercased() {
-            case "f32":
-                let fileName = fileURL.deletingPathExtension().lastPathComponent
-                guard let jobID = UUID(uuidString: fileName), !jobIDs.contains(jobID) else { continue }
-                try FileManager.default.removeItem(at: fileURL)
-                removedCount += 1
-            case "wav":
-                let fileName = fileURL.deletingPathExtension().lastPathComponent
-                guard Self.isTemporaryFinalizationWAV(fileName) else { continue }
-                try FileManager.default.removeItem(at: fileURL)
-                removedCount += 1
-            default:
-                continue
-            }
-        }
-        return removedCount
+        return try audioJournalArtifactStore.cleanupOrphanedAudioArtifacts(knownJobIDs: jobIDs)
     }
 
     func markOrphanedJobsInterrupted() throws -> [UUID] {
@@ -390,18 +362,9 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
 
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary] {
         let repository = try openRepository()
-        let fileManager = FileManager.default
-        let journalNames: Set<String>
-        if fileManager.fileExists(atPath: audioJournalDirectoryURL.path) {
-            journalNames = Set(try fileManager.contentsOfDirectory(atPath: audioJournalDirectoryURL.path))
-        } else {
-            journalNames = []
-        }
         let activeHistoryJobIDs = try repository.activeHistoryJobIDs()
         return try repository.listRecoveryJobs().compactMap { job in
-            let journalName = "\(job.id.uuidString).f32"
-            let audioURL = audioJournalURL(jobID: job.id)
-            let hasAudioJournal = journalNames.contains(journalName)
+            let hasAudioJournal = audioJournalArtifactStore.containsJournal(jobID: job.id)
             let hasActiveResult = activeHistoryJobIDs.contains(job.id)
             guard job.state != .completed || hasAudioJournal || hasActiveResult else { return nil }
             let attempts = try repository.listAttempts(jobID: job.id)
@@ -409,15 +372,10 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
             let hasActiveTranscript = attempt.configuration.pipelineVersion > 0 && hasActiveResult
             let canResumeTextProcessing = attempt.checkpointStage == DictationProcessingCheckpointStage.asrComplete.rawValue
                 && attempt.asrTranscript?.isEmpty == false
-            let byteOffset = attempt.checkpointOffset.multipliedReportingOverflow(by: 4)
-            let audioAvailable: Bool
-            if !byteOffset.overflow, hasAudioJournal,
-               let attributes = try? fileManager.attributesOfItem(atPath: audioURL.path),
-               let fileSize = attributes[.size] as? NSNumber {
-                audioAvailable = fileSize.int64Value >= byteOffset.partialValue && byteOffset.partialValue > 0
-            } else {
-                audioAvailable = false
-            }
+            let audioAvailable = hasAudioJournal
+                && audioJournalArtifactStore.hasConfirmedAudio(
+                    jobID: job.id,
+                    sampleCount: attempt.checkpointOffset)
             guard job.state != .completed || audioAvailable || hasActiveTranscript || canResumeTextProcessing else { return nil }
             return RecoverableDictationSummary(
                 id: job.id,
@@ -499,29 +457,11 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     }
 
     func audioJournalURL(jobID: UUID) -> URL {
-        audioJournalDirectoryURL.appendingPathComponent("\(jobID.uuidString).f32", isDirectory: false)
+        audioJournalArtifactStore.audioJournalURL(jobID: jobID)
     }
 
     func acquireAudioJournalReadLease(jobID: UUID) -> AudioJournalReadLease {
-        let gate = withLock { () -> AudioJournalAccessGate in
-            let gate = audioJournalAccessGates[jobID] ?? AudioJournalAccessGate()
-            gate.users += 1
-            audioJournalAccessGates[jobID] = gate
-            return gate
-        }
-        gate.semaphore.wait()
-        return AudioJournalReadLease { [weak self] in
-            gate.semaphore.signal()
-            self?.releaseAudioJournalAccessGate(gate, jobID: jobID)
-        }
-    }
-
-    private func releaseAudioJournalAccessGate(_ gate: AudioJournalAccessGate, jobID: UUID) {
-        withLock {
-            guard audioJournalAccessGates[jobID] === gate else { return }
-            gate.users -= 1
-            if gate.users == 0 { audioJournalAccessGates.removeValue(forKey: jobID) }
-        }
+        audioJournalArtifactStore.acquireAudioJournalReadLease(jobID: jobID)
     }
 
     func appendAudio(sessionID: UUID, samples: [Float]) throws {
@@ -649,7 +589,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     }
 
     func removeAudioJournal(jobID: UUID) throws {
-        try removeAudioJournalThrowing(jobID: jobID)
+        try audioJournalArtifactStore.removeAudioJournal(jobID: jobID)
     }
 
     func applyAudioRetention(jobID: UUID, onFailure: (Error) -> Void) {
@@ -657,23 +597,6 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     }
 
     private func removeAudioJournalThrowing(jobID: UUID) throws {
-        let lease = acquireAudioJournalReadLease(jobID: jobID)
-        defer { lease.release() }
-        let audioURL = audioJournalURL(jobID: jobID)
-        do {
-            try FileManager.default.removeItem(at: audioURL)
-        } catch let error as CocoaError where error.code == .fileNoSuchFile {
-            // Repeated deletion is safe when cleanup has already removed the artifact.
-        }
-    }
-
-    private static func isTemporaryFinalizationWAV(_ fileName: String) -> Bool {
-        let jobIDEnd = fileName.index(fileName.startIndex, offsetBy: min(36, fileName.count))
-        guard fileName.distance(from: fileName.startIndex, to: jobIDEnd) == 36,
-              UUID(uuidString: String(fileName[..<jobIDEnd])) != nil
-        else { return false }
-        let suffix = fileName[jobIDEnd...]
-        guard suffix.first == "-" else { return false }
-        return UUID(uuidString: String(suffix.dropFirst())) != nil
+        try audioJournalArtifactStore.removeAudioJournal(jobID: jobID)
     }
 }

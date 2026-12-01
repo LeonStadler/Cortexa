@@ -72,21 +72,24 @@ struct DictationRuntimeComposition {
 struct DictationRuntimeInfrastructure {
     let processQueue: DispatchQueue
     let durableJobCoordinator: DurableDictationJobCoordinator
+    let audioJournalArtifactStore: AudioJournalArtifactStore
 }
 
 enum DictationRuntimeFactory {
     static func makeInfrastructure(storageRootDirectory: URL?) -> DictationRuntimeInfrastructure {
         let processQueue = DispatchQueue(label: "wispr.dictation.process", qos: .userInitiated)
+        let audioJournalArtifactStore = AudioJournalArtifactStore(
+            directoryURL: AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: storageRootDirectory))
         let durableJobCoordinator = DurableDictationJobCoordinator(
             databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(
                 rootDirectory: storageRootDirectory),
-            audioJournalDirectoryURL: AppShellStoragePaths.audioJournalDirectoryURL(
-                rootDirectory: storageRootDirectory),
+            audioJournalArtifactStore: audioJournalArtifactStore,
             historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: storageRootDirectory),
             processQueue: processQueue)
         return DictationRuntimeInfrastructure(
             processQueue: processQueue,
-            durableJobCoordinator: durableJobCoordinator)
+            durableJobCoordinator: durableJobCoordinator,
+            audioJournalArtifactStore: audioJournalArtifactStore)
     }
 
     static func make(storageRootDirectory: URL?) -> DictationRuntimeComposition {
@@ -96,7 +99,8 @@ enum DictationRuntimeFactory {
             sessionJobStore: infrastructure.durableJobCoordinator,
             audioJournalStore: infrastructure.durableJobCoordinator,
             jobMaintenanceStore: infrastructure.durableJobCoordinator,
-            reprocessingJobAccess: infrastructure.durableJobCoordinator,
+            reprocessingJobStore: infrastructure.durableJobCoordinator,
+            audioJournalArtifactAccess: infrastructure.audioJournalArtifactStore,
             finalizationJobAccess: infrastructure.durableJobCoordinator,
             reprocessingOperation: nil,
             microphonePermissionOperation: nil)
