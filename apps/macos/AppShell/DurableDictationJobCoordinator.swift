@@ -49,21 +49,15 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private let audioJournalBuffer = PCMJournalAppendBuffer(batchSampleCount: 16_000)
     private let repositoryProvider: any DictationJobRepositoryProviding
     private let historyFileURL: URL
-    private let processQueue: DispatchQueue
     let audioJournalArtifactStore: AudioJournalArtifactStore
     var audioJournalDirectoryURL: URL { audioJournalArtifactStore.audioJournalDirectoryURL }
 
     private var activeJobValue: ActiveJob?
     private var activeRepository: (any DictationJobRepository)?
     private var audioRetentionPolicy: AudioRetentionPolicy = .immediately
-    private var audioJournalWriter: PCMJournalWriter?
-    private var audioJournalFailure: PCMJournalWriterError?
-    private var audioJournalFinishTask: Task<Void, Error>?
-    private var journalFinishTask: Task<Void, Never>?
-    private var journalFinishSessionID: UUID?
+    private let audioJournalRecordingStore: PCMJournalRecordingStore
 
     init(
         repositoryProvider: any DictationJobRepositoryProviding,
@@ -74,7 +68,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         self.repositoryProvider = repositoryProvider
         self.audioJournalArtifactStore = audioJournalArtifactStore
         self.historyFileURL = historyFileURL
-        self.processQueue = processQueue
+        self.audioJournalRecordingStore = PCMJournalRecordingStore(processQueue: processQueue)
     }
 
     private func withLock<T>(_ work: () throws -> T) rethrows -> T {
@@ -179,11 +173,11 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     }
 
     var hasActiveJobOrJournal: Bool {
-        withLock { activeJobValue != nil || audioJournalWriter != nil }
+        withLock { activeJobValue != nil } || audioJournalRecordingStore.hasOpenJournal
     }
 
     var isAudioJournalOpen: Bool {
-        withLock { audioJournalWriter != nil }
+        audioJournalRecordingStore.hasOpenJournal
     }
 
     func begin(
@@ -194,7 +188,6 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     ) throws -> UUID {
         let repository = try openRepository()
         try audioJournalArtifactStore.ensureDirectory()
-        audioJournalBuffer.clear()
 
         let now = Date()
         let jobID = UUID()
@@ -221,25 +214,18 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         withLock {
             activeRepository = repository
             activeJobValue = ActiveJob(jobID: jobID, attemptID: attemptID, sessionID: sessionID)
-            audioJournalFailure = nil
         }
 
-        let journalURL = audioJournalURL(jobID: jobID)
-        let writer = try PCMJournalWriter(
-            fileURL: journalURL,
-            confirmedSampleOffset: 0,
-            maximumPendingSamples: 16_000,
-            checkpointHandler: { checkpoint in
+        try audioJournalRecordingStore.start(
+            jobID: jobID,
+            attemptID: attemptID,
+            sessionID: sessionID,
+            journalURL: audioJournalURL(jobID: jobID),
+            checkpointHandler: { sampleOffset in
                 try repository.updateAudioCheckpoint(
-                    attemptID: attemptID, sampleOffset: checkpoint.sampleOffset, updatedAt: Date())
+                    attemptID: attemptID, sampleOffset: sampleOffset, updatedAt: Date())
             },
-            failureHandler: { [weak self] error in
-                self?.recordAudioJournalFailure(error, jobID: jobID, sessionID: sessionID, onFailure: onFailure)
-            })
-        withLock {
-            audioJournalFinishTask = nil
-            audioJournalWriter = writer
-        }
+            failureHandler: onFailure)
         return jobID
     }
 
@@ -462,118 +448,36 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     }
 
     func appendAudio(sessionID: UUID, samples: [Float]) throws {
-        let writer = withLock { () -> PCMJournalWriter? in
-            guard activeJobValue?.sessionID == sessionID else { return nil }
-            return audioJournalWriter
-        }
-        guard let writer else {
-            throw PCMJournalWriterError.writerClosed
-        }
-        try audioJournalBuffer.append(samples, to: writer)
+        try audioJournalRecordingStore.append(sessionID: sessionID, samples: samples)
     }
 
     func flushAudioJournalBuffer() throws {
-        guard let writer = withLock({ audioJournalWriter }) else { return }
-        try audioJournalBuffer.flush(to: writer)
+        try audioJournalRecordingStore.flush()
     }
 
     func clearAudioJournalBuffer() {
-        audioJournalBuffer.clear()
+        audioJournalRecordingStore.clearBufferedSamples()
     }
 
     func finishAudioJournal() async throws {
-        let task = withLock { () -> Task<Void, Error>? in
-            if let audioJournalFinishTask { return audioJournalFinishTask }
-            guard let writer = audioJournalWriter else { return nil }
-            let task = Task { [self] in
-                var failures: [String] = []
-                do {
-                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                        processQueue.async { [self] in
-                            do {
-                                try flushAudioJournalBuffer()
-                                continuation.resume()
-                            } catch {
-                                continuation.resume(throwing: error)
-                            }
-                        }
-                    }
-                } catch {
-                    failures.append(error.localizedDescription)
-                }
-                do {
-                    try await writer.finish()
-                } catch {
-                    failures.append(error.localizedDescription)
-                }
-                withLock {
-                    if audioJournalWriter === writer { audioJournalWriter = nil }
-                }
-                if let journalFailure = withLock({ audioJournalFailure }),
-                   !failures.contains(journalFailure.localizedDescription) {
-                    failures.append(journalFailure.localizedDescription)
-                }
-                guard failures.isEmpty else {
-                    throw NSError(
-                        domain: "DictationRuntime.AudioJournal",
-                        code: 1,
-                        userInfo: [NSLocalizedDescriptionKey: failures.joined(separator: " | ")])
-                }
-            }
-            audioJournalFinishTask = task
-            return task
-        }
-        try await task?.value
+        try await audioJournalRecordingStore.finish()
     }
 
     func finishAndClearSession(sessionID: UUID, onError: @escaping (Error) -> Void) {
-        withLock {
-            guard activeJobValue?.sessionID == sessionID,
-                  journalFinishTask == nil else { return }
-            journalFinishSessionID = sessionID
-            journalFinishTask = Task { [weak self] in
-                guard let self else { return }
-                defer {
-                    self.withLock {
-                        guard self.journalFinishSessionID == sessionID else { return }
-                        if self.activeJobValue?.sessionID == sessionID {
-                            self.activeJobValue = nil
-                            self.activeRepository = nil
-                            self.audioJournalFailure = nil
-                        }
-                        self.journalFinishTask = nil
-                        self.journalFinishSessionID = nil
-                    }
+        audioJournalRecordingStore.finishAndClearSession(
+            sessionID: sessionID,
+            onError: onError,
+            onSessionCleared: { [weak self] in
+                self?.withLock {
+                    guard self?.activeJobValue?.sessionID == sessionID else { return }
+                    self?.activeJobValue = nil
+                    self?.activeRepository = nil
                 }
-                do {
-                    try await self.finishAudioJournal()
-                } catch {
-                    if self.withLock({ self.activeJobValue?.sessionID == sessionID }) {
-                        onError(error)
-                    }
-                }
-            }
-        }
+            })
     }
 
     func waitForJournalFinish() async {
-        let task = withLock { journalFinishTask }
-        await task?.value
-    }
-
-    private func recordAudioJournalFailure(
-        _ error: PCMJournalWriterError,
-        jobID: UUID,
-        sessionID: UUID,
-        onFailure: AudioJournalFailureHandler
-    ) {
-        let belongsToCurrentJob = withLock { () -> Bool in
-            guard activeJobValue?.jobID == jobID, activeJobValue?.sessionID == sessionID else { return false }
-            audioJournalFailure = error
-            return true
-        }
-        guard belongsToCurrentJob else { return }
-        onFailure(error, jobID, sessionID)
+        await audioJournalRecordingStore.waitForFinish()
     }
 
     private func applyAudioRetentionIfNeeded(jobID: UUID, onFailure: (Error) -> Void) {
