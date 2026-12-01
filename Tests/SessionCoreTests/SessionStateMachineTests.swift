@@ -30,6 +30,38 @@ final class SessionStateMachineTests: XCTestCase {
         XCTAssertTrue(SessionState.armingTarget.isStarting)
     }
 
+    func testFinalizationWorkIsAllowedOnlyDuringFinalizingAndInsertion() {
+        XCTAssertTrue(SessionState.finalizing.allowsFinalizationWork)
+        XCTAssertTrue(SessionState.inserting.allowsFinalizationWork)
+
+        let inactiveStates: [SessionState] = [
+            .idle,
+            .armingTarget,
+            .recording,
+            .transcribingStreaming,
+            .completed,
+            .cancelled,
+            .error(recoverable: true, message: "ASR failed"),
+        ]
+        for state in inactiveStates {
+            XCTAssertFalse(state.allowsFinalizationWork, "Unexpected finalization permission for \(state).")
+        }
+    }
+
+    func testFailedSessionRejectsLateFinalTranscript() {
+        var machine = TranscriptionSessionStateMachine()
+        let sessionID = UUID()
+        machine.handle(.startRequested(sessionID: sessionID, mode: .finalizeInsert))
+        machine.handle(.recordingStarted(sessionID: sessionID))
+        machine.handle(.stopRequested(sessionID: sessionID))
+        machine.handle(.sessionFailed(sessionID: sessionID, reason: "ASR failed"))
+
+        XCTAssertEqual(
+            machine.handle(.finalSegment(sessionID: sessionID, text: "late result")),
+            .ignoredInvalidTransition)
+        XCTAssertEqual(machine.state, .error(recoverable: true, message: "ASR failed"))
+    }
+
     func testTargetBindingImmutable() {
         var machine = TranscriptionSessionStateMachine()
         let sessionID = UUID()

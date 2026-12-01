@@ -998,7 +998,11 @@ final class DictationRuntime: @unchecked Sendable {
                 aiDisabledReason: "Final AI processing is skipped while live insertion is active.")
             try ensureSessionActive(sessionID)
             let finalText = finalProcessing.transcript
-            _ = handleSessionEvent(.finalSegment(sessionID: sessionID, text: finalText), forSessionID: sessionID)
+            guard handleSessionEvent(
+                .finalSegment(sessionID: sessionID, text: finalText),
+                forSessionID: sessionID) == .applied else {
+                throw DictationRuntimeError.sessionFinalizationInterrupted
+            }
 
             if shouldDiscardTranscript(finalText) {
                 try discardDurableJob(sessionID: sessionID)
@@ -1085,11 +1089,16 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func ensureSessionActive(_ sessionID: UUID) throws {
-        let isActive = withSessionLock {
+        let state = withSessionLock { () -> SessionState? in
             let snapshot = sessionState.snapshot()
-            return snapshot.sessionID == sessionID && snapshot.state != .cancelled
+            guard snapshot.sessionID == sessionID else { return nil }
+            return snapshot.state
         }
-        guard isActive else { throw CancellationError() }
+        guard let state else { throw CancellationError() }
+        if state == .cancelled { throw CancellationError() }
+        guard state.allowsFinalizationWork else {
+            throw DictationRuntimeError.sessionFinalizationInterrupted
+        }
     }
 
     func openMicrophoneSettings() {

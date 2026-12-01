@@ -291,6 +291,7 @@ enum DictationRuntimeError: LocalizedError {
     case accessibilityPermissionDenied
     case focusedElementUnavailable
     case unsupportedTextTarget
+    case sessionFinalizationInterrupted
     case invalidAudioPipeline
     case audioConversionFailed(String)
     case audioBufferUnavailable
@@ -312,6 +313,8 @@ enum DictationRuntimeError: LocalizedError {
             return "Kein fokussiertes Textfeld gefunden."
         case .unsupportedTextTarget:
             return "Das fokussierte Element unterstützt keine Texteingabe."
+        case .sessionFinalizationInterrupted:
+            return "Die Diktatfinalisierung wurde beendet, weil sich der Sessionzustand geändert hat."
         case .invalidAudioPipeline:
             return "Audio-Pipeline konnte nicht initialisiert werden."
         case let .audioConversionFailed(reason):

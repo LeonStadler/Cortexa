@@ -29,6 +29,10 @@ public enum SessionState: Equatable, Sendable {
         self == .armingTarget
     }
 
+    public var allowsFinalizationWork: Bool {
+        self == .finalizing || self == .inserting
+    }
+
     public var isAbortable: Bool {
         if isStarting || isRunning { return true }
         if case .error(recoverable: true, _) = self { return true }
