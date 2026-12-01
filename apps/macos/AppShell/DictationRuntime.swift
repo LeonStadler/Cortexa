@@ -1048,7 +1048,7 @@ final class DictationRuntime: @unchecked Sendable {
             }
 
             guard !Task.isCancelled,
-                  self.sessionState.snapshot().sessionID == sessionID else {
+                  self.sessionState.snapshot().acceptsStartTask(sessionID: sessionID) else {
                 finishJournalAndClearSession(sessionID: sessionID)
                 return
             }
@@ -1064,13 +1064,13 @@ final class DictationRuntime: @unchecked Sendable {
             }
             await self.waitForJournalFinish()
             guard !Task.isCancelled,
-                  self.sessionState.snapshot().sessionID == sessionID else {
+                  self.sessionState.snapshot().acceptsStartTask(sessionID: sessionID) else {
                 finishJournalAndClearSession(sessionID: sessionID)
                 return
             }
             let micGranted = await requestMicrophonePermission()
             guard !Task.isCancelled,
-                  self.sessionState.snapshot().sessionID == sessionID else {
+                  self.sessionState.snapshot().acceptsStartTask(sessionID: sessionID) else {
                 finishJournalAndClearSession(sessionID: sessionID)
                 return
             }
