@@ -114,7 +114,7 @@ final class DictationRuntime: @unchecked Sendable {
     private let audioProcessingCoordinator = DictationAudioProcessingCoordinator()
     private let sessionState = SynchronizedSessionState()
     private var runningLocale: Locale = Locale(identifier: "de_DE")
-    private var target: LockedTextTarget?
+    private var liveTextDeliveryState = LiveTextDeliveryState()
     private var isRunning: Bool {
         isRunning(state: sessionState.snapshot().state)
     }
@@ -232,7 +232,6 @@ final class DictationRuntime: @unchecked Sendable {
     private var runtimePrepared: Bool {
         speechEngineConfigurationCoordinator.snapshot().loadedModelPath != nil
     }
-    private var latestInsertedPreview = ""
     private let liveTranscriptUpdateCoordinator = LiveTranscriptUpdateCoordinator()
     private let textProcessor = DictationTextProcessor()
     private lazy var reprocessingCoordinator = DictationReprocessingCoordinator(
@@ -440,7 +439,7 @@ final class DictationRuntime: @unchecked Sendable {
                     guard session.sessionID == sessionID else { return nil }
                     return DictationStopRecoveryCandidate(
                         mode: self.runningMode(session.mode),
-                        text: self.latestInsertedPreview,
+                        text: self.liveTextDeliveryState.snapshot().latestPreview,
                         languageCode: self.currentOptions?.language.rawValue ?? "auto")
                 }
             },
@@ -466,7 +465,6 @@ final class DictationRuntime: @unchecked Sendable {
     }
     private var currentOptions: DictationStartOptions?
     private var voiceModelActiveDuration: VoiceModelActiveDuration = .oneMinute
-    private var waitingForInsertionTarget = false
     private let pendingStreamingInsertionCoordinator = PendingStreamingInsertionCoordinator()
     private var lastRecoverableInsertDiagnosticAt: Date?
     private let liveAIResilienceCoordinator = LiveAIResilienceCoordinator()
@@ -1068,17 +1066,16 @@ final class DictationRuntime: @unchecked Sendable {
                     }
                     let targetBound = withSessionLock { () -> Bool in
                         guard self.sessionState.snapshot().sessionID == sessionID else { return false }
-                        self.target = lockedTarget
+                        self.liveTextDeliveryState.setTarget(lockedTarget, waiting: lockedTarget == nil)
                         let sessionSnapshot = self.sessionState.snapshot()
                         let bindingID = lockedTarget == nil
                             ? nil : (sessionSnapshot.targetBindingID ?? UUID())
                         guard self.sessionState.handle(
                             .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID)) == .applied
                         else {
-                            self.target = nil
+                            self.liveTextDeliveryState.setTarget(nil, waiting: false)
                             return false
                         }
-                        self.waitingForInsertionTarget = lockedTarget == nil
                         return true
                     }
                     guard targetBound else { throw CancellationError() }
@@ -1094,8 +1091,7 @@ final class DictationRuntime: @unchecked Sendable {
                         guard self.sessionState.handle(
                             .targetAvailabilityChanged(sessionID: sessionID, bindingID: nil)) == .applied
                         else { return false }
-                        self.target = nil
-                        self.waitingForInsertionTarget = false
+                        self.liveTextDeliveryState.setTarget(nil, waiting: false)
                         return true
                     }
                     guard targetCleared else { throw CancellationError() }
@@ -1110,7 +1106,7 @@ final class DictationRuntime: @unchecked Sendable {
                     self.runningLocale = options.language.locale
                     self.currentOptions = options
                     self.mediaPlaybackService.resetPausedPlayers()
-                    self.latestInsertedPreview = ""
+                    self.liveTextDeliveryState.setLatestPreview("")
                     self.audioProcessingCoordinator.reset()
                     self.liveTranscriptUpdateCoordinator.configure(
                         generation: self.liveInsertionGeneration,
@@ -1298,7 +1294,7 @@ final class DictationRuntime: @unchecked Sendable {
             return (
                 generation: liveInsertionGeneration,
                 speechActivityDetected: audioProcessingCoordinator.activitySnapshot().isSpeechDetected,
-                hasLockedTarget: target != nil)
+                hasLockedTarget: liveTextDeliveryState.snapshot().target != nil)
         }
         guard let runtimeSnapshot else { return }
         // Ohne gesichertes Textziel: RMS-Gate, sonst „Warten auf Ziel“ nur durch echten Sprachbeginn auslösen.
@@ -1368,7 +1364,7 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func resolveAvailableTextTarget() -> LockedTextTarget? {
         focusedTextTargetService.resolveAvailableTextTarget(
-            currentTarget: target,
+            currentTarget: withSessionLock { liveTextDeliveryState.snapshot().target },
             captureFocusedTextTarget: { try self.captureFocusedTextTarget() },
             captureFocusedTargetForPasteFallback: {
                 self.focusedTextTargetService.captureFocusedTargetForPasteFallback()
@@ -1387,7 +1383,9 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func deliverFinalText(_ finalText: String) async -> FinalTranscriptDeliveryOutcome {
         let currentOptions = withSessionLock { self.currentOptions }
-        let activeStreamingTarget = withSessionLock { self.target }
+        let activeStreamingTarget = withSessionLock {
+            self.liveTextDeliveryState.snapshot().target
+        }
         return await finalTranscriptDeliveryService.deliverFinalText(
             finalText,
             currentOptions: currentOptions,
@@ -1401,7 +1399,7 @@ final class DictationRuntime: @unchecked Sendable {
             },
             setWaitingForInsertionTarget: { value in
                 self.withSessionLock {
-                    self.waitingForInsertionTarget = value
+                    self.liveTextDeliveryState.setWaiting(value)
                 }
             },
             copyTranscriptToClipboard: { text in
@@ -1435,7 +1433,7 @@ final class DictationRuntime: @unchecked Sendable {
         let sessionID = withSessionLock { () -> UUID? in
             let session = sessionState.snapshot()
             guard isRunning(state: session.state),
-                  waitingForInsertionTarget,
+                  liveTextDeliveryState.snapshot().isWaitingForTarget,
                   runningMode(session.mode) == .streaming,
                   let sessionID = session.sessionID
             else {
@@ -1453,7 +1451,7 @@ final class DictationRuntime: @unchecked Sendable {
                     let session = self.sessionState.snapshot()
                     return session.sessionID == expectedSessionID
                         && self.isRunning(state: session.state)
-                        && self.waitingForInsertionTarget
+                        && self.liveTextDeliveryState.snapshot().isWaitingForTarget
                         && self.runningMode(session.mode) == .streaming
                 }
             },
@@ -1471,11 +1469,12 @@ final class DictationRuntime: @unchecked Sendable {
                 }
                 let insertionSnapshot = self.withSessionLock {
                     let session = self.sessionState.snapshot()
+                    let delivery = self.liveTextDeliveryState.snapshot()
                     return (
                         sessionID: session.sessionID,
                         isRunning: self.isRunning(state: session.state),
-                        waitingForInsertionTarget: self.waitingForInsertionTarget,
-                        latestInsertedPreview: self.latestInsertedPreview
+                        waitingForInsertionTarget: delivery.isWaitingForTarget,
+                        latestInsertedPreview: delivery.latestPreview
                     )
                 }
                 guard insertionSnapshot.isRunning,
@@ -1496,8 +1495,7 @@ final class DictationRuntime: @unchecked Sendable {
                         allowFallbackPaste: true)
                     activeTarget.insertedLength = insertionSnapshot.latestInsertedPreview.count
                     self.withSessionLock {
-                        self.target = activeTarget
-                        self.waitingForInsertionTarget = false
+                        self.liveTextDeliveryState.setTarget(activeTarget, waiting: false)
                     }
                     self.updateTargetAvailability(activeTarget)
                     self.publishDiagnostic(
@@ -1533,9 +1531,8 @@ final class DictationRuntime: @unchecked Sendable {
         }
 
         withSessionLock {
-            target = nil
-            waitingForInsertionTarget = true
-            latestInsertedPreview = patchText
+            liveTextDeliveryState.setTarget(nil, waiting: true)
+            liveTextDeliveryState.setLatestPreview(patchText)
         }
         updateTargetAvailability(nil)
         publishTranscript(patchText)
@@ -1593,7 +1590,9 @@ final class DictationRuntime: @unchecked Sendable {
             restoreClipboardAfterPaste: restoreClipboardAfterPaste
         ) { updatedTarget in
             self.withSessionLock {
-                self.target = updatedTarget
+                self.liveTextDeliveryState.setTarget(
+                    updatedTarget,
+                    waiting: self.liveTextDeliveryState.snapshot().isWaitingForTarget)
             }
         }
     }
@@ -1629,7 +1628,9 @@ final class DictationRuntime: @unchecked Sendable {
             allowFallbackPaste: allowFallbackPaste,
             onTargetUpdated: { updatedTarget in
                 self.withSessionLock {
-                    self.target = updatedTarget
+                    self.liveTextDeliveryState.setTarget(
+                        updatedTarget,
+                        waiting: self.liveTextDeliveryState.snapshot().isWaitingForTarget)
                 }
             }
         )
@@ -1827,7 +1828,8 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func insertLivePatch(_ patchText: String) {
-        var target = self.target
+        let deliverySnapshot = withSessionLock { liveTextDeliveryState.snapshot() }
+        var target = deliverySnapshot.target
         guard !patchText.isEmpty else { return }
 
         if target == nil {
@@ -1835,8 +1837,8 @@ final class DictationRuntime: @unchecked Sendable {
                 target = resolvedTarget
             } else {
                 withSessionLock {
-                    waitingForInsertionTarget = true
-                    latestInsertedPreview = patchText
+                    liveTextDeliveryState.setTarget(nil, waiting: true)
+                    liveTextDeliveryState.setLatestPreview(patchText)
                 }
                 publishTranscript(patchText)
                 schedulePendingStreamingInsertionIfNeeded()
@@ -1847,15 +1849,15 @@ final class DictationRuntime: @unchecked Sendable {
         let maximumMutableCharacterCount = withSessionLock {
             currentOptions?.liveRewriteScope.maximumMutableCharacterCount ?? 72
         }
-        let preservePrefixLength = self.target == nil
+        let preservePrefixLength = deliverySnapshot.target == nil
             ? 0
             : streamingTextInsertionService.streamingPreservedPrefixLength(
-                previousText: latestInsertedPreview,
+                previousText: deliverySnapshot.latestPreview,
                 newText: patchText,
                 maximumMutableCharacterCount: maximumMutableCharacterCount
             )
 
-        if patchText == latestInsertedPreview, self.target != nil { return }
+        if patchText == deliverySnapshot.latestPreview, deliverySnapshot.target != nil { return }
 
         do {
             guard var activeTarget = target else { return }
@@ -1867,14 +1869,13 @@ final class DictationRuntime: @unchecked Sendable {
             )
             activeTarget.insertedLength = patchText.count
             withSessionLock {
-                self.target = activeTarget
-                waitingForInsertionTarget = false
-                latestInsertedPreview = patchText
+                liveTextDeliveryState.setTarget(activeTarget, waiting: false)
+                liveTextDeliveryState.setLatestPreview(patchText)
             }
             updateTargetAvailability(activeTarget)
             publishTranscript(patchText)
         } catch {
-            withSessionLock { self.target = nil }
+            withSessionLock { liveTextDeliveryState.setTarget(nil, waiting: true) }
             updateTargetAvailability(nil)
             do {
                 if let resolvedTarget = resolveAvailableTextTarget() {
@@ -1887,16 +1888,15 @@ final class DictationRuntime: @unchecked Sendable {
                     )
                     reboundTarget.insertedLength = patchText.count
                     withSessionLock {
-                        self.target = reboundTarget
-                        waitingForInsertionTarget = false
-                        latestInsertedPreview = patchText
+                        liveTextDeliveryState.setTarget(reboundTarget, waiting: false)
+                        liveTextDeliveryState.setLatestPreview(patchText)
                     }
                     updateTargetAvailability(reboundTarget)
                     publishTranscript(patchText)
                 } else {
                     withSessionLock {
-                        waitingForInsertionTarget = true
-                        latestInsertedPreview = patchText
+                        liveTextDeliveryState.setTarget(nil, waiting: true)
+                        liveTextDeliveryState.setLatestPreview(patchText)
                     }
                     publishTranscript(patchText)
                     schedulePendingStreamingInsertionIfNeeded()
@@ -2003,10 +2003,8 @@ final class DictationRuntime: @unchecked Sendable {
             guard sessionState.snapshot().sessionID == sessionID else { return nil }
             self.sessionState.reset()
             self.currentOptions = nil
-            self.target = nil
-            self.latestInsertedPreview = ""
+            self.liveTextDeliveryState.reset()
             self.snippetMatcher = nil
-            self.waitingForInsertionTarget = false
             self.liveInsertionGeneration += 1
             self.liveTranscriptUpdateCoordinator.invalidate(to: self.liveInsertionGeneration)
             self.audioProcessingCoordinator.reset()
