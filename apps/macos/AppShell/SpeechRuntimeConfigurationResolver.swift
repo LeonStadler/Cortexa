@@ -45,13 +45,14 @@ struct SpeechRuntimeConfigurationResolver {
             options: options,
             preset: enginePreset,
             runtimeMode: runtimeMode)
-        let translationMode: ASRTranslationMode = modelDescriptor.supportsTranslationToEnglish
-            ? options.translationOutput.asrTranslationMode
-            : .original
+        let effectiveOptions = SpeechRuntimeOptionProjection.resolve(
+            for: modelDescriptor,
+            translationOutput: options.translationOutput,
+            initialPrompt: options.asrInitialPrompt)
         let asrConfiguration = ASRConfig(
             languageHint: options.language.asrHint,
-            initialPrompt: options.asrInitialPrompt,
-            translationMode: translationMode,
+            initialPrompt: effectiveOptions.initialPrompt,
+            translationMode: effectiveOptions.translationMode,
             modelID: modelDescriptor.id,
             maximumRecordingDurationSeconds: modelDescriptor.maximumRecordingDurationSeconds,
             latencyProfile: latencyProfile,
@@ -82,10 +83,14 @@ struct SpeechRuntimeConfigurationResolver {
                 "Choose a supported language or explicitly select another installed model.")
         }
 
+        let effectiveOptions = SpeechRuntimeOptionProjection.resolve(
+            for: descriptor,
+            translationOutput: options.translationOutput,
+            initialPrompt: options.asrInitialPrompt)
         let configuration = ASRConfig(
             languageHint: options.language.asrHint,
-            initialPrompt: nil,
-            translationMode: .original,
+            initialPrompt: effectiveOptions.initialPrompt,
+            translationMode: effectiveOptions.translationMode,
             modelID: descriptor.id,
             latencyProfile: runtimeMode == .streaming ? .streaming : .quality)
         return SpeechRuntimeConfigurationResolution(
@@ -247,6 +252,29 @@ struct SpeechRuntimeConfigurationResolver {
     ) -> Bool {
         guard let localFileName = descriptor.localFileName else { return false }
         return availableModelFiles.contains(localFileName)
+    }
+}
+
+struct EffectiveSpeechRuntimeOptions: Equatable {
+    let initialPrompt: String?
+    let translationMode: ASRTranslationMode
+}
+
+enum SpeechRuntimeOptionProjection {
+    static func resolve(
+        for descriptor: VoiceModelDescriptor,
+        translationOutput: TranslationOutputMode,
+        initialPrompt: String?
+    ) -> EffectiveSpeechRuntimeOptions {
+        let translationMode: ASRTranslationMode
+        if descriptor.supportsTranslationToEnglish, translationOutput == .english {
+            translationMode = .toEnglish
+        } else {
+            translationMode = .original
+        }
+        return EffectiveSpeechRuntimeOptions(
+            initialPrompt: descriptor.supportsInitialPrompt ? initialPrompt : nil,
+            translationMode: translationMode)
     }
 }
 

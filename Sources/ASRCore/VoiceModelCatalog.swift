@@ -85,6 +85,12 @@ public struct VoiceModelDescriptor: Identifiable, Codable, Equatable, Sendable {
         }
     }
 
+    /// Whether this model family can apply Whisper's initial vocabulary prompt.
+    public var supportsInitialPrompt: Bool {
+        if case .whisperCpp = runtime { return true }
+        return false
+    }
+
     public func supports(languageCode: String) -> Bool {
         if languageCode == "auto" { return supportsAutomaticLanguageDetection }
         if let fixedLanguageCode = self.languageCode { return fixedLanguageCode == languageCode }

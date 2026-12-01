@@ -184,14 +184,6 @@ enum TranslationOutputMode: String, CaseIterable, Identifiable {
         }
     }
 
-    var asrTranslationMode: ASRTranslationMode {
-        switch self {
-        case .original:
-            return .original
-        case .english:
-            return .toEnglish
-        }
-    }
 }
 
 enum DictationPerformance: String, CaseIterable, Identifiable {

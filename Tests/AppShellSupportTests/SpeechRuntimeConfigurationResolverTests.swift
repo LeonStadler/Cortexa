@@ -66,6 +66,7 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
         XCTAssertEqual(result.modelDescriptor.id, "whisper.nano.en")
         XCTAssertEqual(result.asrConfiguration.translationMode, .original)
         XCTAssertEqual(result.asrConfiguration.languageHint, "en")
+        XCTAssertEqual(result.asrConfiguration.initialPrompt, "test prompt")
     }
 
     func testFluidAudioConfigurationUsesCatalogIdentityAndModeSpecificLatency() throws {
@@ -136,6 +137,25 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
         XCTAssertEqual(resolution.asrConfiguration.modelID, "parakeet.multilingual")
         XCTAssertEqual(resolution.asrConfiguration.translationMode, .original)
         XCTAssertEqual(resolution.asrConfiguration.latencyProfile, .quality)
+        XCTAssertNil(resolution.asrConfiguration.initialPrompt)
+    }
+
+    func testEveryCatalogModelProjectsOnlyItsSupportedASROptions() {
+        for descriptor in LocalVoiceModelCatalog.availableModels(includeParakeet: true) {
+            let projected = SpeechRuntimeOptionProjection.resolve(
+                for: descriptor,
+                translationOutput: .english,
+                initialPrompt: "Cortexa vocabulary")
+
+            XCTAssertEqual(
+                projected.translationMode,
+                descriptor.supportsTranslationToEnglish ? .toEnglish : .original,
+                "Unexpected translation projection for \(descriptor.id)")
+            XCTAssertEqual(
+                projected.initialPrompt,
+                descriptor.supportsInitialPrompt ? "Cortexa vocabulary" : nil,
+                "Unexpected prompt projection for \(descriptor.id)")
+        }
     }
 
     func testBootstrapConfigurationUsesStableCatalogModelIdentity() {
