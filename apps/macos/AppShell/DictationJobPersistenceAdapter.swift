@@ -69,9 +69,33 @@ struct DictationRuntimeComposition {
     let reprocessor: DictationReprocessingControlling
 }
 
+struct DictationRuntimeInfrastructure {
+    let processQueue: DispatchQueue
+    let durableJobCoordinator: DurableDictationJobCoordinator
+}
+
 enum DictationRuntimeFactory {
+    static func makeInfrastructure(storageRootDirectory: URL?) -> DictationRuntimeInfrastructure {
+        let processQueue = DispatchQueue(label: "wispr.dictation.process", qos: .userInitiated)
+        let durableJobCoordinator = DurableDictationJobCoordinator(
+            databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(
+                rootDirectory: storageRootDirectory),
+            audioJournalDirectoryURL: AppShellStoragePaths.audioJournalDirectoryURL(
+                rootDirectory: storageRootDirectory),
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: storageRootDirectory),
+            processQueue: processQueue)
+        return DictationRuntimeInfrastructure(
+            processQueue: processQueue,
+            durableJobCoordinator: durableJobCoordinator)
+    }
+
     static func make(storageRootDirectory: URL?) -> DictationRuntimeComposition {
-        let runtime = DictationRuntime(storageRootDirectory: storageRootDirectory)
+        let infrastructure = makeInfrastructure(storageRootDirectory: storageRootDirectory)
+        let runtime = DictationRuntime(
+            processQueue: infrastructure.processQueue,
+            durableJobCoordinator: infrastructure.durableJobCoordinator,
+            reprocessingOperation: nil,
+            microphonePermissionOperation: nil)
         return DictationRuntimeComposition(
             runtime: runtime,
             jobs: runtime.makeJobPersistenceAdapter(),

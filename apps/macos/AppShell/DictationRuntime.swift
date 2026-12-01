@@ -516,23 +516,31 @@ final class DictationRuntime: @unchecked Sendable {
     private let reprocessingOperation: (@Sendable (UUID) async throws -> Void)?
     private let microphonePermissionOperation: (@Sendable () async -> Bool)?
 
-    init(
+    convenience init(
         storageRootDirectory: URL? = nil,
         reprocessingOperation: (@Sendable (UUID) async throws -> Void)? = nil,
         microphonePermissionOperation: (@Sendable () async -> Bool)? = nil
     ) {
+        let infrastructure = DictationRuntimeFactory.makeInfrastructure(
+            storageRootDirectory: storageRootDirectory)
+        self.init(
+            processQueue: infrastructure.processQueue,
+            durableJobCoordinator: infrastructure.durableJobCoordinator,
+            reprocessingOperation: reprocessingOperation,
+            microphonePermissionOperation: microphonePermissionOperation)
+    }
+
+    init(
+        processQueue: DispatchQueue,
+        durableJobCoordinator: DurableDictationJobCoordinator,
+        reprocessingOperation: (@Sendable (UUID) async throws -> Void)?,
+        microphonePermissionOperation: (@Sendable () async -> Bool)?
+    ) {
         self.reprocessingOperation = reprocessingOperation
         self.microphonePermissionOperation = microphonePermissionOperation
-        let processQueue = DispatchQueue(label: "wispr.dictation.process", qos: .userInitiated)
         self.processQueue = processQueue
         insertionQueue.setSpecific(key: insertionQueueKey, value: true)
-        self.durableJobCoordinator = DurableDictationJobCoordinator(
-            databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(
-                rootDirectory: storageRootDirectory),
-            audioJournalDirectoryURL: AppShellStoragePaths.audioJournalDirectoryURL(
-                rootDirectory: storageRootDirectory),
-            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: storageRootDirectory),
-            processQueue: processQueue)
+        self.durableJobCoordinator = durableJobCoordinator
         self.audioCaptureSessionCoordinator = AudioCaptureSessionCoordinator(
             capture: AVAudioCaptureService(),
             processingQueue: processQueue,
