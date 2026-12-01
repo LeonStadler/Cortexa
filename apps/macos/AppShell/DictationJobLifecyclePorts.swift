@@ -3,10 +3,16 @@ import JobPersistence
 
 typealias DictationAudioJournalFailureHandler = (Error, UUID, UUID) -> Void
 
+struct ActiveDictationJobIdentity: Sendable {
+    let jobID: UUID
+    let attemptID: UUID
+    let sessionID: UUID
+}
+
 /// Runtime-facing job operations. This boundary keeps SQLite and filesystem
 /// coordination details out of the dictation orchestration code.
 protocol DictationSessionJobStoring: Sendable {
-    var activeJob: ActiveDurableDictationJob? { get }
+    var activeJobIdentity: ActiveDictationJobIdentity? { get }
     func begin(
         configuration: DictationConfigurationSnapshot,
         runtimeMode: DictationMode,
@@ -55,14 +61,38 @@ protocol DictationJobMaintenanceStoring: Sendable {
 }
 
 protocol DictationReprocessingJobAccessing: Sendable {
-    func openRepository() throws -> any DictationJobRepository
     var audioJournalDirectoryURL: URL { get }
     func audioJournalURL(jobID: UUID) -> URL
     func acquireAudioJournalReadLease(jobID: UUID) -> AudioJournalReadLease
     func applyAudioRetention(jobID: UUID, onFailure: (Error) -> Void)
+    func loadReprocessingSnapshot(
+        jobID: UUID
+    ) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?)
+    func beginReprocessingAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws
+    func saveReprocessingASRCheckpoint(
+        attemptID: UUID,
+        transcript: String,
+        recognizedLanguageCode: String?,
+        updatedAt: Date
+    ) throws
+    func appendReprocessingResult(
+        jobID: UUID,
+        attemptID: UUID,
+        transcript: String,
+        createdAt: Date
+    ) throws -> UUID
+    func recordReprocessingFailure(
+        job: DictationJob,
+        attemptID: UUID,
+        wasCancelled: Bool,
+        failureMessage: String?,
+        updatedAt: Date
+    ) throws
 }
 
-protocol DictationFinalizationJobAccessing: DictationSessionJobStoring, DictationAudioJournalControlling {}
+protocol DictationFinalizationJobAccessing: DictationSessionJobStoring, DictationAudioJournalControlling {
+    func loadAttempt(id: UUID) throws -> DictationProcessingAttempt
+}
 
 extension DurableDictationJobCoordinator: DictationSessionJobStoring, DictationAudioJournalControlling,
     DictationJobMaintenanceStoring, DictationReprocessingJobAccessing, DictationFinalizationJobAccessing {}

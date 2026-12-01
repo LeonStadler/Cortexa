@@ -50,11 +50,11 @@ final class FinalizeAudioCoordinator {
             checkpointStage: DictationProcessingCheckpointStage.audioReady.rawValue,
             failureMessage: nil)
 
-        guard let job = jobStore.activeJob,
+        guard let job = jobStore.activeJobIdentity,
               let asrConfiguration = asrConfigurationProvider() else {
             throw DictationRuntimeError.invalidAudioPipeline
         }
-        let attempt = try job.repository.attempt(id: job.attemptID)
+        let attempt = try jobStore.loadAttempt(id: job.attemptID)
         let journalURL = jobStore.audioJournalURL(jobID: job.jobID)
         let temporaryWAVURL = jobStore.audioJournalDirectoryURL
             .appendingPathComponent("\(job.jobID.uuidString)-\(UUID().uuidString).wav", isDirectory: false)

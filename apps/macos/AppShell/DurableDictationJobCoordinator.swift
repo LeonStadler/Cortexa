@@ -111,6 +111,86 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         }
     }
 
+    var activeJobIdentity: ActiveDictationJobIdentity? {
+        withLock {
+            guard let activeJobValue else { return nil }
+            return ActiveDictationJobIdentity(
+                jobID: activeJobValue.jobID,
+                attemptID: activeJobValue.attemptID,
+                sessionID: activeJobValue.sessionID)
+        }
+    }
+
+    func loadAttempt(id: UUID) throws -> DictationProcessingAttempt {
+        try openRepository().attempt(id: id)
+    }
+
+    func loadReprocessingSnapshot(
+        jobID: UUID
+    ) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?) {
+        let repository = try openRepository()
+        let job = try repository.job(id: jobID)
+        guard job.state != .deleting else {
+            throw JobPersistenceError.invalidData(
+                "Dieses Diktat wird gelöscht und kann nicht mehr verarbeitet werden.")
+        }
+        let attempts = try repository.listAttempts(jobID: jobID)
+        guard let sourceAttempt = attempts.max(by: { $0.updatedAt < $1.updatedAt }) else {
+            throw JobPersistenceError.invalidData("Für dieses Diktat gibt es keinen Verarbeitungssnapshot.")
+        }
+        let activeResult = try repository.resultRevisions(jobID: jobID).first(where: \.isActive)
+        return (job, sourceAttempt, activeResult)
+    }
+
+    func beginReprocessingAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws {
+        try openRepository().beginAttempt(attempt, updatedAt: updatedAt)
+    }
+
+    func saveReprocessingASRCheckpoint(
+        attemptID: UUID,
+        transcript: String,
+        recognizedLanguageCode: String?,
+        updatedAt: Date
+    ) throws {
+        try openRepository().saveASRCheckpoint(
+            attemptID: attemptID,
+            transcript: transcript,
+            recognizedLanguageCode: recognizedLanguageCode,
+            updatedAt: updatedAt)
+    }
+
+    func appendReprocessingResult(
+        jobID: UUID,
+        attemptID: UUID,
+        transcript: String,
+        createdAt: Date
+    ) throws -> UUID {
+        try openRepository().appendResultRevision(
+            jobID: jobID,
+            attemptID: attemptID,
+            transcript: transcript,
+            createdAt: createdAt).id
+    }
+
+    func recordReprocessingFailure(
+        job: DictationJob,
+        attemptID: UUID,
+        wasCancelled: Bool,
+        failureMessage: String?,
+        updatedAt: Date
+    ) throws {
+        let jobState: DictationJobState = job.activeResultRevisionID == nil
+            ? (wasCancelled ? .interrupted : .failed) : job.state
+        try openRepository().transitionJobAndAttempt(
+            jobID: job.id,
+            attemptID: attemptID,
+            jobState: jobState,
+            attemptState: wasCancelled ? .interrupted : .failed,
+            checkpointStage: nil,
+            failureMessage: wasCancelled ? nil : failureMessage,
+            updatedAt: updatedAt)
+    }
+
     var hasActiveJobOrJournal: Bool {
         withLock { activeJobValue != nil || audioJournalWriter != nil }
     }

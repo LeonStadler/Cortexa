@@ -81,8 +81,8 @@ final class DictationRuntime: @unchecked Sendable {
     private var activeReprocessTask: Task<Void, Error>? { reprocessingCoordinator.activeTask }
     private var abortInProgress = false
 
-    private var activeJobID: UUID? { sessionJobStore.activeJob?.jobID }
-    private var activeAttemptID: UUID? { sessionJobStore.activeJob?.attemptID }
+    private var activeJobID: UUID? { sessionJobStore.activeJobIdentity?.jobID }
+    private var activeAttemptID: UUID? { sessionJobStore.activeJobIdentity?.attemptID }
 
     private let audioProcessingCoordinator = DictationAudioProcessingCoordinator()
     private let sessionState = SynchronizedSessionState()

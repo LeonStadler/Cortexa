@@ -105,16 +105,9 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
 
     private func performReprocessing(jobID: UUID) async throws {
         try Task.checkCancellation()
-        let repository = try jobStore.openRepository()
-        let job = try repository.job(id: jobID)
-        guard job.state != .deleting else {
-            throw JobPersistenceError.invalidData(
-                "Dieses Diktat wird gelöscht und kann nicht mehr verarbeitet werden.")
-        }
-        let sourceAttempts = try repository.listAttempts(jobID: jobID)
-        guard let sourceAttempt = sourceAttempts.max(by: { $0.updatedAt < $1.updatedAt }) else {
-            throw JobPersistenceError.invalidData("Für dieses Diktat gibt es keinen Verarbeitungssnapshot.")
-        }
+        let snapshot = try jobStore.loadReprocessingSnapshot(jobID: jobID)
+        let job = snapshot.job
+        let sourceAttempt = snapshot.sourceAttempt
         let audioURL = jobStore.audioJournalURL(jobID: jobID)
         let temporaryWAVURL = jobStore.audioJournalDirectoryURL
             .appendingPathComponent("\(jobID.uuidString)-\(UUID().uuidString).wav", isDirectory: false)
@@ -129,7 +122,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             }
         }
 
-        let activeTranscript = try repository.resultRevisions(jobID: jobID).first(where: \.isActive)
+        let activeTranscript = snapshot.activeResult
         let savedASRTranscript = sourceAttempt.checkpointStage == DictationProcessingCheckpointStage.asrComplete.rawValue
             ? sourceAttempt.asrTranscript
             : nil
@@ -173,12 +166,12 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                     : DictationProcessingCheckpointStage.text.rawValue),
             checkpointOffset: sourceAttempt.checkpointOffset,
             failureMessage: nil)
-        try repository.beginAttempt(attempt, updatedAt: startedAt)
+        try jobStore.beginReprocessingAttempt(attempt, updatedAt: startedAt)
 
         do {
             try Task.checkCancellation()
             if canResumeTextProcessing, let savedASRTranscript {
-                try repository.saveASRCheckpoint(
+                try jobStore.saveReprocessingASRCheckpoint(
                     attemptID: attempt.id,
                     transcript: savedASRTranscript,
                     recognizedLanguageCode: sourceAttempt.recognizedLanguageCode,
@@ -218,7 +211,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                         url: temporaryWAVURL,
                         configuration: config)
                 }
-                try repository.saveASRCheckpoint(
+                try jobStore.saveReprocessingASRCheckpoint(
                     attemptID: attempt.id,
                     transcript: final.text,
                     recognizedLanguageCode: final.language ?? sourceAttempt.configuration.languageCode,
@@ -260,7 +253,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                 throw JobPersistenceError.invalidData("Die Wiederverarbeitung ergab keinen Transkripttext.")
             }
 
-            _ = try repository.appendResultRevision(
+            _ = try jobStore.appendReprocessingResult(
                 jobID: jobID,
                 attemptID: attempt.id,
                 transcript: transcript,
@@ -278,13 +271,11 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             publishProcessingOutcome(processed.outcome)
         } catch {
             let wasCancelled = error is CancellationError || Task.isCancelled
-            let jobState: DictationJobState = job.activeResultRevisionID == nil
-                ? (wasCancelled ? .interrupted : .failed) : job.state
-            try repository.transitionJobAndAttempt(
-                jobID: jobID, attemptID: attempt.id, jobState: jobState,
-                attemptState: wasCancelled ? .interrupted : .failed,
-                checkpointStage: nil,
-                failureMessage: wasCancelled ? nil : error.localizedDescription,
+            try jobStore.recordReprocessingFailure(
+                job: job,
+                attemptID: attempt.id,
+                wasCancelled: wasCancelled,
+                failureMessage: error.localizedDescription,
                 updatedAt: Date())
             if wasCancelled { throw CancellationError() }
             throw error
