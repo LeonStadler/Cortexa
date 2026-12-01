@@ -11,8 +11,8 @@ Planned Xcode target composition:
 - `MacAppState` (published UI state and composition root; feature actions delegate to focused controllers and persistence/recovery ports)
 - `AppShellPorts` (injected runtime, job-persistence, reprocessing, hotkey, and provider-secret boundaries)
 - `DictationContracts` (stable dictation configuration, result, recovery, and error types kept separate from runtime implementation)
-- `MacAppPreferencesStore`, `SessionConfigurationBuilder`, `PermissionCoordinator`, `AppLifecycleCoordinator`, `SessionEntryController`, `TranscriptHistoryController` (internal app-state support services)
-- `AIProviderController`, `SpeechModelController`, `SnippetController`, `DiagnosticsController` (feature clusters behind the published surface; all four are initialized on first use rather than during the large state initializer)
+- `MacAppPreferencesStore`, `SessionConfigurationBuilder`, `PermissionCoordinator`, `AppLifecycleCoordinator`, `SessionEntryController`, `TranscriptHistoryController` (internal app-state support services; session-entry and history controllers are initialized on first use)
+- `AIProviderController`, `SpeechModelController`, `SnippetController`, `DiagnosticsController` (feature clusters behind the published surface; initialized on first use rather than during the large state initializer)
 - `DictationRuntimeServices` (permission, focused-target, streaming insertion, final delivery helpers behind `DictationRuntime`)
 - `SettingsSearchPresentation`, `SettingsFormPages`, `SearchResultsSettingsPage` (settings search/presentation and page composition helpers)
 - links to Swift packages from `/Sources/*`

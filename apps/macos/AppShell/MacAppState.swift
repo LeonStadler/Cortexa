@@ -709,8 +709,129 @@ final class MacAppState: ObservableObject {
     private var permissionCoordinator: PermissionCoordinator!
     private var appLifecycleCoordinator: AppLifecycleCoordinator!
     private var operationalRefreshCoordinator: AppOperationalRefreshCoordinator!
-    var sessionEntryController: SessionEntryController!
-    private var transcriptHistoryController: TranscriptHistoryController!
+    lazy var sessionEntryController = SessionEntryController(
+        dictationRuntime: dictationRuntime,
+        currentStartOptions: { [weak self] in
+            self?.currentStartOptions()
+                ?? DictationStartOptions(
+                    mode: .finalize,
+                    language: .german,
+                    translationOutput: .original,
+                    performance: .auto,
+                    selectedVoiceProviderID: LocalVoiceModelCatalog.defaultProviderID,
+                    selectedVoiceModelID: LocalVoiceModelCatalog.defaultModelID,
+                    liveRewriteScope: .currentSentence,
+                    snippetRules: [],
+                    finalResultDeliveryMode: .insert,
+                    clipboardFallbackWhenNoTarget: false,
+                    simulateKeypresses: false,
+                    restoreClipboardAfterPaste: false,
+                    autoSendAfterPaste: false,
+                    muteMusicWhileDictating: false,
+                    asrInitialPrompt: nil,
+                    dictionaryTerms: [],
+                    liveContextText: nil,
+                    finalContextText: nil,
+                    aiProcessing: AIProcessingConfiguration(enabled: false, selectedModelID: nil),
+                    audioProcessing: AudioProcessingConfiguration(),
+                    soundFeedback: SoundFeedbackConfiguration()
+                )
+        },
+        refreshPermissionStates: { [weak self] in
+            self?.refreshPermissionStates()
+        },
+        dictationCapabilityAllowsDirectInsertion: { [weak self] in
+            self?.dictationCapability.allowsDirectInsertion ?? false
+        },
+        lastExternalApplication: { [weak self] in
+            self?.appLifecycleCoordinator.lastExternalApplication
+        },
+        appendAudit: { [weak self] line in
+            self?.appendAudit(line)
+        },
+        appendDiagnostic: { [weak self] line in
+            self?.appendDiagnostic(line)
+        },
+        currentRecordingStatus: { [weak self] in
+            self?.recordingStatus ?? "Idle"
+        },
+        currentSelectedLanguageRawValue: { [weak self] in
+            self?.selectedLanguage.rawValue ?? DictationLanguage.german.rawValue
+        },
+        currentPerformanceProfileRawValue: { [weak self] in
+            self?.performanceProfile.rawValue ?? DictationPerformance.auto.rawValue
+        },
+        currentDictationCapability: { [weak self] in
+            self?.dictationCapability ?? .unavailable
+        },
+        canStartDictation: { [weak self] in
+            guard let self else { return false }
+            if self.relaxDictationRequirementsForTests {
+                return true
+            }
+            return self.onboardingStore.isComplete && self.isStandardModelInstalled
+        },
+        dictationBlockedReason: { [weak self] in
+            self?.dictationBlockedReason
+        },
+        isSessionActive: { [weak self] in
+            self?.isSessionActive ?? false
+        },
+        holdToDictateEnabled: { [weak self] in
+            self?.holdToDictateEnabled ?? false
+        }
+    )
+    private lazy var transcriptHistoryController = TranscriptHistoryController(
+        historyStore: historyStore,
+        currentTranscriptHistory: { [weak self] in
+            self?.transcriptHistory ?? []
+        },
+        setTranscriptHistory: { [weak self] entries in
+            self?.transcriptHistory = entries
+        },
+        currentHistoryRetentionPolicy: { [weak self] in
+            self?.historyRetentionPolicy ?? .forever
+        },
+        deletePersistentJob: { [weak jobs = dictationJobs] id in
+            guard let jobs else {
+                throw NSError(
+                    domain: "AppShell.TranscriptHistory",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "Diktatspeicher ist nicht verfügbar."]
+                )
+            }
+            try jobs.deleteHistoryJob(id: id)
+        },
+        loadPersistentHistory: { [weak jobs = dictationJobs] in
+            guard let jobs else {
+                throw NSError(
+                    domain: "AppShell.TranscriptHistory",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "Diktatspeicher ist nicht verfügbar."]
+                )
+            }
+            return try jobs.loadCompletedHistoryEntries()
+        },
+        importLegacyHistory: { [weak jobs = dictationJobs] entries in
+            guard let jobs else {
+                throw NSError(
+                    domain: "AppShell.TranscriptHistory",
+                    code: 3,
+                    userInfo: [NSLocalizedDescriptionKey: "Diktatspeicher ist nicht verfügbar."]
+                )
+            }
+            return try jobs.importLegacyHistoryEntries(entries)
+        },
+        retireLegacyHistory: { [historyStore] in
+            try historyStore.retireLegacyHistory()
+        },
+        appendDiagnostic: { [weak self] line in
+            self?.appendDiagnostic(line)
+        },
+        appendAudit: { [weak self] line in
+            self?.appendAudit(line)
+        }
+    )
     private lazy var diagnosticsController = DiagnosticsController(
         auditLogger: auditLogger,
         debugLogger: debugLogger,
@@ -1118,130 +1239,6 @@ final class MacAppState: ObservableObject {
             }
         )
         self.appLifecycleCoordinator = lifecycleCoordinator
-
-        self.sessionEntryController = SessionEntryController(
-            dictationRuntime: self.dictationRuntime,
-            currentStartOptions: { [weak self] in
-                self?.currentStartOptions()
-                    ?? DictationStartOptions(
-                        mode: .finalize,
-                        language: .german,
-                        translationOutput: .original,
-                        performance: .auto,
-                        selectedVoiceProviderID: LocalVoiceModelCatalog.defaultProviderID,
-                        selectedVoiceModelID: LocalVoiceModelCatalog.defaultModelID,
-                        liveRewriteScope: .currentSentence,
-                        snippetRules: [],
-                        finalResultDeliveryMode: .insert,
-                        clipboardFallbackWhenNoTarget: false,
-                        simulateKeypresses: false,
-                        restoreClipboardAfterPaste: false,
-                        autoSendAfterPaste: false,
-                        muteMusicWhileDictating: false,
-                        asrInitialPrompt: nil,
-                        dictionaryTerms: [],
-                        liveContextText: nil,
-                        finalContextText: nil,
-                        aiProcessing: AIProcessingConfiguration(
-                            enabled: false, selectedModelID: nil),
-                        audioProcessing: AudioProcessingConfiguration(),
-                        soundFeedback: SoundFeedbackConfiguration()
-                    )
-            },
-            refreshPermissionStates: { [weak self] in
-                self?.refreshPermissionStates()
-            },
-            dictationCapabilityAllowsDirectInsertion: { [weak self] in
-                self?.dictationCapability.allowsDirectInsertion ?? false
-            },
-            lastExternalApplication: { lifecycleCoordinator.lastExternalApplication },
-            appendAudit: { [weak self] line in
-                self?.appendAudit(line)
-            },
-            appendDiagnostic: { [weak self] line in
-                self?.appendDiagnostic(line)
-            },
-            currentRecordingStatus: { [weak self] in
-                self?.recordingStatus ?? "Idle"
-            },
-            currentSelectedLanguageRawValue: { [weak self] in
-                self?.selectedLanguage.rawValue ?? DictationLanguage.german.rawValue
-            },
-            currentPerformanceProfileRawValue: { [weak self] in
-                self?.performanceProfile.rawValue ?? DictationPerformance.auto.rawValue
-            },
-            currentDictationCapability: { [weak self] in
-                self?.dictationCapability ?? .unavailable
-            },
-            canStartDictation: { [weak self] in
-                guard let self else { return false }
-                if self.relaxDictationRequirementsForTests {
-                    return true
-                }
-                return self.onboardingStore.isComplete && self.isStandardModelInstalled
-            },
-            dictationBlockedReason: { [weak self] in
-                self?.dictationBlockedReason
-            },
-            isSessionActive: { [weak self] in
-                self?.isSessionActive ?? false
-            },
-            holdToDictateEnabled: { [weak self] in
-                self?.holdToDictateEnabled ?? false
-            }
-        )
-
-        self.transcriptHistoryController = TranscriptHistoryController(
-            historyStore: self.historyStore,
-            currentTranscriptHistory: { [weak self] in
-                self?.transcriptHistory ?? []
-            },
-            setTranscriptHistory: { [weak self] entries in
-                self?.transcriptHistory = entries
-            },
-            currentHistoryRetentionPolicy: { [weak self] in
-                self?.historyRetentionPolicy ?? .forever
-            },
-            deletePersistentJob: { [weak jobs = self.dictationJobs] id in
-                guard let jobs else {
-                    throw NSError(
-                        domain: "AppShell.TranscriptHistory",
-                        code: 1,
-                        userInfo: [NSLocalizedDescriptionKey: "Diktatspeicher ist nicht verfügbar."]
-                    )
-                }
-                try jobs.deleteHistoryJob(id: id)
-            },
-            loadPersistentHistory: { [weak jobs = self.dictationJobs] in
-                guard let jobs else {
-                    throw NSError(
-                        domain: "AppShell.TranscriptHistory",
-                        code: 2,
-                        userInfo: [NSLocalizedDescriptionKey: "Diktatspeicher ist nicht verfügbar."]
-                    )
-                }
-                return try jobs.loadCompletedHistoryEntries()
-            },
-            importLegacyHistory: { [weak jobs = self.dictationJobs] entries in
-                guard let jobs else {
-                    throw NSError(
-                        domain: "AppShell.TranscriptHistory",
-                        code: 3,
-                        userInfo: [NSLocalizedDescriptionKey: "Diktatspeicher ist nicht verfügbar."]
-                    )
-                }
-                return try jobs.importLegacyHistoryEntries(entries)
-            },
-            retireLegacyHistory: { [historyStore = self.historyStore] in
-                try historyStore.retireLegacyHistory()
-            },
-            appendDiagnostic: { [weak self] line in
-                self?.appendDiagnostic(line)
-            },
-            appendAudit: { [weak self] line in
-                self?.appendAudit(line)
-            }
-        )
 
         refreshVoiceModelCatalog()
         if skipStartupSystemHooks {
