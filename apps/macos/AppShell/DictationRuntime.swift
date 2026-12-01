@@ -282,6 +282,34 @@ final class DictationRuntime: @unchecked Sendable {
     private lazy var finalTextUseCase = DictationFinalTextUseCase(
         sessionState: sessionState,
         textPipeline: FinalTextPipeline())
+    private lazy var sessionStartCoordinator = DictationSessionStartCoordinator(
+        operations: DictationSessionStartOperations(
+            beginDurableJob: { [weak self] sessionID, options, runtimeMode in
+                guard let self else { throw CancellationError() }
+                try self.beginDurableJob(options: options, runtimeMode: runtimeMode, sessionID: sessionID)
+            },
+            ensureStartTaskActive: { [weak self] sessionID in
+                guard let self else { throw CancellationError() }
+                try self.ensureStartTaskActive(sessionID: sessionID)
+            },
+            prepareStreamingTranscription: { [weak self] in
+                guard let self else { throw CancellationError() }
+                try self.speechEngineConfigurationCoordinator.currentEngine()
+                    .startStreamingForFileTranscription()
+            },
+            prepareAudioCapture: { [weak self] in
+                guard let self else { return }
+                await self.waitForProcessingQueue()
+                self.audioJournalStore.clearAudioJournalBuffer()
+            },
+            mutePlayback: { [weak self] in
+                self?.mediaPlaybackService.pausePlaybackForActivePlayers(
+                    publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
+            },
+            startAudioCapture: { [weak self] sessionID in
+                guard let self else { throw CancellationError() }
+                try self.startAudioCapture(sessionID: sessionID)
+            }))
     private lazy var sessionFinalizationCoordinator = DictationSessionFinalizationCoordinator(
         operations: DictationSessionFinalizationOperations(
             drainAudioCapture: { [weak self] in
@@ -985,18 +1013,10 @@ final class DictationRuntime: @unchecked Sendable {
                 }
 
                 try ensureStartTaskActive(sessionID: sessionID)
-                try beginDurableJob(options: options, runtimeMode: effectiveMode, sessionID: sessionID)
-                try ensureStartTaskActive(sessionID: sessionID)
-                try speechEngineConfigurationCoordinator.currentEngine().startStreamingForFileTranscription()
-                try ensureStartTaskActive(sessionID: sessionID)
-                await waitForProcessingQueue()
-                audioJournalStore.clearAudioJournalBuffer()
-                if options.muteMusicWhileDictating {
-                    mediaPlaybackService.pausePlaybackForActivePlayers(
-                        publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
-                }
-                try startAudioCapture(sessionID: sessionID)
-                try ensureStartTaskActive(sessionID: sessionID)
+                try await sessionStartCoordinator.start(
+                    sessionID: sessionID,
+                    options: options,
+                    runtimeMode: effectiveMode)
                 publishDebug(
                     "dictation.start.ready effectiveMode=\(effectiveMode == .streaming ? "streaming" : "finalize")"
                 )
