@@ -16,13 +16,14 @@ final class FinalTextPipelineTests: XCTestCase {
 
         let result = await FinalTextPipeline().process(
             text: "Hallo\n mein Name ist cortexa (music)",
-            locale: Locale(identifier: "de-DE"),
-            snippetMatcher: snippetMatcher,
-            aiService: AIProcessingService(providers: []),
-            configuration: configuration,
-            context: nil,
-            dictionaryTerms: [],
-            aiDisabledReason: "Final AI processing is disabled for this attempt.")
+            input: FinalTextPipelineInput(
+                locale: Locale(identifier: "de-DE"),
+                snippetMatcher: snippetMatcher,
+                aiService: AIProcessingService(providers: []),
+                configuration: configuration,
+                context: nil,
+                dictionaryTerms: [],
+                aiDisabledReason: "Final AI processing is disabled for this attempt."))
 
         XCTAssertEqual(result.transcript, "Hallo mein Name ist Cortexa")
         XCTAssertEqual(

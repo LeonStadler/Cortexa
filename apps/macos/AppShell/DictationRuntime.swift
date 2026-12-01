@@ -179,6 +179,9 @@ final class DictationRuntime: @unchecked Sendable {
         diagnosticPublisher: { [weak self] message in
             self?.publishDiagnostic(message)
         })
+    private lazy var finalTextUseCase = DictationFinalTextUseCase(
+        sessionState: sessionState,
+        textPipeline: FinalTextPipeline())
     private var snippetMatcher: DefaultSnippetMatcher?
     private var loadedConfig: ASRConfig? {
         speechEngineConfigurationCoordinator.snapshot().loadedConfig
@@ -981,28 +984,25 @@ final class DictationRuntime: @unchecked Sendable {
             await waitForInsertionQueue()
             await waitForLiveInsertionTasks()
             try ensureSessionActive(sessionID)
-            let effectiveLocale = locale(for: finalizedTranscript.languageCode) ?? runningLocale
-            let finalProcessing = await FinalTextPipeline().process(
-                text: finalizedTranscript.text,
-                locale: effectiveLocale,
-                snippetMatcher: withSessionLock { snippetMatcher },
-                aiService: try withSessionLock {
-                    guard let service = aiProcessingServiceSessionStore.service(forSessionID: sessionID) else {
-                        throw DictationRuntimeError.invalidAudioPipeline
-                    }
-                    return service
-                },
-                configuration: currentAIProcessingConfiguration(),
-                context: withSessionLock { currentOptions?.finalContextText },
-                dictionaryTerms: withSessionLock { currentOptions?.dictionaryTerms ?? [] },
-                aiDisabledReason: "Final AI processing is skipped while live insertion is active.")
-            try ensureSessionActive(sessionID)
-            let finalText = finalProcessing.transcript
-            guard handleSessionEvent(
-                .finalSegment(sessionID: sessionID, text: finalText),
-                forSessionID: sessionID) == .applied else {
-                throw DictationRuntimeError.sessionFinalizationInterrupted
+            let finalTextRequest = try withSessionLock { () throws -> DictationFinalTextRequest in
+                guard let options = currentOptions,
+                      let service = aiProcessingServiceSessionStore.service(forSessionID: sessionID) else {
+                    throw DictationRuntimeError.invalidAudioPipeline
+                }
+                return DictationFinalTextRequest(
+                    fallbackLocale: runningLocale,
+                    snippetMatcher: snippetMatcher,
+                    aiService: service,
+                    configuration: options.aiProcessing,
+                    context: options.finalContextText,
+                    dictionaryTerms: options.dictionaryTerms,
+                    aiDisabledReason: "Final AI processing is skipped while live insertion is active.")
             }
+            let finalProcessing = try await finalTextUseCase.process(
+                sessionID: sessionID,
+                transcript: finalizedTranscript,
+                request: finalTextRequest)
+            let finalText = finalProcessing.transcript
 
             if shouldDiscardTranscript(finalText) {
                 try discardDurableJob(sessionID: sessionID)
@@ -1024,10 +1024,10 @@ final class DictationRuntime: @unchecked Sendable {
             finishSessionDelivery(deliveryOutcome, sessionID: sessionID)
 
             publishTranscript(finalText)
-            emitProcessingDiagnosticIfNeeded(finalProcessing.outcome, stage: .final)
+            emitProcessingDiagnosticIfNeeded(finalProcessing.processingOutcome, stage: .final)
             let finalEventMetadata = withSessionLock {
                 (
-                    languageCode: finalizedTranscript.languageCode,
+                    languageCode: finalProcessing.languageCode,
                     mode: currentOptions?.mode ?? .finalize
                 )
             }
@@ -1113,8 +1113,8 @@ final class DictationRuntime: @unchecked Sendable {
     func openAccessibilitySettings() {
         guard
             let url = URL(
-                string:
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            )
         else { return }
         NSWorkspace.shared.open(url)
     }
@@ -1844,17 +1844,6 @@ final class DictationRuntime: @unchecked Sendable {
             }
         default:
             break
-        }
-    }
-
-    private func locale(for languageCode: String) -> Locale? {
-        switch languageCode {
-        case "de":
-            return Locale(identifier: "de_DE")
-        case "en":
-            return Locale(identifier: "en_US")
-        default:
-            return nil
         }
     }
 

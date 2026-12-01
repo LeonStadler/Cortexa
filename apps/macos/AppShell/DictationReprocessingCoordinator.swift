@@ -232,13 +232,14 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             let aiSettings = try reprocessingAIConfiguration(snapshot)
             let processed = await FinalTextPipeline().process(
                 text: transcript,
-                locale: locale,
-                snippetMatcher: snippetMatcher,
-                aiService: try aiServiceProvider(),
-                configuration: aiSettings,
-                context: snapshot.finalPromptContext,
-                dictionaryTerms: snapshot.dictionaryTerms,
-                aiDisabledReason: "Final AI processing is disabled in the saved attempt settings.")
+                input: FinalTextPipelineInput(
+                    locale: locale,
+                    snippetMatcher: snippetMatcher,
+                    aiService: try aiServiceProvider(),
+                    configuration: aiSettings,
+                    context: snapshot.finalPromptContext,
+                    dictionaryTerms: snapshot.dictionaryTerms,
+                    aiDisabledReason: "Final AI processing is disabled in the saved attempt settings."))
             try Task.checkCancellation()
             transcript = processed.transcript
             guard !transcript.isEmpty else {
