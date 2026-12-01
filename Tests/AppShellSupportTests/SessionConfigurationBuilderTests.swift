@@ -179,6 +179,42 @@ final class SessionConfigurationBuilderTests: XCTestCase {
         XCTAssertEqual(result.finalContextText, "Longer final context")
     }
 
+    @MainActor
+    func testInputFactoryCapturesContextSynchronouslyWithModeSpecificLimits() {
+        let cases: [(ContextAwarenessMode, [Int], String?, String?)] = [
+            (.off, [], nil, nil),
+            (.liveOnly, [220], "context-220", nil),
+            (.finalOnly, [600], nil, "context-600"),
+            (.liveAndFinal, [220, 600], "context-220", "context-600")
+        ]
+
+        for (mode, expectedLimits, expectedLiveContext, expectedFinalContext) in cases {
+            var events: [String] = []
+            let input = SessionConfigurationInputFactory().make(
+                from: makeSettingsSnapshot(contextAwarenessMode: mode),
+                focusedContextText: { maxLength in
+                    events.append("context-\(maxLength)")
+                    return "context-\(maxLength)"
+                },
+                dictionaryHintPrompt: {
+                    events.append("dictionary-prompt")
+                    return "Preferred terms: Cortexa"
+                })
+
+            let expectedEvents = expectedLimits.map { "context-\($0)" } + ["dictionary-prompt"]
+            XCTAssertEqual(events, expectedEvents, "mode=\(mode)")
+            XCTAssertEqual(input.liveContextText, expectedLiveContext, "mode=\(mode)")
+            XCTAssertEqual(input.finalContextText, expectedFinalContext, "mode=\(mode)")
+            XCTAssertEqual(input.asrInitialPrompt, "Preferred terms: Cortexa")
+            XCTAssertEqual(input.dictionaryTerms, ["Cortexa", "Cortexa Docs"])
+            XCTAssertTrue(input.streamingEnabled)
+            XCTAssertEqual(input.selectedLanguage, .german)
+            XCTAssertEqual(input.selectedVoiceProviderID, LocalVoiceModelCatalog.defaultProviderID)
+            XCTAssertEqual(input.selectedVoiceModelID, LocalVoiceModelCatalog.defaultModelID)
+            XCTAssertEqual(input.finalResultDeliveryMode, .insert)
+        }
+    }
+
     private func makeInput(
         streamingEnabled: Bool = true,
         selectedLanguage: DictationLanguage = .german,
@@ -243,6 +279,38 @@ final class SessionConfigurationBuilderTests: XCTestCase {
                 enabled: false,
                 volume: 0
             )
+        )
+    }
+
+    private func makeSettingsSnapshot(
+        contextAwarenessMode: ContextAwarenessMode
+    ) -> SessionConfigurationSettingsSnapshot {
+        SessionConfigurationSettingsSnapshot(
+            streamingEnabled: true,
+            selectedLanguage: .german,
+            translationOutputMode: .original,
+            performanceProfile: .auto,
+            selectedVoiceProviderID: LocalVoiceModelCatalog.defaultProviderID,
+            selectedVoiceModelID: LocalVoiceModelCatalog.defaultModelID,
+            voiceLanguageOverrides: [],
+            voiceModels: [],
+            installedVoiceModelFileNames: [],
+            liveRewriteScope: .currentSentence,
+            snippetRules: [],
+            finalResultDeliveryMode: .insert,
+            clipboardFallbackWhenNoTarget: false,
+            simulateKeypresses: false,
+            restoreClipboardAfterPaste: false,
+            autoSendAfterPaste: false,
+            muteMusicWhileDictating: false,
+            dictionaryTerms: [
+                DictionaryTerm(term: "Cortexa", category: .companyJargon, source: .manual),
+                DictionaryTerm(term: "Cortexa Docs", category: .custom, source: .manual)
+            ],
+            contextAwarenessMode: contextAwarenessMode,
+            aiProcessing: AIProcessingConfiguration(enabled: false, selectedModelID: nil),
+            audioProcessing: AudioProcessingConfiguration(),
+            soundFeedback: SoundFeedbackConfiguration()
         )
     }
 }

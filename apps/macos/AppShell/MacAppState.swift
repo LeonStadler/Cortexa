@@ -1336,16 +1336,7 @@ final class MacAppState: ObservableObject {
     }
 
     private func sessionConfigurationInput() -> SessionConfigurationInput {
-        let liveContextText =
-            contextAwarenessMode.appliesToLive
-            ? bestEffortFocusedContextText(maxLength: 220)
-            : nil
-        let finalContextText =
-            contextAwarenessMode.appliesToFinal
-            ? bestEffortFocusedContextText(maxLength: 600)
-            : nil
-
-        return SessionConfigurationInput(
+        let settings = SessionConfigurationSettingsSnapshot(
             streamingEnabled: streamingEnabled,
             selectedLanguage: selectedLanguage,
             translationOutputMode: translationOutputMode,
@@ -1363,13 +1354,19 @@ final class MacAppState: ObservableObject {
             restoreClipboardAfterPaste: restoreClipboardAfterPaste,
             autoSendAfterPaste: autoSendAfterPaste,
             muteMusicWhileDictating: muteMusicWhileDictating,
-            asrInitialPrompt: buildDictionaryHintPrompt(),
-            dictionaryTerms: dictionaryTerms.map(\.term),
-            liveContextText: liveContextText,
-            finalContextText: finalContextText,
+            dictionaryTerms: dictionaryTerms,
+            contextAwarenessMode: contextAwarenessMode,
             aiProcessing: aiProcessingConfiguration,
             audioProcessing: audioProcessingConfiguration,
             soundFeedback: soundFeedbackConfiguration
+        )
+
+        return SessionConfigurationInputFactory().make(
+            from: settings,
+            focusedContextText: { maxLength in
+                self.bestEffortFocusedContextText(maxLength: maxLength)
+            },
+            dictionaryHintPrompt: { self.buildDictionaryHintPrompt() }
         )
     }
 
