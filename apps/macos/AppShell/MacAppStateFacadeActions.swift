@@ -134,6 +134,10 @@ extension MacAppState {
         aiProviderController.saveSelectedRemoteProviderAPIKey()
     }
 
+    func removeSelectedRemoteProviderAPIKey() {
+        aiProviderController.removeSelectedRemoteProviderAPIKey()
+    }
+
     func saveSelectedRemoteProvider() {
         aiProviderController.saveSelectedRemoteProvider()
     }

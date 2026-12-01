@@ -61,8 +61,7 @@ protocol GlobalHotkeyRegistering: AnyObject {
     ) -> Bool
 }
 
-protocol AIRemoteProviderSecretStoring: AnyObject {
+protocol AIRemoteProviderSecretStoring: AnyObject, AIRemoteProviderCredentialProviding {
     func saveAPIKey(_ key: String, providerID: String) throws
-    func loadAPIKey(providerID: String) -> String?
     func removeAPIKey(providerID: String)
 }

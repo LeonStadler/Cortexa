@@ -84,9 +84,13 @@
                     AIRemoteModel(id: "openai/gpt-4o-mini", displayName: "GPT-4o Mini")
                 ]
             )
+            let credentials = TestRemoteProviderCredentialStore(apiKey: "test-key")
             let provider = OpenAICompatibleRemoteTextProcessor(
-                configuration: configuration, apiKey: "test-key", session: session)
+                configuration: configuration,
+                credentialProvider: credentials,
+                session: session)
             let model = try XCTUnwrap(provider.models().first)
+            XCTAssertEqual(credentials.loadCount, 0)
 
             let result = try await provider.process(
                 AIProcessingRequest(
@@ -111,6 +115,7 @@
             )
 
             XCTAssertEqual(result, "Polished remote text")
+            XCTAssertEqual(credentials.loadCount, 1)
         }
 
         func testRemoteModelDecodingDefaultsToQuickSettingsEligible() throws {
@@ -174,6 +179,35 @@
         }
 
         override func stopLoading() {}
+    }
+
+    private final class TestRemoteProviderCredentialStore: AIRemoteProviderCredentialProviding,
+        @unchecked Sendable
+    {
+        private let apiKey: String
+        private let lock = NSLock()
+        private var storedLoadCount = 0
+
+        var loadCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return storedLoadCount
+        }
+
+        func hasAPIKey(providerID: String) -> Bool {
+            !apiKey.isEmpty
+        }
+
+        init(apiKey: String) {
+            self.apiKey = apiKey
+        }
+
+        func loadAPIKey(providerID: String) -> String? {
+            lock.lock()
+            defer { lock.unlock() }
+            storedLoadCount += 1
+            return apiKey
+        }
     }
 
     private struct RequestBody: Decodable {

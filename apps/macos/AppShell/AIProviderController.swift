@@ -65,10 +65,7 @@ final class AIProviderController {
     }
 
     func selectedRemoteProviderDidChange() {
-        let apiKey = currentSelectedRemoteProviderID().flatMap {
-            aiRemoteProviderSecretStore.loadAPIKey(providerID: $0)
-        } ?? ""
-        setRemoteProviderAPIKeyDraft(apiKey)
+        setRemoteProviderAPIKeyDraft("")
     }
 
     func selectedAIModelDidChange() {
@@ -124,19 +121,28 @@ final class AIProviderController {
             in: .whitespacesAndNewlines)
 
         if trimmed.isEmpty {
-            aiRemoteProviderSecretStore.removeAPIKey(providerID: selectedRemoteProviderID)
-            appendDiagnostic("API-Key für den gewählten Anbieter entfernt.")
-        } else {
-            do {
-                try aiRemoteProviderSecretStore.saveAPIKey(trimmed, providerID: selectedRemoteProviderID)
-                appendDiagnostic("API-Key für den gewählten Anbieter im Keychain gespeichert.")
-            } catch {
-                appendDiagnostic(
-                    "API-Key konnte nicht gespeichert werden: \(error.localizedDescription)")
-            }
+            appendDiagnostic("Kein neuer API-Key eingegeben; ein gespeicherter Schlüssel bleibt unverändert.")
+            return
         }
 
+        do {
+            try aiRemoteProviderSecretStore.saveAPIKey(trimmed, providerID: selectedRemoteProviderID)
+            setRemoteProviderAPIKeyDraft("")
+            appendDiagnostic("API-Key für den gewählten Anbieter im Keychain gespeichert.")
+        } catch {
+            appendDiagnostic(
+                "API-Key konnte nicht gespeichert werden: \(error.localizedDescription)")
+            return
+        }
         rebuildAIProcessingStack(reason: "remote-provider-api-key")
+    }
+
+    func removeSelectedRemoteProviderAPIKey() {
+        guard let selectedRemoteProviderID = currentSelectedRemoteProviderID() else { return }
+        aiRemoteProviderSecretStore.removeAPIKey(providerID: selectedRemoteProviderID)
+        setRemoteProviderAPIKeyDraft("")
+        appendDiagnostic("API-Key für den gewählten Anbieter entfernt.")
+        rebuildAIProcessingStack(reason: "remote-provider-api-key-removed")
     }
 
     func saveSelectedRemoteProvider() {
@@ -144,9 +150,9 @@ final class AIProviderController {
 
         saveSelectedRemoteProviderAPIKey()
 
-        let trimmedAPIKey = currentRemoteProviderAPIKeyDraft().trimmingCharacters(
-            in: .whitespacesAndNewlines)
-        if selectedRemoteProvider.requiresAPIKey && trimmedAPIKey.isEmpty {
+        if selectedRemoteProvider.requiresAPIKey,
+            !aiRemoteProviderSecretStore.hasAPIKey(providerID: selectedRemoteProvider.id)
+        {
             appendDiagnostic(
                 "Anbieter gespeichert. Hinterlege einen API-Key, um den Modellkatalog zu laden.")
             return
@@ -264,15 +270,15 @@ final class AIProviderController {
         var providers: [any AITextProcessingProviding] = [AppleFoundationTextProcessor()]
 
         for provider in currentRemoteProviders() where provider.isEnabled {
-            let apiKey = aiRemoteProviderSecretStore.loadAPIKey(providerID: provider.id) ?? ""
             if provider.requiresAPIKey,
-                apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                !aiRemoteProviderSecretStore.hasAPIKey(providerID: provider.id)
             {
                 continue
             }
-
             providers.append(
-                OpenAICompatibleRemoteTextProcessor(configuration: provider, apiKey: apiKey))
+                OpenAICompatibleRemoteTextProcessor(
+                    configuration: provider,
+                    credentialProvider: aiRemoteProviderSecretStore))
         }
 
         return providers

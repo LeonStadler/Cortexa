@@ -56,7 +56,8 @@ final class DictationRuntime: @unchecked Sendable {
         publishDebug: { [weak self] message in
             self?.publishDebug(message)
         })
-    private var aiProcessingService = AIProcessingService()
+    private let aiProcessingServiceSessionStore = AIProcessingServiceSessionStore(
+        initialService: AIProcessingService())
     private let soundFeedbackPlayer = SoundFeedbackPlayer()
     private let sessionLock = NSLock()
     private let permissionService = RuntimePermissionService()
@@ -142,7 +143,7 @@ final class DictationRuntime: @unchecked Sendable {
         textProcessor: textProcessor,
         aiServiceProvider: { [weak self] in
             guard let self else { throw DictationRuntimeError.invalidAudioPipeline }
-            return self.withSessionLock { self.aiProcessingService }
+            return self.aiProcessingServiceSessionStore.configured()
         },
         publishFinalTranscript: { [weak self] event in
             self?.publishFinalTranscript(event)
@@ -277,7 +278,7 @@ final class DictationRuntime: @unchecked Sendable {
         guard withSessionLock({ sessionState.snapshot().sessionID == sessionID }) else {
             throw DictationRuntimeError.invalidAudioPipeline
         }
-        let configuration = try makeConfigurationSnapshot(options: options)
+        let configuration = try makeConfigurationSnapshot(options: options, sessionID: sessionID)
         let jobID = try withSessionLock {
             guard sessionState.snapshot().sessionID == sessionID,
                   !sessionCleanupGate.isActive,
@@ -294,7 +295,8 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func makeConfigurationSnapshot(
-        options: DictationStartOptions
+        options: DictationStartOptions,
+        sessionID: UUID
     ) throws -> DictationConfigurationSnapshot {
         guard let config = withSessionLock({ loadedConfig }) else {
             throw ASREngineError.modelNotLoaded
@@ -302,7 +304,10 @@ final class DictationRuntime: @unchecked Sendable {
         let descriptor = LocalVoiceModelCatalog.model(
             id: options.selectedVoiceModelID,
             includeParakeet: true)
-        let aiModel = aiProcessingService.catalog().model(
+        guard let aiService = aiProcessingServiceSessionStore.service(forSessionID: sessionID) else {
+            throw DictationRuntimeError.invalidAudioPipeline
+        }
+        let aiModel = aiService.catalog().model(
             id: options.aiProcessing.selectedModelID)
         let modelRevision = NativeVoiceModelBundle.all.first(where: {
                 $0.modelID == options.selectedVoiceModelID
@@ -927,7 +932,11 @@ final class DictationRuntime: @unchecked Sendable {
             }
             let sessionID = UUID()
             let mode: SessionMode = options.mode == .streaming ? .streamingInsert : .finalizeInsert
+            guard aiProcessingServiceSessionStore.beginSession(id: sessionID) else {
+                return ("Eine vorherige AI-Verarbeitungssitzung wird noch abgeschlossen.", nil, nil, nil)
+            }
             guard sessionState.handle(.startRequested(sessionID: sessionID, mode: mode)) == .applied else {
+                _ = aiProcessingServiceSessionStore.endSession(id: sessionID)
                 return ("Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden.", nil, nil, nil)
             }
             invalidateASRCallbacks()
@@ -977,7 +986,12 @@ final class DictationRuntime: @unchecked Sendable {
                 text: finalizedTranscript.text,
                 locale: effectiveLocale,
                 snippetMatcher: withSessionLock { snippetMatcher },
-                aiService: withSessionLock { aiProcessingService },
+                aiService: try withSessionLock {
+                    guard let service = aiProcessingServiceSessionStore.service(forSessionID: sessionID) else {
+                        throw DictationRuntimeError.invalidAudioPipeline
+                    }
+                    return service
+                },
                 configuration: currentAIProcessingConfiguration(),
                 context: withSessionLock { currentOptions?.finalContextText },
                 dictionaryTerms: withSessionLock { currentOptions?.dictionaryTerms ?? [] },
@@ -1102,9 +1116,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func setAIProcessingService(_ service: AIProcessingService) {
-        withSessionLock {
-            aiProcessingService = service
-        }
+        aiProcessingServiceSessionStore.updateConfiguredService(service)
     }
 
     private func handlePartialText(_ partial: PartialTranscript, sessionID: UUID) {
@@ -1615,7 +1627,18 @@ final class DictationRuntime: @unchecked Sendable {
                     ?? AIProcessingConfiguration(enabled: false, selectedModelID: nil),
                 currentOptions?.liveContextText,
                 currentOptions?.dictionaryTerms ?? [],
-                aiProcessingService)
+                sessionState.snapshot().sessionID.flatMap {
+                    aiProcessingServiceSessionStore.service(forSessionID: $0)
+                })
+        }
+        guard let processingService else {
+            if isLiveInsertionGenerationCurrent(liveRequest.generation) {
+                publishDiagnostic("AI-Verarbeitungssnapshot für die aktive Session fehlt.")
+            }
+            return LiveInsertionResult(
+                generation: liveRequest.generation,
+                sequence: liveRequest.sequence,
+                text: liveRequest.text)
         }
         let outcome = await LiveTextPipeline().process(
             text: liveRequest.text,
@@ -1864,9 +1887,11 @@ final class DictationRuntime: @unchecked Sendable {
             return (pendingTask, liveInsertionGeneration)
         }
         guard let tasksToCancel else {
+            _ = aiProcessingServiceSessionStore.endSession(id: sessionID)
             _ = sessionCleanupGate.release(sessionID: sessionID)
             return false
         }
+        _ = aiProcessingServiceSessionStore.endSession(id: sessionID)
         liveAIResilienceCoordinator.reset()
         Task { _ = await startTaskCoordinator.cancelTask(for: sessionID) }
         tasksToCancel.0?.cancel()

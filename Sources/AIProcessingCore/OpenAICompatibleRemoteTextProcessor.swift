@@ -5,17 +5,17 @@ public struct OpenAICompatibleRemoteTextProcessor: AITextProcessingProviding {
     public let providerKind: AIProviderKind = .remoteAPI
 
     private let configuration: AIRemoteProviderConfiguration
-    private let apiKey: String
+    private let credentialProvider: any AIRemoteProviderCredentialProviding
     private let session: URLSession
 
     public init(
         configuration: AIRemoteProviderConfiguration,
-        apiKey: String,
+        credentialProvider: any AIRemoteProviderCredentialProviding,
         session: URLSession = .shared
     ) {
         self.providerID = configuration.id
         self.configuration = configuration
-        self.apiKey = apiKey
+        self.credentialProvider = credentialProvider
         self.session = session
     }
 
@@ -39,6 +39,13 @@ public struct OpenAICompatibleRemoteTextProcessor: AITextProcessingProviding {
         var urlRequest = URLRequest(url: endpoint)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let apiKey = credentialProvider.loadAPIKey(providerID: providerID) ?? ""
+        if configuration.requiresAPIKey,
+            apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            throw AIProcessingError.providerUnavailable(
+                "API key for remote provider \(configuration.displayName) is not available in Keychain.")
+        }
         Self.applyAuthentication(to: &urlRequest, apiKey: apiKey)
 
         if configuration.preset.supportsOpenRouterHeaders {

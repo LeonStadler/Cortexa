@@ -6,7 +6,7 @@ import XCTest
 
 @MainActor
 final class AIProviderControllerTests: XCTestCase {
-    func testSelectedRemoteProviderDidChangeLoadsStoredAPIKeyDraft() {
+    func testSelectedRemoteProviderChangeDoesNotLoadStoredAPIKey() {
         let state = AIProviderControllerState()
         let secretStore = AppShellTestSecretStore()
         let provider = AIRemoteProviderConfiguration.template(for: .openAI)
@@ -18,7 +18,8 @@ final class AIProviderControllerTests: XCTestCase {
 
         controller.selectedRemoteProviderDidChange()
 
-        XCTAssertEqual(state.remoteProviderAPIKeyDraft, "stored-key")
+        XCTAssertEqual(state.remoteProviderAPIKeyDraft, "")
+        XCTAssertTrue(secretStore.loadCalls.isEmpty)
     }
 
     func testAddRemoteProviderSelectsNewProviderAndKeepsItDisabled() {
@@ -49,6 +50,10 @@ final class AIProviderControllerTests: XCTestCase {
 
         state.remoteProviderAPIKeyDraft = ""
         controller.saveSelectedRemoteProviderAPIKey()
+        XCTAssertEqual(secretStore.keys[provider.id], "fresh-key")
+        XCTAssertTrue(secretStore.removeCalls.isEmpty)
+
+        controller.removeSelectedRemoteProviderAPIKey()
         XCTAssertNil(secretStore.keys[provider.id])
         XCTAssertEqual(secretStore.removeCalls.last, provider.id)
     }
@@ -97,6 +102,27 @@ final class AIProviderControllerTests: XCTestCase {
 
         XCTAssertEqual(state.selectedAIModelID, initialSelection)
         XCTAssertTrue(state.aiModels.contains(where: { $0.id == state.selectedAIModelID }))
+    }
+
+    func testRemoteProviderCatalogStillRequiresAStoredKeyWithoutLoadingItsValue() {
+        let state = AIProviderControllerState()
+        var provider = AIRemoteProviderConfiguration.template(for: .openAI)
+        provider.isEnabled = true
+        provider.discoveredModels = [AIRemoteModel(id: "gpt-test", displayName: "Test model")]
+        state.remoteProviders = [provider]
+        let secretStore = AppShellTestSecretStore()
+        let controller = makeController(state: state, secretStore: secretStore)
+
+        controller.selectedAIModelDidChange()
+
+        XCTAssertFalse(state.aiModels.contains(where: { $0.providerID == provider.id }))
+        XCTAssertTrue(secretStore.loadCalls.isEmpty)
+
+        secretStore.keys[provider.id] = "stored-key"
+        controller.selectedAIModelDidChange()
+
+        XCTAssertTrue(state.aiModels.contains(where: { $0.providerID == provider.id }))
+        XCTAssertTrue(secretStore.loadCalls.isEmpty)
     }
 
     private func makeController(

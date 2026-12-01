@@ -1000,11 +1000,6 @@ final class MacAppState: ObservableObject {
         self.debugLogger = AuditLogger(
             fileURL: AppShellStoragePaths.debugLogStorageURL(rootDirectory: storageRootDirectory)
         )
-        self.remoteProviderAPIKeyDraft =
-            preferences.selectedRemoteProviderID.flatMap {
-                aiRemoteProviderSecretStore.loadAPIKey(providerID: $0)
-            } ?? ""
-
         refreshVoiceModelCatalog()
         if skipStartupSystemHooks {
             onboardingStore.markComplete()

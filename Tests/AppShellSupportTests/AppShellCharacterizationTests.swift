@@ -295,7 +295,7 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertEqual(openCount, 2)
     }
 
-    func testRemoteProviderSelectionLoadsKeyDraftAndSupportsInPlaceEditing() {
+    func testRemoteProviderSelectionKeepsStoredKeyOutOfTheDraftAndSupportsInPlaceEditing() {
         let provider = AIRemoteProviderConfiguration.template(for: .openAI)
         let secretStore = StubSecretStore()
         secretStore.keys[provider.id] = "stored-key"
@@ -304,13 +304,15 @@ final class AppShellCharacterizationTests: XCTestCase {
         state.remoteProviders = [provider]
         state.selectedRemoteProviderID = provider.id
 
-        XCTAssertEqual(state.remoteProviderAPIKeyDraft, "stored-key")
+        XCTAssertEqual(state.remoteProviderAPIKeyDraft, "")
+        XCTAssertEqual(secretStore.loadCalls, [])
+        XCTAssertEqual(secretStore.keys[provider.id], "stored-key")
 
         state.updateSelectedRemoteProvider { $0.displayName = "Renamed API" }
         XCTAssertEqual(state.remoteProviders.first?.displayName, "Renamed API")
     }
 
-    func testSavingSelectedRemoteProviderAPIKeyPersistsAndBlankInputClearsIt() {
+    func testSavingSelectedRemoteProviderAPIKeyPersistsAndBlankInputKeepsIt() {
         let provider = AIRemoteProviderConfiguration.template(for: .openAI)
         let secretStore = StubSecretStore()
         let state = makeState(secretStore: secretStore)
@@ -325,6 +327,11 @@ final class AppShellCharacterizationTests: XCTestCase {
 
         state.remoteProviderAPIKeyDraft = ""
         state.saveSelectedRemoteProviderAPIKey()
+
+        XCTAssertTrue(secretStore.removeCalls.isEmpty)
+        XCTAssertEqual(secretStore.keys[provider.id], "fresh-key")
+
+        state.removeSelectedRemoteProviderAPIKey()
 
         XCTAssertEqual(secretStore.removeCalls.last, provider.id)
         XCTAssertNil(secretStore.keys[provider.id])
@@ -673,10 +680,16 @@ private final class StubDictationRuntime: DictationRuntimeControlling, Dictation
     }
 }
 
-private final class StubSecretStore: AIRemoteProviderSecretStoring {
+private final class StubSecretStore: AIRemoteProviderSecretStoring, @unchecked Sendable {
     var keys: [String: String] = [:]
     private(set) var saveCalls: [(providerID: String, key: String)] = []
     private(set) var removeCalls: [String] = []
+    private(set) var loadCalls: [String] = []
+
+    func hasAPIKey(providerID: String) -> Bool {
+        guard let key = keys[providerID] else { return false }
+        return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     func saveAPIKey(_ key: String, providerID: String) throws {
         keys[providerID] = key
@@ -684,7 +697,8 @@ private final class StubSecretStore: AIRemoteProviderSecretStoring {
     }
 
     func loadAPIKey(providerID: String) -> String? {
-        keys[providerID]
+        loadCalls.append(providerID)
+        return keys[providerID]
     }
 
     func removeAPIKey(providerID: String) {

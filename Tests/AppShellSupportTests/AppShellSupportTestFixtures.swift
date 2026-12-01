@@ -177,11 +177,17 @@ final class AppShellTestHistoryStore: TranscriptHistoryStoring {
     }
 }
 
-final class AppShellTestSecretStore: AIRemoteProviderSecretStoring {
+final class AppShellTestSecretStore: AIRemoteProviderSecretStoring, @unchecked Sendable {
     var keys: [String: String] = [:]
     var saveError: Error?
     private(set) var saveCalls: [(providerID: String, key: String)] = []
     private(set) var removeCalls: [String] = []
+    private(set) var loadCalls: [String] = []
+
+    func hasAPIKey(providerID: String) -> Bool {
+        guard let key = keys[providerID] else { return false }
+        return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     func saveAPIKey(_ key: String, providerID: String) throws {
         if let saveError {
@@ -192,7 +198,8 @@ final class AppShellTestSecretStore: AIRemoteProviderSecretStoring {
     }
 
     func loadAPIKey(providerID: String) -> String? {
-        keys[providerID]
+        loadCalls.append(providerID)
+        return keys[providerID]
     }
 
     func removeAPIKey(providerID: String) {
