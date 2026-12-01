@@ -10,25 +10,6 @@ import XCTest
 
 @MainActor
 final class DictationRuntimeServicesTests: XCTestCase {
-    func testLiveTextDeliveryStateSnapshotsWaitingPreviewTogetherAndResets() {
-        var state = LiveTextDeliveryState()
-
-        state.setTarget(nil, waiting: true)
-        state.setLatestPreview("Bisheriger Text")
-
-        let waitingSnapshot = state.snapshot()
-        XCTAssertNil(waitingSnapshot.target)
-        XCTAssertTrue(waitingSnapshot.isWaitingForTarget)
-        XCTAssertEqual(waitingSnapshot.latestPreview, "Bisheriger Text")
-
-        state.reset()
-
-        let resetSnapshot = state.snapshot()
-        XCTAssertNil(resetSnapshot.target)
-        XCTAssertFalse(resetSnapshot.isWaitingForTarget)
-        XCTAssertTrue(resetSnapshot.latestPreview.isEmpty)
-    }
-
     func testLiveAIResilienceCoordinatorKeepsCooldownAndDiagnosticPolicy() {
         let coordinator = LiveAIResilienceCoordinator()
         let now = Date(timeIntervalSince1970: 1_000)
