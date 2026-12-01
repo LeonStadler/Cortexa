@@ -10,6 +10,34 @@ import XCTest
 
 @MainActor
 final class DictationRuntimeServicesTests: XCTestCase {
+    func testLiveAIResilienceCoordinatorKeepsCooldownAndDiagnosticPolicy() {
+        let coordinator = LiveAIResilienceCoordinator()
+        let now = Date(timeIntervalSince1970: 1_000)
+        let failure = AIProcessingOutcome.failedFallback(
+            text: "Rohtext",
+            modelID: "remote-model",
+            reason: "network timeout"
+        )
+
+        XCTAssertTrue(coordinator.shouldAttemptLiveProcessing(at: now))
+        coordinator.recordLiveOutcome(failure, at: now)
+        XCTAssertFalse(coordinator.shouldAttemptLiveProcessing(at: now.addingTimeInterval(7)))
+        XCTAssertTrue(coordinator.shouldAttemptLiveProcessing(at: now.addingTimeInterval(8)))
+
+        XCTAssertTrue(coordinator.shouldEmitLiveFailureDiagnostic(message: "timeout", at: now))
+        XCTAssertFalse(coordinator.shouldEmitLiveFailureDiagnostic(
+            message: "timeout", at: now.addingTimeInterval(11)))
+        XCTAssertTrue(coordinator.shouldEmitLiveFailureDiagnostic(
+            message: "timeout", at: now.addingTimeInterval(12)))
+        XCTAssertTrue(coordinator.shouldEmitLiveFailureDiagnostic(
+            message: "different failure", at: now.addingTimeInterval(12)))
+
+        coordinator.reset()
+
+        XCTAssertTrue(coordinator.shouldAttemptLiveProcessing(at: now))
+        XCTAssertTrue(coordinator.shouldEmitLiveFailureDiagnostic(message: "timeout", at: now))
+    }
+
     func testAudioProcessingCoordinatorOwnsActivityAndPreprocessingLifecycle() {
         let coordinator = DictationAudioProcessingCoordinator()
         let configuration = AudioProcessingConfiguration(

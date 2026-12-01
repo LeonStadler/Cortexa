@@ -189,7 +189,7 @@ final class DictationRuntime: @unchecked Sendable {
     /// A single worker consumes the newest pending update; it never blocks audio callbacks.
     private var runtimeUnloadTask: Task<Void, Never>?
     private var lastRecoverableInsertDiagnosticAt: Date?
-    private var liveAIProcessingCooldownUntil: Date?
+    private let liveAIResilienceCoordinator = LiveAIResilienceCoordinator()
     private var liveInsertionGeneration: UInt64 = 0
     private var latestLiveInsertionVersion: LiveInsertionVersion?
     private var liveInsertionSubmissionTask: Task<Void, Never>?
@@ -209,8 +209,6 @@ final class DictationRuntime: @unchecked Sendable {
             else { return }
             await self.enqueueLivePatchInsertion(result)
         })
-    private var lastLiveAIFailureDiagnosticAt: Date?
-    private var lastLiveAIFailureMessage: String?
     private var accessibilityPermissionGranted = false
     private let pendingInsertionTimeoutNanoseconds: UInt64 = 5_000_000_000
     private let pendingInsertionPollNanoseconds: UInt64 = 150_000_000
@@ -1658,9 +1656,7 @@ final class DictationRuntime: @unchecked Sendable {
                 sequence: liveRequest.sequence,
                 text: liveRequest.text)
         }
-        if let cooldownUntil = withSessionLock({ liveAIProcessingCooldownUntil }),
-            cooldownUntil > Date()
-        {
+        if !liveAIResilienceCoordinator.shouldAttemptLiveProcessing(at: Date()) {
             return LiveInsertionResult(
                 generation: liveRequest.generation,
                 sequence: liveRequest.sequence,
@@ -1689,13 +1685,7 @@ final class DictationRuntime: @unchecked Sendable {
                 sequence: liveRequest.sequence,
                 text: liveRequest.text)
         }
-        if case .failedFallback(_, _, let reason) = outcome,
-            isTransientAILiveFailure(reason: reason)
-        {
-            withSessionLock {
-                liveAIProcessingCooldownUntil = Date().addingTimeInterval(8)
-            }
-        }
+        liveAIResilienceCoordinator.recordLiveOutcome(outcome, at: Date())
         emitProcessingDiagnosticIfNeeded(outcome, stage: .live)
         return LiveInsertionResult(
             generation: liveRequest.generation,
@@ -1872,18 +1862,8 @@ final class DictationRuntime: @unchecked Sendable {
         case .failedFallback:
             if let message = outcome.diagnosticMessage {
                 if stage == .live {
-                    let shouldEmit = withSessionLock { () -> Bool in
-                        let now = Date()
-                        if let lastAt = lastLiveAIFailureDiagnosticAt,
-                            now.timeIntervalSince(lastAt) < 12,
-                            lastLiveAIFailureMessage == message
-                        {
-                            return false
-                        }
-                        lastLiveAIFailureDiagnosticAt = now
-                        lastLiveAIFailureMessage = message
-                        return true
-                    }
+                    let shouldEmit = liveAIResilienceCoordinator
+                        .shouldEmitLiveFailureDiagnostic(message: message, at: Date())
                     guard shouldEmit else { return }
                 }
                 publishDiagnostic(message)
@@ -1933,9 +1913,6 @@ final class DictationRuntime: @unchecked Sendable {
             self.latestInsertedPreview = ""
             self.snippetMatcher = nil
             self.waitingForInsertionTarget = false
-            self.liveAIProcessingCooldownUntil = nil
-            self.lastLiveAIFailureDiagnosticAt = nil
-            self.lastLiveAIFailureMessage = nil
             self.pendingStreamingInsertionTask = nil
             self.liveInsertionGeneration += 1
             self.latestLiveInsertionVersion = nil
@@ -1948,6 +1925,7 @@ final class DictationRuntime: @unchecked Sendable {
             _ = sessionCleanupGate.release(sessionID: sessionID)
             return false
         }
+        liveAIResilienceCoordinator.reset()
         Task { _ = await startTaskCoordinator.cancelTask(for: sessionID) }
         tasksToCancel.0?.cancel()
         notifyLiveCoordinatorOfInvalidation(before: tasksToCancel.1)
@@ -1960,15 +1938,6 @@ final class DictationRuntime: @unchecked Sendable {
         _ = sessionCleanupGate.release(sessionID: sessionID)
         publishDebug("dictation.cleanup.end")
         return true
-    }
-
-    private func isTransientAILiveFailure(reason: String) -> Bool {
-        let lowered = reason.lowercased()
-        return lowered.contains("verbindung zum server konnte nicht hergestellt werden")
-            || lowered.contains("connection")
-            || lowered.contains("timed out")
-            || lowered.contains("timeout")
-            || lowered.contains("network")
     }
 
     private func recoverTranscriptAfterStopFailure(_ error: Error, sessionID: UUID) -> Bool {
