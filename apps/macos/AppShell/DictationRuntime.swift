@@ -876,10 +876,11 @@ final class DictationRuntime: @unchecked Sendable {
                     "dictation.start.ready effectiveMode=\(effectiveMode == .streaming ? "streaming" : "finalize")"
                 )
 
-                withSessionLock {
-                    guard self.sessionState.snapshot().sessionID == sessionID else { return }
-                    _ = self.sessionState.handle(.recordingStarted(sessionID: sessionID))
+                let recordingStarted = withSessionLock { () -> Bool in
+                    guard self.sessionState.snapshot().sessionID == sessionID else { return false }
+                    return self.sessionState.handle(.recordingStarted(sessionID: sessionID)) == .applied
                 }
+                guard recordingStarted else { throw CancellationError() }
                 publishSessionActivity(true)
                 publishStatus("Recording", forSessionID: sessionID)
                 playSoundFeedback(.started, settings: options.soundFeedback)
