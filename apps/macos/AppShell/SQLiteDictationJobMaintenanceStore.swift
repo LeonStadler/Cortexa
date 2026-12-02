@@ -8,7 +8,7 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
     private let repositoryProvider: any DictationJobRepositoryProviding
     private let audioArtifacts: any AudioJournalArtifactAccessing
     private let historyFileURL: URL
-    private var audioRetentionPolicy: AudioRetentionPolicy = .immediately
+    private var audioRetentionPolicy: AudioRetentionPolicy?
 
     init(
         repositoryProvider: any DictationJobRepositoryProviding,
@@ -153,9 +153,12 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
                 failures.append("\(job.id.uuidString): abgeschlossener Job ohne aktive Ergebnisversion")
                 continue
             }
-            guard !policy.retainsAudio(completedAt: activeRevision.createdAt, now: now) else { continue }
             do {
-                try audioArtifacts.removeAudioJournal(jobID: job.id)
+                _ = try removeAudioJournalIfExpired(
+                    jobID: job.id,
+                    completedAt: activeRevision.createdAt,
+                    fallbackPolicy: policy,
+                    now: now)
             } catch {
                 failures.append("\(job.id.uuidString): \(error.localizedDescription)")
             }
@@ -164,18 +167,35 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
     }
 
     func applyAudioRetention(jobID: UUID, onFailure: (Error) -> Void) {
-        let policy = withLock { audioRetentionPolicy }
-        guard !policy.retainsAudio(completedAt: Date(), now: Date()) else { return }
+        let now = Date()
         do {
-            try audioArtifacts.removeAudioJournal(jobID: jobID)
+            _ = try removeAudioJournalIfExpired(
+                jobID: jobID,
+                completedAt: now,
+                fallbackPolicy: .immediately,
+                now: now)
         } catch {
             onFailure(error)
         }
     }
 
-    private func withLock<T>(_ operation: () -> T) -> T {
+    private func removeAudioJournalIfExpired(
+        jobID: UUID,
+        completedAt: Date,
+        fallbackPolicy: AudioRetentionPolicy,
+        now: Date
+    ) throws -> Bool {
+        let effectivePolicy = withLock { audioRetentionPolicy ?? fallbackPolicy }
+        guard !effectivePolicy.retainsAudio(completedAt: completedAt, now: now) else {
+            return false
+        }
+        try audioArtifacts.removeAudioJournal(jobID: jobID)
+        return true
+    }
+
+    private func withLock<T>(_ operation: () throws -> T) rethrows -> T {
         lock.lock()
         defer { lock.unlock() }
-        return operation()
+        return try operation()
     }
 }
