@@ -70,6 +70,13 @@ public final class BoundedAudioChunkDispatcher: @unchecked Sendable {
         self.init(processingQueue: processingQueue, maximumBufferedFrames: maximumBufferedFrames, sampleBudget: nil)
     }
 
+    /// Compatibility initializer. New clients should pass an `AudioProcessingQueue` owner.
+    public convenience init(processingQueue: DispatchQueue, maximumBufferedFrames: Int) {
+        self.init(
+            processingQueue: AudioProcessingQueue(wrapping: processingQueue),
+            maximumBufferedFrames: maximumBufferedFrames)
+    }
+
     public init(
         processingQueue: AudioProcessingQueue,
         maximumBufferedFrames: Int,
@@ -79,6 +86,18 @@ public final class BoundedAudioChunkDispatcher: @unchecked Sendable {
         self.processingQueue = processingQueue
         self.maximumBufferedFrames = maximumBufferedFrames
         self.sampleBudget = sampleBudget
+    }
+
+    /// Compatibility initializer. New clients should pass an `AudioProcessingQueue` owner.
+    public convenience init(
+        processingQueue: DispatchQueue,
+        maximumBufferedFrames: Int,
+        sampleBudget: PCMJournalSampleBudget?
+    ) {
+        self.init(
+            processingQueue: AudioProcessingQueue(wrapping: processingQueue),
+            maximumBufferedFrames: maximumBufferedFrames,
+            sampleBudget: sampleBudget)
     }
 
     @discardableResult

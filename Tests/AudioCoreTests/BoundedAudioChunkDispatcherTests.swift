@@ -4,6 +4,28 @@ import XCTest
 @testable import AudioCore
 
 final class BoundedAudioChunkDispatcherTests: XCTestCase {
+    func testDispatchQueueCompatibilityInitializerPreservesQueuedDelivery() {
+        let queue = DispatchQueue(label: "BoundedAudioChunkDispatcherTests.legacy-queue")
+        let dispatcher = BoundedAudioChunkDispatcher(
+            processingQueue: queue,
+            maximumBufferedFrames: 8)
+        let handled = LockedChunkRecorder()
+
+        XCTAssertEqual(
+            dispatcher.submit(
+                AudioChunk(
+                    pcm16kMonoFloat: [0.5],
+                    sampleRate: 16_000,
+                    channelCount: 1,
+                    frameCount: 1),
+                handle: handled.append,
+                onOverflow: { XCTFail("The compatibility queue should accept this chunk.") }),
+            .enqueued)
+        dispatcher.drain()
+
+        XCTAssertEqual(handled.samples, [0.5])
+    }
+
     func testProcessesChunksInOrderAndDrainWaitsForCompletion() {
         let queue = AudioProcessingQueue(
             label: "BoundedAudioChunkDispatcherTests.order",
@@ -104,6 +126,23 @@ final class BoundedAudioChunkDispatcherTests: XCTestCase {
             sampleRate: 16_000,
             channelCount: 1,
             frameCount: frameCount)
+    }
+}
+
+private final class LockedChunkRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedSamples: [Float] = []
+
+    var samples: [Float] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedSamples
+    }
+
+    func append(_ chunk: AudioChunk) {
+        lock.lock()
+        storedSamples.append(contentsOf: chunk.pcm16kMonoFloat)
+        lock.unlock()
     }
 }
 

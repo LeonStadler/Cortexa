@@ -20,6 +20,18 @@ public final class AudioCaptureSessionCoordinator: @unchecked Sendable {
             sampleBudget: nil)
     }
 
+    /// Compatibility initializer. New clients should pass an `AudioProcessingQueue` owner.
+    public convenience init(
+        capture: AudioCapture,
+        processingQueue: DispatchQueue,
+        maximumBufferedFrames: Int
+    ) {
+        self.init(
+            capture: capture,
+            processingQueue: AudioProcessingQueue(wrapping: processingQueue),
+            maximumBufferedFrames: maximumBufferedFrames)
+    }
+
     public init(
         capture: AudioCapture,
         processingQueue: AudioProcessingQueue,
@@ -30,6 +42,20 @@ public final class AudioCaptureSessionCoordinator: @unchecked Sendable {
         self.initialSampleBudget = sampleBudget
         self.dispatcher = BoundedAudioChunkDispatcher(
             processingQueue: processingQueue,
+            maximumBufferedFrames: maximumBufferedFrames,
+            sampleBudget: sampleBudget)
+    }
+
+    /// Compatibility initializer. New clients should pass an `AudioProcessingQueue` owner.
+    public convenience init(
+        capture: AudioCapture,
+        processingQueue: DispatchQueue,
+        maximumBufferedFrames: Int,
+        sampleBudget: PCMJournalSampleBudget?
+    ) {
+        self.init(
+            capture: capture,
+            processingQueue: AudioProcessingQueue(wrapping: processingQueue),
             maximumBufferedFrames: maximumBufferedFrames,
             sampleBudget: sampleBudget)
     }

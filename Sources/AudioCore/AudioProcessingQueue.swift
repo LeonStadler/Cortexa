@@ -12,6 +12,12 @@ public final class AudioProcessingQueue: @unchecked Sendable {
         queue.setSpecific(key: queueKey, value: true)
     }
 
+    /// Wraps an existing serial queue for clients migrating from the DispatchQueue-based API.
+    public init(wrapping queue: DispatchQueue) {
+        self.queue = queue
+        queue.setSpecific(key: queueKey, value: true)
+    }
+
     public func enqueue(_ operation: @escaping Operation) {
         queue.async(execute: operation)
     }

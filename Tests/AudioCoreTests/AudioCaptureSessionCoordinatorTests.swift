@@ -4,6 +4,26 @@ import XCTest
 @testable import AudioCore
 
 final class AudioCaptureSessionCoordinatorTests: XCTestCase {
+    func testDispatchQueueCompatibilityInitializerPreservesCaptureDrain() throws {
+        let capture = RecordingAudioCapture()
+        let coordinator = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: DispatchQueue(label: "AudioCaptureSessionCoordinatorTests.legacy-queue"),
+            maximumBufferedFrames: 8)
+        let recorder = AudioSampleRecorder()
+
+        try coordinator.start(
+            handleChunk: { recorder.append($0.pcm16kMonoFloat[0]) },
+            onOverflow: { XCTFail("The compatibility queue should accept this chunk.") },
+            onInvalidChunk: { XCTFail("The test chunk is valid.") },
+            onInterruption: { _ in XCTFail("No interruption was requested.") })
+        capture.emit(chunk(sample: 0.5))
+
+        try coordinator.stop()
+
+        XCTAssertEqual(recorder.samples, [0.5])
+    }
+
     func testStopDrainsCaptureTailAfterCaptureReturns() throws {
         let queue = AudioProcessingQueue(
             label: "AudioCaptureSessionCoordinatorTests.drain",
