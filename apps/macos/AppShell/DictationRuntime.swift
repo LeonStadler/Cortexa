@@ -1357,17 +1357,24 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func prepareForTermination(decision: SessionTerminationDecision) async {
-        switch decision {
-        case let .stopActiveSession(sessionID):
-            await stop(sessionID: sessionID)
-        case let .cancelStartingSession(sessionID), let .cancelActiveSession(sessionID):
-            _ = await cancelActiveSession(sessionID: sessionID)
-            await sessionLifecycleCoordinator.waitForStartTask(for: sessionID)
-        case .waitForCleanup:
-            break
-        }
-        await sessionCleanupGate.waitUntilInactive()
-        await waitForJournalFinish()
+        await DictationSessionTerminationCoordinator(
+            operations: DictationSessionTerminationOperations(
+                stopActiveSession: { [weak self] sessionID in
+                    await self?.stop(sessionID: sessionID)
+                },
+                cancelSession: { [weak self] sessionID in
+                    _ = await self?.cancelActiveSession(sessionID: sessionID)
+                },
+                waitForStartTask: { [weak self] sessionID in
+                    await self?.sessionLifecycleCoordinator.waitForStartTask(for: sessionID)
+                },
+                waitForCleanup: { [weak self] in
+                    await self?.sessionCleanupGate.waitUntilInactive()
+                },
+                waitForJournalFinish: { [weak self] in
+                    await self?.waitForJournalFinish()
+                }))
+            .prepareForTermination(decision: decision)
     }
 
     private func cancelActiveSession(sessionID: UUID) async -> Bool {
