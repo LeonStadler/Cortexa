@@ -2,6 +2,7 @@ import AIProcessingCore
 import ASRCore
 import AudioCore
 import Foundation
+import JobPersistence
 import XCTest
 @testable import AppShellSupport
 
@@ -31,6 +32,61 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
         XCTAssertFalse(statuses.values.contains(.recording))
         XCTAssertTrue(capture.didStop)
         XCTAssertTrue(engine.didCancelStreaming)
+    }
+
+    func testDurableJobCreationDoesNotHoldSessionLockAndCancelKeepsCreatedJobRecoverable() async throws {
+        let storageRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cortexa-runtime-job-start-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: storageRoot) }
+
+        let capture = ImmediateAudioCapture()
+        let engine = RuntimeLifecycleTestEngine()
+        let infrastructure = DictationRuntimeFactory.makeInfrastructure(
+            storageRootDirectory: storageRoot)
+        let blockingJobStore = BlockingBeginDictationSessionJobStore(
+            base: infrastructure.durableJobCoordinator)
+        let runtime = makeRuntime(
+            storageRoot: storageRoot,
+            capture: capture,
+            engine: engine,
+            copyTranscriptToClipboard: { _ in },
+            infrastructure: infrastructure,
+            sessionJobStore: blockingJobStore)
+        defer { blockingJobStore.allowBeginToFinish() }
+
+        await runtime.start(options: Self.startOptions())
+        XCTAssertEqual(blockingJobStore.waitUntilBeginStarts(), .success)
+
+        let competingStartReturned = expectation(description: "A second start reads session state promptly")
+        Task {
+            await runtime.start(options: Self.startOptions())
+            competingStartReturned.fulfill()
+        }
+        await fulfillment(of: [competingStartReturned], timeout: 1)
+
+        let cancellationStarted = expectation(description: "Cancellation reaches the active start")
+        let cancellationFinished = LockedRuntimeFlag()
+        runtime.onDebugEvent = { event in
+            if event == "dictation.cancel.begin" {
+                cancellationStarted.fulfill()
+            }
+        }
+        let cancellationTask = Task {
+            await runtime.cancel()
+            cancellationFinished.set(true)
+        }
+        await fulfillment(of: [cancellationStarted], timeout: 1)
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertFalse(cancellationFinished.value)
+
+        blockingJobStore.allowBeginToFinish()
+        await cancellationTask.value
+        await runtime.saveDictationAndPrepareForTermination()
+
+        let recoverable = try runtime.jobMaintenanceStore.loadRecoverableDictations()
+        XCTAssertEqual(recoverable.count, 1)
+        XCTAssertEqual(recoverable.first?.state, .interrupted)
+        XCTAssertFalse(infrastructure.durableJobCoordinator.hasActiveJobOrJournal)
     }
 
     func testLiveASRFailureCallbackFailsAndCleansUpTheRuntimeSession() async throws {
@@ -145,6 +201,25 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
         engine: RuntimeLifecycleTestEngine,
         copyTranscriptToClipboard: @escaping @Sendable (String) -> Void
     ) -> DictationRuntime {
+        let infrastructure = DictationRuntimeFactory.makeInfrastructure(
+            storageRootDirectory: storageRoot)
+        return makeRuntime(
+            storageRoot: storageRoot,
+            capture: capture,
+            engine: engine,
+            copyTranscriptToClipboard: copyTranscriptToClipboard,
+            infrastructure: infrastructure,
+            sessionJobStore: infrastructure.durableJobCoordinator)
+    }
+
+    private func makeRuntime(
+        storageRoot: URL,
+        capture: any AudioCapture,
+        engine: RuntimeLifecycleTestEngine,
+        copyTranscriptToClipboard: @escaping @Sendable (String) -> Void,
+        infrastructure: DictationRuntimeInfrastructure,
+        sessionJobStore: any DictationSessionJobStoring
+    ) -> DictationRuntime {
         let initialEngine = RuntimeLifecycleTestEngine()
         let modelURL = storageRoot.appendingPathComponent("phonon2.mlmodelc")
         let adapters = DictationRuntimeAdapters(
@@ -161,7 +236,13 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
             requestAccessibilityPermission: { _ in true },
             copyTranscriptToClipboard: copyTranscriptToClipboard)
         return DictationRuntime(
-            storageRootDirectory: storageRoot,
+            processQueue: infrastructure.processQueue,
+            sessionJobStore: sessionJobStore,
+            audioJournalStore: infrastructure.durableJobCoordinator,
+            jobMaintenanceStore: infrastructure.maintenanceStore,
+            reprocessingJobStore: infrastructure.durableJobCoordinator,
+            audioJournalArtifactAccess: infrastructure.audioJournalArtifactStore,
+            finalizationJobAccess: infrastructure.durableJobCoordinator,
             reprocessingOperation: nil,
             microphonePermissionOperation: { true },
             adapters: adapters)
@@ -224,6 +305,91 @@ private final class BlockingStartAudioCapture: AudioCapture, @unchecked Sendable
 
     func waitUntilStartBegins() -> DispatchTimeoutResult {
         startBegan.wait(timeout: .now() + 5)
+    }
+}
+
+private final class BlockingBeginDictationSessionJobStore: DictationSessionJobStoring, @unchecked Sendable {
+    private let base: any DictationSessionJobStoring
+    private let beginStarted = DispatchSemaphore(value: 0)
+    private let allowBegin = DispatchSemaphore(value: 0)
+
+    init(base: any DictationSessionJobStoring) {
+        self.base = base
+    }
+
+    var activeJobIdentity: ActiveDictationJobIdentity? {
+        base.activeJobIdentity
+    }
+
+    func waitUntilBeginStarts() -> DispatchTimeoutResult {
+        beginStarted.wait(timeout: .now() + 5)
+    }
+
+    func allowBeginToFinish() {
+        allowBegin.signal()
+    }
+
+    func begin(
+        configuration: DictationConfigurationSnapshot,
+        runtimeMode: DictationMode,
+        sessionID: UUID,
+        onFailure: @escaping DictationAudioJournalFailureHandler
+    ) throws -> UUID {
+        beginStarted.signal()
+        guard allowBegin.wait(timeout: .now() + 5) == .success else {
+            throw DictationRuntimeError.invalidAudioPipeline
+        }
+        return try base.begin(
+            configuration: configuration,
+            runtimeMode: runtimeMode,
+            sessionID: sessionID,
+            onFailure: onFailure)
+    }
+
+    func transition(
+        sessionID: UUID,
+        jobState: DictationJobState,
+        attemptState: ProcessingAttemptState,
+        checkpointStage: String?,
+        failureMessage: String?
+    ) throws {
+        try base.transition(
+            sessionID: sessionID,
+            jobState: jobState,
+            attemptState: attemptState,
+            checkpointStage: checkpointStage,
+            failureMessage: failureMessage)
+    }
+
+    func persistASRCheckpoint(
+        sessionID: UUID,
+        transcript: String,
+        recognizedLanguageCode: String?
+    ) throws {
+        try base.persistASRCheckpoint(
+            sessionID: sessionID,
+            transcript: transcript,
+            recognizedLanguageCode: recognizedLanguageCode)
+    }
+
+    func persistFinalResult(
+        _ transcript: String,
+        sessionID: UUID,
+        onAudioRemovalFailure: (Error) -> Void
+    ) throws -> UUID? {
+        try base.persistFinalResult(
+            transcript,
+            sessionID: sessionID,
+            onAudioRemovalFailure: onAudioRemovalFailure)
+    }
+
+    func discardActiveJob(
+        sessionID: UUID,
+        onAudioRemovalFailure: (Error) -> Void
+    ) throws {
+        try base.discardActiveJob(
+            sessionID: sessionID,
+            onAudioRemovalFailure: onAudioRemovalFailure)
     }
 }
 
@@ -343,6 +509,23 @@ private final class LockedRuntimeStatuses: @unchecked Sendable {
     func append(_ value: DictationRuntimeStatus) {
         lock.lock()
         storedValues.append(value)
+        lock.unlock()
+    }
+}
+
+private final class LockedRuntimeFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedValue = false
+
+    var value: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedValue
+    }
+
+    func set(_ value: Bool) {
+        lock.lock()
+        storedValue = value
         lock.unlock()
     }
 }

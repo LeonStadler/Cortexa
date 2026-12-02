@@ -4,6 +4,8 @@ struct DictationSessionLifecycleOperations: Sendable {
     let cleanupIsActive: @Sendable () -> Bool
     let waitForCleanup: @Sendable () async -> Void
     let admitCancellation: @Sendable (UUID) -> Bool
+    let waitForDurableJobStart: @Sendable (UUID) async -> Bool
+    let sessionIsCurrent: @Sendable (UUID) -> Bool
     let invalidateLiveInsertion: @Sendable () -> Void
     let waitForInsertion: @Sendable () async -> Void
     let cancelSpeech: @Sendable () -> Void
@@ -84,6 +86,11 @@ actor DictationSessionLifecycleCoordinator {
         await operations.waitForInsertion()
         let hadStartTask = cancelStartTask(for: sessionID)
         operations.cancelSpeech()
+
+        let waitedForDurableJobStart = await operations.waitForDurableJobStart(sessionID)
+        if waitedForDurableJobStart, !operations.sessionIsCurrent(sessionID) {
+            return true
+        }
 
         do {
             try operations.markInterrupted(sessionID)

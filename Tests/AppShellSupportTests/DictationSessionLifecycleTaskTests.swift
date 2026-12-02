@@ -54,6 +54,8 @@ final class DictationSessionLifecycleTaskTests: XCTestCase {
             cleanupIsActive: { false },
             waitForCleanup: {},
             admitCancellation: { _ in false },
+            waitForDurableJobStart: { _ in false },
+            sessionIsCurrent: { _ in false },
             invalidateLiveInsertion: {},
             waitForInsertion: {},
             cancelSpeech: {},

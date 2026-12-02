@@ -197,6 +197,7 @@ final class DictationRuntime: @unchecked Sendable {
     private let finalTranscriptAcceptancePolicy = FinalTranscriptAcceptancePolicy()
     private var jobOperationAdmission = DictationJobOperationAdmission()
     private let sessionCleanupGate = SessionCleanupGate()
+    private let durableJobStartGate = DurableDictationJobStartGate()
     private let sessionStatusCoordinator = DictationSessionStatusCoordinator()
     private var activeReprocessJobID: UUID? { reprocessingCoordinator.activeJobID }
     private var activeReprocessTask: Task<Void, Error>? { reprocessingCoordinator.activeTask }
@@ -249,6 +250,12 @@ final class DictationRuntime: @unchecked Sendable {
                             return self.sessionState.handle(
                                 .cancelRequested(sessionID: sessionID)) == .applied
                         }
+                    },
+                    waitForDurableJobStart: { [weak self] sessionID in
+                        await self?.durableJobStartGate.waitForCompletion(sessionID: sessionID) ?? false
+                    },
+                    sessionIsCurrent: { [weak self] sessionID in
+                        self?.sessionState.snapshot().sessionID == sessionID
                     },
                     invalidateLiveInsertion: { [weak self] in self?.invalidateLiveInsertionTasks() },
                     waitForInsertion: { [weak self] in await self?.waitForInsertionQueue() },
@@ -905,25 +912,26 @@ final class DictationRuntime: @unchecked Sendable {
     private func beginDurableJob(
         attempt: EffectiveDictationAttempt
     ) throws {
-        guard withSessionLock({ sessionState.snapshot().sessionID == attempt.sessionID }) else {
-            throw DictationRuntimeError.invalidAudioPipeline
-        }
-        let jobID = try withSessionLock {
+        try withSessionLock {
             let session = sessionState.snapshot()
             let expectedMode: SessionMode = attempt.runtimeMode == .streaming
                 ? .streamingInsert : .finalizeInsert
-            guard session.sessionID == attempt.sessionID,
+            guard session.acceptsStartTask(sessionID: attempt.sessionID),
                   session.mode == expectedMode,
                   !sessionCleanupGate.isActive,
                   !abortInProgress else { throw CancellationError() }
-            return try sessionJobStore.begin(
-                configuration: attempt.configurationSnapshot,
-                runtimeMode: attempt.runtimeMode,
-                sessionID: attempt.sessionID,
-                onFailure: { [weak self] error, jobID, sessionID in
-                    self?.handleAudioJournalFailure(error, jobID: jobID, sessionID: sessionID)
-                })
+            guard durableJobStartGate.begin(sessionID: attempt.sessionID) else {
+                throw CancellationError()
+            }
         }
+        defer { durableJobStartGate.finish(sessionID: attempt.sessionID) }
+        let jobID = try sessionJobStore.begin(
+            configuration: attempt.configurationSnapshot,
+            runtimeMode: attempt.runtimeMode,
+            sessionID: attempt.sessionID,
+            onFailure: { [weak self] error, jobID, sessionID in
+                self?.handleAudioJournalFailure(error, jobID: jobID, sessionID: sessionID)
+            })
         publishDebug("journal.started job=\(jobID.uuidString)")
     }
 
