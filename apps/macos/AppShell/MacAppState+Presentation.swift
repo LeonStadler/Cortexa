@@ -319,60 +319,38 @@ extension MacAppState {
     }
 
     var effectiveAIProcessingEnabled: Bool {
-        aiProcessingEnabled && (selectedAIModel?.availability.isAvailable ?? false)
+        aiProcessingSettingsController.settings.enabled
+            && (selectedAIModel?.availability.isAvailable ?? false)
     }
 
     var availableAIWritingStyles: [AIWritingStyle] {
-        aiFormattingMode.allowedWritingStyles
+        aiProcessingSettingsController.availableWritingStyles
     }
 
     var aiFormattingModeSupportsSalutation: Bool {
-        aiFormattingMode.supportsSalutation
+        aiProcessingSettingsController.formattingModeSupportsSalutation
     }
 
     /// „Modus“ (Format/Zieltext) nur bei aktiver Aufgabe „Format / Modus“, nicht bei reiner Stil-/Anrede-Aufgabe.
     var aiShowsModeControls: Bool {
-        aiTaskFormatEnabled
+        aiProcessingSettingsController.showsModeControls
     }
 
     var aiShowsWritingStyleControls: Bool {
-        aiTaskToneEnabled
+        aiProcessingSettingsController.showsWritingStyleControls
     }
 
     var aiShowsSalutationControls: Bool {
-        aiTaskSalutationEnabled && aiFormattingModeSupportsSalutation
+        aiProcessingSettingsController.showsSalutationControls
     }
 
     var aiDerivedRevisionGoal: AIRevisionGoal {
-        if aiTaskFormatEnabled {
-            return .adaptFormat
-        }
-        if aiTaskToneEnabled {
-            return .adjustTone
-        }
-        if aiTaskSalutationEnabled {
-            return .adjustSalutation
-        }
-        return .cleanup
+        aiProcessingSettingsController.derivedRevisionGoal
     }
 
     var aiProcessingConfiguration: AIProcessingConfiguration {
-        AIProcessingConfiguration(
-            enabled: effectiveAIProcessingEnabled,
-            selectedModelID: selectedAIModelID,
-            applyDuringLiveInsertion: aiProcessingApplyDuringLiveInsertion,
-            applyToFinalResult: aiProcessingApplyToFinalResult,
-            revisionGoal: aiDerivedRevisionGoal,
-            formattingMode: aiFormattingMode,
-            style: aiTaskToneEnabled && availableAIWritingStyles.contains(aiWritingStyle)
-                ? aiWritingStyle : .none,
-            salutation: aiTaskSalutationEnabled && aiFormattingModeSupportsSalutation
-                ? aiSalutation : .none,
-            cleanupEnabled: aiTaskCleanupEnabled,
-            cleanupIntensity: aiCleanupIntensity,
-            toneAdjustmentEnabled: aiTaskToneEnabled,
-            salutationAdjustmentEnabled: aiTaskSalutationEnabled,
-            formatAdaptationEnabled: aiTaskFormatEnabled
+        aiProcessingSettingsController.processingConfiguration(
+            isSelectedModelAvailable: selectedAIModel?.availability.isAvailable ?? false
         )
     }
 

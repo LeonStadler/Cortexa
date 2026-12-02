@@ -111,6 +111,40 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertTrue(state.isVoiceSelectionRevisionCurrent(revision))
     }
 
+    func testAIProcessingSettingsProjectToUIAndBuildImmutableConfiguration() async {
+        let state = makeState()
+        let settingsUpdate = expectation(description: "AI settings controller forwards publication")
+        settingsUpdate.assertForOverFulfill = false
+        let observation = state.objectWillChange.sink { _ in settingsUpdate.fulfill() }
+
+        state.aiProcessingEnabled = true
+        state.aiProcessingApplyDuringLiveInsertion = true
+        state.aiProcessingApplyToFinalResult = false
+        state.aiTaskFormatEnabled = true
+        state.aiFormattingMode = .documentation
+        state.aiCleanupIntensity = 1.5
+
+        XCTAssertTrue(state.aiProcessingEnabled)
+        XCTAssertTrue(state.aiTaskFormatEnabled)
+        XCTAssertTrue(state.aiShowsModeControls)
+        XCTAssertFalse(state.aiFormattingModeSupportsSalutation)
+        XCTAssertEqual(state.aiRevisionGoal, .adaptFormat)
+        XCTAssertEqual(state.aiCleanupIntensity, 1)
+
+        let configuration = state.aiProcessingConfiguration
+        XCTAssertEqual(configuration.selectedModelID, state.selectedAIModelID)
+        XCTAssertTrue(configuration.applyDuringLiveInsertion)
+        XCTAssertFalse(configuration.applyToFinalResult)
+        XCTAssertEqual(configuration.revisionGoal, .adaptFormat)
+        XCTAssertEqual(configuration.formattingMode, .documentation)
+        XCTAssertEqual(configuration.cleanupIntensity, 1)
+        XCTAssertEqual(configuration.formatAdaptationEnabled, true)
+        XCTAssertEqual(configuration.salutation, .none)
+
+        await fulfillment(of: [settingsUpdate], timeout: 1)
+        withExtendedLifetime(observation) {}
+    }
+
     func testRecoveryProjectionAndReprocessingUseSeparatePorts() async {
         let runtime = StubDictationRuntime()
         let jobs = AppShellTestDictationJobPersistence()

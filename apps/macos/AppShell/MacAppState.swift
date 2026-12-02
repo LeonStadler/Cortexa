@@ -214,109 +214,6 @@ final class MacAppState: ObservableObject {
         }
     }
 
-    @Published var aiProcessingEnabled: Bool {
-        didSet {
-            preferencesStore.save(aiProcessingEnabled, forKey: MacAppPreferencesStore.Keys.aiProcessingEnabled)
-        }
-    }
-
-    @Published var selectedAIModelID: String? {
-        didSet {
-            preferencesStore.save(selectedAIModelID, forKey: MacAppPreferencesStore.Keys.selectedAIModelID)
-            aiProviderController.selectedAIModelDidChange()
-        }
-    }
-
-    @Published var aiProcessingApplyDuringLiveInsertion: Bool {
-        didSet {
-            preferencesStore.save(
-                aiProcessingApplyDuringLiveInsertion,
-                forKey: MacAppPreferencesStore.Keys.aiProcessingApplyDuringLiveInsertion)
-        }
-    }
-
-    @Published var aiProcessingApplyToFinalResult: Bool {
-        didSet {
-            preferencesStore.save(
-                aiProcessingApplyToFinalResult,
-                forKey: MacAppPreferencesStore.Keys.aiProcessingApplyToFinalResult)
-        }
-    }
-
-    @Published var aiTaskCleanupEnabled: Bool {
-        didSet {
-            preferencesStore.save(aiTaskCleanupEnabled, forKey: MacAppPreferencesStore.Keys.aiTaskCleanupEnabled)
-            sanitizeAIProcessingSelections()
-        }
-    }
-
-    @Published var aiTaskToneEnabled: Bool {
-        didSet {
-            preferencesStore.save(aiTaskToneEnabled, forKey: MacAppPreferencesStore.Keys.aiTaskToneEnabled)
-            sanitizeAIProcessingSelections()
-        }
-    }
-
-    @Published var aiTaskSalutationEnabled: Bool {
-        didSet {
-            preferencesStore.save(
-                aiTaskSalutationEnabled, forKey: MacAppPreferencesStore.Keys.aiTaskSalutationEnabled)
-            sanitizeAIProcessingSelections()
-        }
-    }
-
-    @Published var aiTaskFormatEnabled: Bool {
-        didSet {
-            preferencesStore.save(aiTaskFormatEnabled, forKey: MacAppPreferencesStore.Keys.aiTaskFormatEnabled)
-            sanitizeAIProcessingSelections()
-        }
-    }
-
-    @Published var aiRevisionGoal: AIRevisionGoal {
-        didSet {
-            preferencesStore.save(aiRevisionGoal.rawValue, forKey: MacAppPreferencesStore.Keys.aiRevisionGoal)
-        }
-    }
-
-    @Published var aiFormattingMode: AIFormattingMode {
-        didSet {
-            preferencesStore.save(aiFormattingMode.rawValue, forKey: MacAppPreferencesStore.Keys.aiFormattingMode)
-            sanitizeAIProcessingSelections()
-        }
-    }
-
-    @Published var aiWritingStyle: AIWritingStyle {
-        didSet {
-            if !aiFormattingMode.allowedWritingStyles.contains(aiWritingStyle) {
-                aiWritingStyle = .none
-                return
-            }
-            preferencesStore.save(aiWritingStyle.rawValue, forKey: MacAppPreferencesStore.Keys.aiWritingStyle)
-        }
-    }
-
-    @Published var aiSalutation: AISalutation {
-        didSet {
-            if !aiFormattingMode.supportsSalutation && aiSalutation != .none {
-                aiSalutation = .none
-                return
-            }
-            preferencesStore.save(aiSalutation.rawValue, forKey: MacAppPreferencesStore.Keys.aiSalutation)
-        }
-    }
-
-    /// 0...1 — stärkere Bereinigung nach rechts; nur sinnvoll bei aktiver Bereinigungs-Aufgabe.
-    @Published var aiCleanupIntensity: Double {
-        didSet {
-            let clamped = min(1, max(0, aiCleanupIntensity))
-            if clamped != aiCleanupIntensity {
-                aiCleanupIntensity = clamped
-                return
-            }
-            preferencesStore.save(aiCleanupIntensity, forKey: MacAppPreferencesStore.Keys.aiCleanupIntensity)
-        }
-    }
-
     @Published var voiceModelActiveDuration: VoiceModelActiveDuration {
         didSet {
             preferencesStore.save(
@@ -499,6 +396,7 @@ final class MacAppState: ObservableObject {
     private let runtimeEventBridge: DictationRuntimeEventBridging
     private let relaxDictationRequirementsForTests: Bool
     private let voiceModelInstaller = VoiceModelInstaller()
+    let aiProcessingSettingsController: AIProcessingSettingsController
     private var aiProviderControllerInitialSettings: AIProviderControllerInitialSettings?
     let onboardingStore: OnboardingStore
     private let appConfiguration: MacAppConfiguration
@@ -507,6 +405,7 @@ final class MacAppState: ObservableObject {
     private var permissionCoordinatorObservation: AnyCancellable?
     private var recoverableDictationsCoordinatorObservation: AnyCancellable?
     private var aiProviderControllerObservation: AnyCancellable?
+    private var aiProcessingSettingsControllerObservation: AnyCancellable?
     private var speechModelControllerObservation: AnyCancellable?
     private var diagnosticsControllerObservation: AnyCancellable?
     private var personalDictionaryControllerObservation: AnyCancellable?
@@ -888,11 +787,32 @@ final class MacAppState: ObservableObject {
         self.aiRemoteProviderSecretStore = aiRemoteProviderSecretStore
         self.relaxDictationRequirementsForTests = skipStartupSystemHooks
         self.onboardingStore = OnboardingStore(userDefaults: userDefaults)
-        self.preferencesStore = MacAppPreferencesStore(userDefaults: userDefaults)
+        let resolvedPreferencesStore = MacAppPreferencesStore(userDefaults: userDefaults)
+        self.preferencesStore = resolvedPreferencesStore
         self.sessionConfigurationBuilder = SessionConfigurationBuilder()
 
-        let preferences = preferencesStore.loadInitialState(
+        let preferences = resolvedPreferencesStore.loadInitialState(
             currentLaunchOnLoginEnabled: Self.currentLaunchOnLoginEnabled())
+        self.aiProcessingSettingsController = AIProcessingSettingsController(
+            initialSettings: AIProcessingSettingsSnapshot(
+                enabled: preferences.aiProcessingEnabled,
+                selectedModelID: preferences.selectedAIModelID,
+                applyDuringLiveInsertion: preferences.aiProcessingApplyDuringLiveInsertion,
+                applyToFinalResult: preferences.aiProcessingApplyToFinalResult,
+                selection: AIProcessingSelection(
+                    cleanupEnabled: preferences.aiTaskCleanupEnabled,
+                    toneEnabled: preferences.aiTaskToneEnabled,
+                    salutationEnabled: preferences.aiTaskSalutationEnabled,
+                    formatEnabled: preferences.aiTaskFormatEnabled,
+                    cleanupIntensity: preferences.aiCleanupIntensity,
+                    formattingMode: preferences.aiFormattingMode,
+                    writingStyle: preferences.aiWritingStyle,
+                    salutation: preferences.aiSalutation,
+                    revisionGoal: preferences.aiRevisionGoal
+                )
+            ),
+            preferencesStore: resolvedPreferencesStore
+        )
 
         self.streamingEnabled = preferences.streamingEnabled
         self.selectedLanguage = preferences.selectedLanguage
@@ -920,19 +840,6 @@ final class MacAppState: ObservableObject {
         self.launchOnLoginEnabled = preferences.launchOnLoginEnabled
         self.automaticallyCheckForUpdates = preferences.automaticallyCheckForUpdates
         self.debugModeEnabled = preferences.debugModeEnabled
-        self.aiProcessingEnabled = preferences.aiProcessingEnabled
-        self.selectedAIModelID = preferences.selectedAIModelID
-        self.aiProcessingApplyDuringLiveInsertion = preferences.aiProcessingApplyDuringLiveInsertion
-        self.aiProcessingApplyToFinalResult = preferences.aiProcessingApplyToFinalResult
-        self.aiTaskCleanupEnabled = preferences.aiTaskCleanupEnabled
-        self.aiTaskToneEnabled = preferences.aiTaskToneEnabled
-        self.aiTaskSalutationEnabled = preferences.aiTaskSalutationEnabled
-        self.aiTaskFormatEnabled = preferences.aiTaskFormatEnabled
-        self.aiRevisionGoal = preferences.aiRevisionGoal
-        self.aiFormattingMode = preferences.aiFormattingMode
-        self.aiWritingStyle = preferences.aiWritingStyle
-        self.aiSalutation = preferences.aiSalutation
-        self.aiCleanupIntensity = preferences.aiCleanupIntensity
         self.voiceModelActiveDuration = preferences.voiceModelActiveDuration
         self.automaticMicrophoneGainBoost = preferences.automaticMicrophoneGainBoost
         self.silenceRemovalEnabled = preferences.silenceRemovalEnabled
@@ -1119,6 +1026,12 @@ final class MacAppState: ObservableObject {
                     self?.objectWillChange.send()
                 }
             }
+        aiProcessingSettingsControllerObservation =
+            aiProcessingSettingsController.objectWillChange.sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    self?.objectWillChange.send()
+                }
+            }
         aiProviderControllerObservation = aiProviderController.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
                 self?.objectWillChange.send()
@@ -1143,35 +1056,7 @@ final class MacAppState: ObservableObject {
     }
 
     private func sanitizeAIProcessingSelections() {
-        let normalized = AIProcessingSelectionPolicy.normalize(
-            AIProcessingSelection(
-                cleanupEnabled: aiTaskCleanupEnabled,
-                toneEnabled: aiTaskToneEnabled,
-                salutationEnabled: aiTaskSalutationEnabled,
-                formatEnabled: aiTaskFormatEnabled,
-                cleanupIntensity: aiCleanupIntensity,
-                formattingMode: aiFormattingMode,
-                writingStyle: aiWritingStyle,
-                salutation: aiSalutation,
-                revisionGoal: aiRevisionGoal
-            )
-        )
-
-        if aiTaskCleanupEnabled != normalized.cleanupEnabled {
-            aiTaskCleanupEnabled = normalized.cleanupEnabled
-        }
-        if aiCleanupIntensity != normalized.cleanupIntensity {
-            aiCleanupIntensity = normalized.cleanupIntensity
-        }
-        if aiWritingStyle != normalized.writingStyle {
-            aiWritingStyle = normalized.writingStyle
-        }
-        if aiSalutation != normalized.salutation {
-            aiSalutation = normalized.salutation
-        }
-        if aiRevisionGoal != normalized.revisionGoal {
-            aiRevisionGoal = normalized.revisionGoal
-        }
+        aiProcessingSettingsController.sanitizeSelections()
     }
 
     private func sanitizeSpeechModelSelections() {
