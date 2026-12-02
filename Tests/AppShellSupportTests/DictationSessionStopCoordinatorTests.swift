@@ -7,12 +7,16 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
     func testSuccessfulStopPersistsBeforeDeliveryThenCleansUp() async {
         let sessionID = UUID()
         let recorder = StopOperationRecorder()
-        let coordinator = makeCoordinator(sessionID: sessionID, recorder: recorder)
+        let coordinator = makeCoordinator(
+            sessionID: sessionID,
+            recorder: recorder,
+            admitStop: { _ in true })
 
         await coordinator.stop(sessionID: sessionID)
 
         XCTAssertEqual(recorder.values, [
-            "finalize", "ensure", "discard-check", "ensure", "persist", "deliver", "ensure",
+            "admit-stop", "stop-begin", "finalize", "ensure", "discard-check", "ensure",
+            "persist", "deliver", "ensure",
             "finish-delivery", "transcript", "processing-diagnostic", "final-event", "idle",
             "diagnostic", "sound", "debug", "cleanup"
         ])
@@ -24,12 +28,14 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
         let coordinator = makeCoordinator(
             sessionID: sessionID,
             recorder: recorder,
+            admitStop: { _ in true },
             discardTranscript: true)
 
         await coordinator.stop(sessionID: sessionID)
 
         XCTAssertEqual(recorder.values, [
-            "finalize", "ensure", "discard-check", "discard", "transcript", "idle", "diagnostic",
+            "admit-stop", "stop-begin", "finalize", "ensure", "discard-check", "discard",
+            "transcript", "idle", "diagnostic",
             "sound", "finish-delivery", "cleanup"
         ])
     }
@@ -40,11 +46,15 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
         let coordinator = makeCoordinator(
             sessionID: sessionID,
             recorder: recorder,
+            admitStop: { _ in true },
             finalizationError: CancellationError())
 
         await coordinator.stop(sessionID: sessionID)
 
-        XCTAssertEqual(recorder.values, ["finalize", "current", "persist-interrupted", "cleanup", "finish-journal"])
+        XCTAssertEqual(recorder.values, [
+            "admit-stop", "stop-begin", "finalize", "current", "persist-interrupted", "cleanup",
+            "finish-journal"
+        ])
     }
 
     func testFailureRecoversStableStreamingTextInsteadOfAborting() async {
@@ -53,6 +63,7 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
         let coordinator = makeCoordinator(
             sessionID: sessionID,
             recorder: recorder,
+            admitStop: { _ in true },
             finalizationError: StopCoordinatorTestError.failed,
             recoveryCandidate: DictationStopRecoveryCandidate(
                 mode: .streaming,
@@ -62,7 +73,8 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
         await coordinator.stop(sessionID: sessionID)
 
         XCTAssertEqual(recorder.values, [
-            "finalize", "current", "mark-failed", "persist-failure", "recovery-candidate",
+            "admit-stop", "stop-begin", "finalize", "current", "mark-failed", "persist-failure",
+            "recovery-candidate",
             "persist", "transcript", "final-event", "idle", "diagnostic", "sound", "debug",
             "cleanup", "finish-journal"
         ])
@@ -74,12 +86,14 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
         let coordinator = makeCoordinator(
             sessionID: sessionID,
             recorder: recorder,
+            admitStop: { _ in true },
             finalizationError: StopCoordinatorTestError.failed)
 
         await coordinator.stop(sessionID: sessionID)
 
         XCTAssertEqual(recorder.values, [
-            "finalize", "current", "mark-failed", "persist-failure", "recovery-candidate", "abort"
+            "admit-stop", "stop-begin", "finalize", "current", "mark-failed", "persist-failure",
+            "recovery-candidate", "abort"
         ])
     }
 
@@ -89,24 +103,46 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
         let coordinator = makeCoordinator(
             sessionID: sessionID,
             recorder: recorder,
+            admitStop: { _ in true },
             currentSessionAfterDelivery: false)
 
         await coordinator.stop(sessionID: sessionID)
 
         XCTAssertEqual(recorder.values, [
-            "finalize", "ensure", "discard-check", "ensure", "persist", "deliver", "ensure", "current"
+            "admit-stop", "stop-begin", "finalize", "ensure", "discard-check", "ensure", "persist",
+            "deliver", "ensure", "current"
         ])
+    }
+
+    func testRejectedStopDoesNotRunFinalization() async {
+        let sessionID = UUID()
+        let recorder = StopOperationRecorder()
+        let coordinator = makeCoordinator(
+            sessionID: sessionID,
+            recorder: recorder,
+            admitStop: { _ in false })
+
+        await coordinator.stop(sessionID: sessionID)
+
+        XCTAssertEqual(recorder.values, ["admit-stop"])
     }
 
     private func makeCoordinator(
         sessionID: UUID,
         recorder: StopOperationRecorder,
+        admitStop: @escaping (UUID) -> Bool,
         discardTranscript: Bool = false,
         finalizationError: Error? = nil,
         recoveryCandidate: DictationStopRecoveryCandidate? = nil,
         currentSessionAfterDelivery: Bool = true
     ) -> DictationSessionStopCoordinator {
         DictationSessionStopCoordinator(operations: DictationSessionStopOperations(
+            admitStop: { receivedSessionID in
+                XCTAssertEqual(receivedSessionID, sessionID)
+                recorder.append("admit-stop")
+                return admitStop(receivedSessionID)
+            },
+            publishStopBegin: { recorder.append("stop-begin") },
             finalize: { receivedSessionID in
                 XCTAssertEqual(receivedSessionID, sessionID)
                 recorder.append("finalize")

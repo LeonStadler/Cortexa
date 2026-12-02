@@ -665,6 +665,15 @@ final class DictationRuntime: @unchecked Sendable {
         sessionStopCoordinatorStore.value {
             DictationSessionStopCoordinator(
                 operations: DictationSessionStopOperations(
+                    admitStop: { [weak self] sessionID in
+                        guard let self else { return false }
+                        return self.handleSessionEvent(
+                            .stopRequested(sessionID: sessionID),
+                            forSessionID: sessionID) == .applied
+                    },
+                    publishStopBegin: { [weak self] in
+                        self?.publishDebug("dictation.stop.begin")
+                    },
                     finalize: { [weak self] sessionID in
                         guard let self else { throw CancellationError() }
                         return try await self.sessionFinalizationCoordinator.finalize(sessionID: sessionID)
@@ -1484,12 +1493,6 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func stop(sessionID: UUID) async {
-        let sessionSnapshot = sessionState.snapshot()
-        guard sessionSnapshot.sessionID == sessionID,
-              isRunning(state: sessionSnapshot.state) else { return }
-
-        publishDebug("dictation.stop.begin")
-        guard handleSessionEvent(.stopRequested(sessionID: sessionID), forSessionID: sessionID) == .applied else { return }
         await sessionStopCoordinator.stop(sessionID: sessionID)
     }
 

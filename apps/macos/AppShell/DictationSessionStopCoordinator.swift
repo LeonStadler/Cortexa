@@ -8,6 +8,8 @@ struct DictationStopRecoveryCandidate {
 }
 
 struct DictationSessionStopOperations {
+    let admitStop: (UUID) -> Bool
+    let publishStopBegin: () -> Void
     let finalize: (UUID) async throws -> DictationFinalTextResult
     let ensureSessionActive: (UUID) throws -> Void
     let isSessionCurrent: (UUID) -> Bool
@@ -35,7 +37,7 @@ struct DictationSessionStopOperations {
     let abortSession: (String, UUID?) async -> Void
 }
 
-/// Owns final-result, delivery, failure and cleanup decisions after Runtime admits a stop.
+/// Owns stop admission and the final-result, delivery, failure and cleanup sequence.
 final class DictationSessionStopCoordinator {
     private let operations: DictationSessionStopOperations
 
@@ -44,6 +46,9 @@ final class DictationSessionStopCoordinator {
     }
 
     func stop(sessionID: UUID) async {
+        guard operations.admitStop(sessionID) else { return }
+        operations.publishStopBegin()
+
         do {
             let finalProcessing = try await operations.finalize(sessionID)
             try operations.ensureSessionActive(sessionID)
