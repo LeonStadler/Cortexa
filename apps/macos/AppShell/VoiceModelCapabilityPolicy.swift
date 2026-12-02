@@ -43,6 +43,41 @@ struct VoiceModelCapabilityPolicy {
         }
     }
 
+    func supports(
+        _ choice: VoiceModelCapabilityChoice,
+        currentLanguage: DictationLanguage,
+        selectedModelID: String,
+        overrides: [VoiceLanguageOverride],
+        catalog: [VoiceModelDescriptor],
+        installedFiles: Set<String>,
+        selectableInstalledModelIDs: Set<String>,
+        availableProviderIDs: Set<String>
+    ) -> Bool {
+        if case .language(let language) = choice {
+            if language != .auto,
+                let override = overrides.first(where: { $0.languageCode == language.rawValue }),
+                let model = catalog.first(where: { $0.id == override.modelID }),
+                selectableInstalledModelIDs.contains(model.id),
+                availableProviderIDs.contains(model.providerID),
+                supports(language: language, model: model) {
+                return true
+            }
+            guard let selectedModel = catalog.first(where: { $0.id == selectedModelID }),
+                selectableInstalledModelIDs.contains(selectedModel.id),
+                availableProviderIDs.contains(selectedModel.providerID) else { return false }
+            return supports(language: language, model: selectedModel)
+        }
+
+        guard let activeModel = effectiveModel(
+            for: currentLanguage,
+            selectedModelID: selectedModelID,
+            overrides: overrides,
+            catalog: catalog,
+            installedFiles: installedFiles
+        ) else { return false }
+        return supports(choice, model: activeModel, currentLanguage: currentLanguage)
+    }
+
     func isInstalled(_ model: VoiceModelDescriptor, files: Set<String>) -> Bool {
         model.localFileName.map { files.contains($0) } == true
     }

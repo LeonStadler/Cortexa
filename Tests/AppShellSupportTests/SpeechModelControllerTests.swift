@@ -186,7 +186,7 @@
                 voiceLanguageOverrides: [],
                 voiceProviders: LocalVoiceModelCatalog.availableProviders(),
                 voiceModels: LocalVoiceModelCatalog.availableModels(includeParakeet: false),
-                installedVoiceModelFileNames: [],
+                installedVoiceModelFileNames: [englishModel.localFileName!],
                 voiceModelOperationStates: [
                     englishModel.id: .installing(
                         VoiceModelInstallProgress(phase: .downloading, fractionCompleted: 0.42))
@@ -203,7 +203,7 @@
                 .installing(VoiceModelInstallProgress(phase: .downloading, fractionCompleted: 0.42))
             )
 
-            XCTAssertTrue(controller.installedVoiceModelFileNames.isEmpty)
+            XCTAssertEqual(controller.installedVoiceModelFileNames, [englishModel.localFileName!])
             state.installedVoiceModelFileNames = ["ggml-base.en.bin"]
             state.voiceModelOperationStates = [:]
 
@@ -312,7 +312,7 @@
                 voiceLanguageOverrides: [],
                 voiceProviders: LocalVoiceModelCatalog.availableProviders(),
                 voiceModels: LocalVoiceModelCatalog.availableModels(includeParakeet: false),
-                installedVoiceModelFileNames: ["ggml-base.bin"],
+                installedVoiceModelFileNames: [proModel.localFileName!],
                 voiceModelOperationStates: [proModel.id: .removing]
             )
 

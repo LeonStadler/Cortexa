@@ -295,6 +295,127 @@ final class VoiceModelCapabilityPolicyTests: XCTestCase {
             catalog: models, installedFiles: files)?.id, standard.id)
     }
 
+    func testLanguageCapabilityUsesInstalledAvailableOverrideBeforeSelectedModel() {
+        let englishOnly = model("whisper.nano.en")
+        let standard = model("whisper.standard")
+
+        XCTAssertTrue(policy.supports(
+            .language(.german),
+            currentLanguage: .german,
+            selectedModelID: englishOnly.id,
+            overrides: [VoiceLanguageOverride(languageCode: "de", modelID: standard.id)],
+            catalog: [englishOnly, standard],
+            installedFiles: [englishOnly.localFileName!, standard.localFileName!],
+            selectableInstalledModelIDs: [standard.id],
+            availableProviderIDs: [standard.providerID]
+        ))
+    }
+
+    func testLanguageCapabilityFallsBackToSelectedModelWhenOverrideIsMissing() {
+        let standard = model("whisper.standard")
+
+        XCTAssertTrue(policy.supports(
+            .language(.german),
+            currentLanguage: .german,
+            selectedModelID: standard.id,
+            overrides: [VoiceLanguageOverride(languageCode: "de", modelID: "missing-model")],
+            catalog: [standard],
+            installedFiles: [standard.localFileName!],
+            selectableInstalledModelIDs: [standard.id],
+            availableProviderIDs: [standard.providerID]
+        ))
+    }
+
+    func testLanguageCapabilityRequiresSelectedModelInstallationAndProvider() {
+        let standard = model("whisper.standard")
+
+        XCTAssertFalse(policy.supports(
+            .language(.german),
+            currentLanguage: .german,
+            selectedModelID: standard.id,
+            overrides: [],
+            catalog: [standard],
+            installedFiles: [standard.localFileName!],
+            selectableInstalledModelIDs: [standard.id],
+            availableProviderIDs: []
+        ))
+        XCTAssertFalse(policy.supports(
+            .language(.german),
+            currentLanguage: .german,
+            selectedModelID: standard.id,
+            overrides: [],
+            catalog: [standard],
+            installedFiles: [],
+            selectableInstalledModelIDs: [],
+            availableProviderIDs: [standard.providerID]
+        ))
+        XCTAssertFalse(policy.supports(
+            .language(.german),
+            currentLanguage: .german,
+            selectedModelID: standard.id,
+            overrides: [],
+            catalog: [standard],
+            installedFiles: [standard.localFileName!],
+            selectableInstalledModelIDs: [],
+            availableProviderIDs: [standard.providerID]
+        ))
+    }
+
+    func testUnavailableLanguageOverrideDoesNotMakeUnsupportedSelectionUsable() {
+        let englishOnly = model("fermion.phonon2")
+        let standard = model("whisper.standard")
+
+        XCTAssertFalse(policy.supports(
+            .language(.german),
+            currentLanguage: .german,
+            selectedModelID: englishOnly.id,
+            overrides: [VoiceLanguageOverride(languageCode: "de", modelID: standard.id)],
+            catalog: [englishOnly, standard],
+            installedFiles: [englishOnly.localFileName!, standard.localFileName!],
+            selectableInstalledModelIDs: [englishOnly.id],
+            availableProviderIDs: [englishOnly.providerID]
+        ))
+    }
+
+    func testAutomaticLanguageCapabilityIgnoresLanguageOverrides() {
+        let englishOnly = model("whisper.nano.en")
+        let standard = model("whisper.standard")
+
+        XCTAssertFalse(policy.supports(
+            .language(.auto),
+            currentLanguage: .auto,
+            selectedModelID: englishOnly.id,
+            overrides: [VoiceLanguageOverride(languageCode: "auto", modelID: standard.id)],
+            catalog: [englishOnly, standard],
+            installedFiles: [englishOnly.localFileName!, standard.localFileName!],
+            selectableInstalledModelIDs: [englishOnly.id, standard.id],
+            availableProviderIDs: [englishOnly.providerID, standard.providerID]
+        ))
+    }
+
+    func testFeatureCapabilitiesUseEffectiveModelWithoutLanguageProviderGate() {
+        let parakeet = model("parakeet.multilingual")
+        let standard = model("whisper.standard")
+        let installedFiles: Set<String> = [parakeet.localFileName!, standard.localFileName!]
+        let overrides = [VoiceLanguageOverride(languageCode: "en", modelID: standard.id)]
+
+        let choices: [VoiceModelCapabilityChoice] = [
+            .translation(.english), .liveText, .quality(.accurate),
+        ]
+        for choice in choices {
+            XCTAssertTrue(policy.supports(
+                choice,
+                currentLanguage: .english,
+                selectedModelID: parakeet.id,
+                overrides: overrides,
+                catalog: [parakeet, standard],
+                installedFiles: installedFiles,
+                selectableInstalledModelIDs: [parakeet.id, standard.id],
+                availableProviderIDs: []
+            ))
+        }
+    }
+
     func testModelSelectionUpdatesExistingOverrideAndPreservesOtherLanguages() {
         let standard = model("whisper.standard")
         let overrides = [

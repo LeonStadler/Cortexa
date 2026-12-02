@@ -13,27 +13,18 @@ extension MacAppState {
     }
 
     func supportsCapability(_ choice: VoiceModelCapabilityChoice) -> Bool {
-        if case .language(let language) = choice {
-            if language != .auto,
-                let override = voiceLanguageOverrides.first(where: {
-                    $0.languageCode == language.rawValue
-                }),
-                let model = voiceModels.first(where: { $0.id == override.modelID }),
-                isVoiceModelInstalled(model),
-                voiceProviders.contains(where: { $0.id == model.providerID && $0.isAvailable }),
-                VoiceModelCapabilityPolicy().supports(language: language, model: model) {
-                return true
-            }
-            guard let selectedVoiceModel,
-                isVoiceModelInstalled(selectedVoiceModel),
-                voiceProviders.contains(where: {
-                    $0.id == selectedVoiceModel.providerID && $0.isAvailable
-                }) else { return false }
-            return VoiceModelCapabilityPolicy().supports(language: language, model: selectedVoiceModel)
-        }
-        guard let activeVoiceModel else { return false }
+        let selectableInstalledModelIDs = Set(
+            voiceModels.filter(isVoiceModelInstalled).map(\.id))
         return VoiceModelCapabilityPolicy().supports(
-            choice, model: activeVoiceModel, currentLanguage: selectedLanguage)
+            choice,
+            currentLanguage: selectedLanguage,
+            selectedModelID: selectedVoiceModelID,
+            overrides: voiceLanguageOverrides,
+            catalog: voiceModels,
+            installedFiles: installedVoiceModelFileNames,
+            selectableInstalledModelIDs: selectableInstalledModelIDs,
+            availableProviderIDs: Set(voiceProviders.filter(\.isAvailable).map(\.id))
+        )
     }
 
     var effectiveStreamingEnabled: Bool {
