@@ -163,11 +163,9 @@ private struct InstalledNemoSpeechModelRuntimeAdapter: InstalledNemoSpeechModelR
               let fileName = requestedModel.localFileName else {
             return nil
         }
-        guard let requestedArtifact = try? artifactLocator.resolveArtifact(
+        let requestedArtifact = try artifactLocator.resolveArtifact(
             for: requestedModel,
-            modelFileName: fileName) else {
-            return nil
-        }
+            modelFileName: fileName)
         guard FileManager.default.fileExists(atPath: requestedArtifact.artifactURL.path) else {
             return nil
         }

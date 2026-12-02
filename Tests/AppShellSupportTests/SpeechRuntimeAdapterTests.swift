@@ -103,6 +103,37 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
         XCTAssertFalse(preparation.usesManagedRuntime)
     }
 
+    func testNemoArtifactLocationFailureDoesNotBecomeAWhisperFallback() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let modelsDirectoryURL = root.appendingPathComponent("models", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelsDirectoryURL, withIntermediateDirectories: true)
+        try Data().write(to: modelsDirectoryURL.appendingPathComponent("ggml-base.bin"))
+        let runtime = makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL)
+        let registry = SpeechModelRuntimeAdapterRegistry(
+            configurationResolver: SpeechRuntimeConfigurationResolver(
+                capabilityProfiler: CapabilityProfiler()),
+            artifactLocator: SpeechModelArtifactLocator(
+                whisperModelsDirectoryProvider: { modelsDirectoryURL },
+                parakeetModelURLProvider: { _ in throw TestArtifactLocationError.unavailable },
+                nativeModelURLProvider: { _ in root.appendingPathComponent("unused-fluid-model") }),
+            bundledRuntimeCoordinator: BundledWhisperCLIRuntimeCoordinator(
+                prepareOperation: { runtime }),
+            installedNemoModelURLProvider: { _ in root.appendingPathComponent("parakeet.gguf") },
+            publishStatus: { _, _ in },
+            publishDiagnostic: { _ in },
+            publishDebug: { _ in })
+
+        do {
+            _ = try await registry.resolve(request(
+                options: makeOptions(modelID: "parakeet.multilingual"),
+                requestedModelID: "parakeet.multilingual"))
+            XCTFail("An artifact-location error must be reported instead of falling back to Whisper.")
+        } catch {
+            XCTAssertTrue(error is TestArtifactLocationError)
+        }
+    }
+
     func testWhisperAdapterResolvesInstalledModelAndArtifact() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -253,4 +284,8 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             defaultModelFileName: "ggml-base.bin",
             manifest: nil)
     }
+}
+
+private enum TestArtifactLocationError: Error {
+    case unavailable
 }
