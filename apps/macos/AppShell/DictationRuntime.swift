@@ -390,6 +390,49 @@ final class DictationRuntime: @unchecked Sendable {
         speechEngineConfigurationCoordinator.snapshot().loadedModelPath != nil
     }
     private let liveTranscriptUpdateCoordinator = LiveTranscriptUpdateCoordinator()
+    private let dictationLiveTranscriptCoordinatorStore =
+        SynchronizedLazyValue<DictationLiveTranscriptCoordinator>()
+    private var dictationLiveTranscriptCoordinator: DictationLiveTranscriptCoordinator {
+        dictationLiveTranscriptCoordinatorStore.value {
+            DictationLiveTranscriptCoordinator(
+                sessionLock: sessionLock,
+                sessionState: sessionState,
+                insertionQueue: insertionQueue,
+                transcriptUpdates: liveTranscriptUpdateCoordinator,
+                operations: DictationLiveTranscriptOperations(
+                    speechActivityDetected: { [weak self] in
+                        self?.audioProcessingCoordinator.activitySnapshot().isSpeechDetected ?? false
+                    },
+                    hasLockedTarget: { [weak self] in
+                        self?.liveTextDeliveryCoordinator.state.target != nil
+                    },
+                    currentGeneration: { [weak self] in
+                        self?.liveInsertionGeneration ?? 0
+                    },
+                    makeRequest: { [weak self] transcriptUpdates, partial, sessionID, generation in
+                        guard let self,
+                              let context = self.executionContext(for: sessionID) else { return nil }
+                        return transcriptUpdates.makeRequest(
+                            from: partial,
+                            generation: generation,
+                            locale: context.locale,
+                            applySnippets: { text, locale in
+                                context.snippetMatcher.applyToFinal(text, locale: locale)
+                            },
+                            applyStableCommit: { stable in
+                                self.sessionState.handle(
+                                    .stableCommit(
+                                        sessionID: sessionID,
+                                        committedPrefix: stable.committedPrefix,
+                                        tail: stable.tail)) == .applied
+                            })
+                    },
+                    submitRequest: { [weak self] request in
+                        guard let self else { return }
+                        await self.liveCoordinator().submit(request)
+                    }))
+        }
+    }
     private let textProcessor = DictationTextProcessor()
     private let reprocessingCoordinatorStore = SynchronizedLazyValue<DictationReprocessingCoordinator>()
     private var reprocessingCoordinator: DictationReprocessingCoordinator {
@@ -867,7 +910,6 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
     private var liveInsertionGeneration: UInt64 = 0
-    private var liveInsertionSubmissionTask: Task<Void, Never>?
     private let liveInsertionCoordinatorStore = SynchronizedLazyValue<LiveInsertionCoordinator>()
     private var liveInsertionCoordinator: LiveInsertionCoordinator {
         liveInsertionCoordinatorStore.value {
@@ -1522,77 +1564,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func handlePartialText(_ partial: PartialTranscript, sessionID: UUID) {
-        let sessionSnapshot = sessionState.snapshot()
-        guard sessionSnapshot.sessionID == sessionID,
-              isRunning(state: sessionSnapshot.state),
-              runningMode(sessionSnapshot.mode) == .streaming
-        else { return }
-        guard handleSessionEvent(
-            .partialSegment(sessionID: sessionID, text: partial.text),
-            forSessionID: sessionID) == .applied else {
-            return
-        }
-        let runtimeSnapshot = withSessionLock { () -> (
-            generation: UInt64,
-            speechActivityDetected: Bool,
-            hasLockedTarget: Bool
-        )? in
-            let current = sessionState.snapshot()
-            guard current.sessionID == sessionID,
-                  isRunning(state: current.state),
-                  runningMode(current.mode) == .streaming
-            else { return nil }
-            return (
-                generation: liveInsertionGeneration,
-                speechActivityDetected: audioProcessingCoordinator.activitySnapshot().isSpeechDetected,
-                hasLockedTarget: liveTextDeliveryCoordinator.state.target != nil)
-        }
-        guard let runtimeSnapshot else { return }
-        // Ohne gesichertes Textziel: RMS-Gate, sonst „Warten auf Ziel“ nur durch echten Sprachbeginn auslösen.
-        // Mit Ziel: Partials sofort einfügen (sonst wirken leise Anfänge/Fernfeld-Mikros hackelig oder leer).
-        guard LiveTranscriptAdmissionPolicy.shouldAcceptPartial(
-            hasLockedTarget: runtimeSnapshot.hasLockedTarget,
-            speechActivityDetected: runtimeSnapshot.speechActivityDetected) else {
-            return
-        }
-        guard let preparedPartial = liveTranscriptUpdateCoordinator.prepare(partial) else { return }
-
-        insertionQueue.async { [weak self] in
-            guard let self else { return }
-            let request = self.withSessionLock { () -> LiveInsertionRequest? in
-                let current = self.sessionState.snapshot()
-                guard current.sessionID == sessionID,
-                      self.liveInsertionGeneration == runtimeSnapshot.generation,
-                      self.isRunning(state: current.state),
-                      self.runningMode(current.mode) == .streaming,
-                      let context = self.executionContext(for: sessionID)
-                else { return nil }
-                return self.liveTranscriptUpdateCoordinator.makeRequest(
-                    from: preparedPartial,
-                    generation: runtimeSnapshot.generation,
-                    locale: context.locale,
-                    applySnippets: { text, locale in
-                        context.snippetMatcher.applyToFinal(text, locale: locale)
-                    },
-                    applyStableCommit: { stable in
-                        self.sessionState.handle(
-                            .stableCommit(
-                                sessionID: sessionID,
-                                committedPrefix: stable.committedPrefix,
-                                tail: stable.tail)) == .applied
-                    })
-            }
-            guard let request else { return }
-            let previousSubmission = self.withSessionLock {
-                self.liveInsertionSubmissionTask
-            }
-            let submission = Task { [weak self] in
-                guard let self else { return }
-                await previousSubmission?.value
-                await self.liveCoordinator().submit(request)
-            }
-            self.withSessionLock { self.liveInsertionSubmissionTask = submission }
-        }
+        dictationLiveTranscriptCoordinator.handlePartial(partial, sessionID: sessionID)
     }
 
     private func requestMicrophonePermission() async -> Bool {
@@ -1839,10 +1811,8 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func waitForLiveInsertionTasks() async {
-        let (generation, submission) = withSessionLock {
-            (liveInsertionGeneration, liveInsertionSubmissionTask)
-        }
-        await submission?.value
+        let generation = withSessionLock { liveInsertionGeneration }
+        await dictationLiveTranscriptCoordinator.currentSubmissionTask()?.value
         await liveCoordinator().waitUntilIdle(generation: generation)
     }
 

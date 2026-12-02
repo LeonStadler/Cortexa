@@ -287,7 +287,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
     private func makeStartAdmissionCoordinator(
         sessionState: SynchronizedSessionState,
         trace: LockedStartAdmissionTrace,
-        applyStartRequested: @escaping (UUID, SessionMode) -> SessionEventDisposition
+        applyStartRequested: @escaping @Sendable (UUID, SessionMode) -> SessionEventDisposition
     ) -> DictationSessionStartAdmissionCoordinator {
         DictationSessionStartAdmissionCoordinator(
             sessionLock: NSLock(),

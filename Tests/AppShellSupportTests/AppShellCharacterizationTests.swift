@@ -142,6 +142,33 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertTrue(state.diagnosticsText.contains("recovery database unavailable"))
     }
 
+    func testRecoveryProjectionForwardsCoordinatorPublication() async {
+        let jobs = AppShellTestDictationJobPersistence()
+        let state = makeState(jobs: jobs)
+        let dictation = RecoverableDictationSummary(
+            id: UUID(),
+            createdAt: Date(timeIntervalSince1970: 1),
+            state: .interrupted,
+            modelID: "whisper.standard",
+            languageCode: "de",
+            confirmedSampleCount: 0,
+            hasConfirmedAudio: false,
+            canReprocessAudio: false,
+            canResumeTextProcessing: false,
+            canReprocessText: true,
+            failureMessage: nil)
+        let recoveryUpdate = expectation(description: "MacAppState forwards recovery coordinator publication")
+        recoveryUpdate.assertForOverFulfill = false
+        let observation = state.objectWillChange.sink { _ in recoveryUpdate.fulfill() }
+
+        jobs.recoverableDictations = [dictation]
+        state.refreshRecoverableDictations()
+
+        XCTAssertEqual(state.recoverableDictations.map(\.id), [dictation.id])
+        await fulfillment(of: [recoveryUpdate], timeout: 1)
+        withExtendedLifetime(observation) {}
+    }
+
     func testDefaultRuntimeCompositionUsesDistinctJobPersistenceAdapter() {
         let storageRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("runtime-composition-\(UUID().uuidString)", isDirectory: true)

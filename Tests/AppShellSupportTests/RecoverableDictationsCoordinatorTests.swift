@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 @testable import AppShellSupport
@@ -6,45 +7,42 @@ import XCTest
 final class RecoverableDictationsCoordinatorTests: XCTestCase {
     func testRefreshPublishesRecoveryLoadFailureWithoutClearingLastProjection() {
         let jobID = UUID()
-        var current = [makeSummary(id: jobID)]
-        var loadError: Error? = RecoveryTestError.loadFailed
-        var projectedError: String?
+        var loadError: Error?
+        var shouldReturnSummary = true
         var diagnostics: [String] = []
         let coordinator = makeCoordinator(
             load: {
                 if let loadError { throw loadError }
-                return []
+                return shouldReturnSummary ? [self.makeSummary(id: jobID)] : []
             },
             reprocess: { _ in },
             delete: { _ in },
             currentHistory: { [] },
             reloadHistory: {},
             copy: { _ in },
-            currentReprocessingID: { nil },
-            setRecoverable: { current = $0 },
-            setLoadError: { projectedError = $0 },
-            setReprocessingID: { _ in },
-            removeRecoverable: { _ in },
             appendDiagnostic: { diagnostics.append($0) })
 
         coordinator.refresh()
+        XCTAssertEqual(coordinator.recoverableDictations.map(\.id), [jobID])
+        XCTAssertNil(coordinator.recoverableDictationsLoadError)
 
-        XCTAssertEqual(current.map(\.id), [jobID])
-        XCTAssertNotNil(projectedError)
+        loadError = RecoveryTestError.loadFailed
+        coordinator.refresh()
+
+        XCTAssertEqual(coordinator.recoverableDictations.map(\.id), [jobID])
+        XCTAssertNotNil(coordinator.recoverableDictationsLoadError)
         XCTAssertEqual(diagnostics.count, 1)
 
         loadError = nil
+        shouldReturnSummary = false
         coordinator.refresh()
 
-        XCTAssertTrue(current.isEmpty)
-        XCTAssertNil(projectedError)
+        XCTAssertTrue(coordinator.recoverableDictations.isEmpty)
+        XCTAssertNil(coordinator.recoverableDictationsLoadError)
     }
 
     func testReprocessCancellationRefreshesRecoveryAndClearsProgressProjection() async {
         let jobID = UUID()
-        let finished = expectation(description: "reprocessing cancellation finishes")
-        var didStart = false
-        var activeID: UUID?
         var diagnostics: [String] = []
         var loadCount = 0
         let coordinator = makeCoordinator(
@@ -57,31 +55,23 @@ final class RecoverableDictationsCoordinatorTests: XCTestCase {
             currentHistory: { [] },
             reloadHistory: {},
             copy: { _ in },
-            currentReprocessingID: { activeID },
-            setRecoverable: { _ in },
-            setLoadError: { _ in },
-            setReprocessingID: { id in
-                activeID = id
-                if id == nil, didStart { finished.fulfill() }
-                if id == jobID { didStart = true }
-            },
-            removeRecoverable: { _ in },
             appendDiagnostic: { diagnostics.append($0) })
+        let completion = watchForReprocessingFinish(coordinator)
 
         coordinator.reprocess(jobID)
+        XCTAssertEqual(coordinator.reprocessingDictationID, jobID)
         coordinator.reprocess(UUID())
-        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertEqual(coordinator.reprocessingDictationID, jobID)
+        await fulfillment(of: [completion.expectation], timeout: 2)
+        withExtendedLifetime(completion.observation) {}
 
-        XCTAssertNil(activeID)
+        XCTAssertNil(coordinator.reprocessingDictationID)
         XCTAssertEqual(loadCount, 1)
         XCTAssertEqual(diagnostics, ["Die Wiederverarbeitung wurde unterbrochen und kann erneut gestartet werden."])
     }
 
     func testSuccessfulReprocessRefreshesRecoveryAndHistoryBeforeClearingProgress() async {
         let jobID = UUID()
-        let finished = expectation(description: "successful reprocessing finishes")
-        var didStart = false
-        var activeID: UUID?
         var reprocessedIDs: [UUID] = []
         var loadCount = 0
         var historyReloadCount = 0
@@ -95,31 +85,22 @@ final class RecoverableDictationsCoordinatorTests: XCTestCase {
             currentHistory: { [] },
             reloadHistory: { historyReloadCount += 1 },
             copy: { _ in },
-            currentReprocessingID: { activeID },
-            setRecoverable: { _ in },
-            setLoadError: { _ in },
-            setReprocessingID: { id in
-                activeID = id
-                if id == nil, didStart { finished.fulfill() }
-                if id == jobID { didStart = true }
-            },
-            removeRecoverable: { _ in },
             appendDiagnostic: { _ in })
+        let completion = watchForReprocessingFinish(coordinator)
 
         coordinator.reprocess(jobID)
-        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertEqual(coordinator.reprocessingDictationID, jobID)
+        await fulfillment(of: [completion.expectation], timeout: 2)
+        withExtendedLifetime(completion.observation) {}
 
         XCTAssertEqual(reprocessedIDs, [jobID])
         XCTAssertEqual(loadCount, 1)
         XCTAssertEqual(historyReloadCount, 1)
-        XCTAssertNil(activeID)
+        XCTAssertNil(coordinator.reprocessingDictationID)
     }
 
     func testReprocessFailureRefreshesRecoveryAndClearsProgressProjection() async {
         let jobID = UUID()
-        let finished = expectation(description: "reprocessing failure finishes")
-        var didStart = false
-        var activeID: UUID?
         var diagnostics: [String] = []
         var loadCount = 0
         var historyReloadCount = 0
@@ -133,24 +114,18 @@ final class RecoverableDictationsCoordinatorTests: XCTestCase {
             currentHistory: { [] },
             reloadHistory: { historyReloadCount += 1 },
             copy: { _ in },
-            currentReprocessingID: { activeID },
-            setRecoverable: { _ in },
-            setLoadError: { _ in },
-            setReprocessingID: { id in
-                activeID = id
-                if id == nil, didStart { finished.fulfill() }
-                if id == jobID { didStart = true }
-            },
-            removeRecoverable: { _ in },
             appendDiagnostic: { diagnostics.append($0) })
+        let completion = watchForReprocessingFinish(coordinator)
 
         coordinator.reprocess(jobID)
-        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertEqual(coordinator.reprocessingDictationID, jobID)
+        await fulfillment(of: [completion.expectation], timeout: 2)
+        withExtendedLifetime(completion.observation) {}
 
         XCTAssertEqual(loadCount, 1)
         XCTAssertEqual(historyReloadCount, 0)
         XCTAssertEqual(diagnostics.count, 1)
-        XCTAssertNil(activeID)
+        XCTAssertNil(coordinator.reprocessingDictationID)
     }
 
     func testDiscardFailureKeepsRecoveryEntryAndCopyUsesHistoryController() {
@@ -160,12 +135,11 @@ final class RecoverableDictationsCoordinatorTests: XCTestCase {
             text: "gesichertes Transkript",
             languageCode: "de-DE",
             mode: "finalize")
-        var removedIDs: [UUID] = []
         var diagnostics: [String] = []
         var deleteFails = true
         var copiedEntry: TranscriptHistoryEntry?
         let coordinator = makeCoordinator(
-            load: { [] },
+            load: { [self.makeSummary(id: jobID)] },
             reprocess: { _ in },
             delete: { _ in
                 if deleteFails { throw RecoveryTestError.deleteFailed }
@@ -173,22 +147,18 @@ final class RecoverableDictationsCoordinatorTests: XCTestCase {
             currentHistory: { [entry] },
             reloadHistory: {},
             copy: { copiedEntry = $0 },
-            currentReprocessingID: { nil },
-            setRecoverable: { _ in },
-            setLoadError: { _ in },
-            setReprocessingID: { _ in },
-            removeRecoverable: { removedIDs.append($0) },
             appendDiagnostic: { diagnostics.append($0) })
 
+        coordinator.refresh()
         coordinator.discard(jobID)
-        XCTAssertTrue(removedIDs.isEmpty)
+        XCTAssertEqual(coordinator.recoverableDictations.map(\.id), [jobID])
         XCTAssertEqual(diagnostics.count, 1)
         coordinator.copyTranscript(jobID)
         XCTAssertEqual(copiedEntry, entry)
 
         deleteFails = false
         coordinator.discard(jobID)
-        XCTAssertEqual(removedIDs, [jobID])
+        XCTAssertTrue(coordinator.recoverableDictations.isEmpty)
     }
 
     private func makeCoordinator(
@@ -198,11 +168,6 @@ final class RecoverableDictationsCoordinatorTests: XCTestCase {
         currentHistory: @escaping () -> [TranscriptHistoryEntry],
         reloadHistory: @escaping () -> Void,
         copy: @escaping (TranscriptHistoryEntry) -> Void,
-        currentReprocessingID: @escaping () -> UUID?,
-        setRecoverable: @escaping ([RecoverableDictationSummary]) -> Void,
-        setLoadError: @escaping (String?) -> Void,
-        setReprocessingID: @escaping (UUID?) -> Void,
-        removeRecoverable: @escaping (UUID) -> Void,
         appendDiagnostic: @escaping (String) -> Void
     ) -> RecoverableDictationsCoordinator {
         RecoverableDictationsCoordinator(
@@ -212,12 +177,18 @@ final class RecoverableDictationsCoordinatorTests: XCTestCase {
             currentHistory: currentHistory,
             reloadHistory: reloadHistory,
             copyHistoryEntry: copy,
-            currentReprocessingID: currentReprocessingID,
-            setRecoverableDictations: setRecoverable,
-            setLoadError: setLoadError,
-            setReprocessingID: setReprocessingID,
-            removeRecoverableDictation: removeRecoverable,
             appendDiagnostic: appendDiagnostic)
+    }
+
+    private func watchForReprocessingFinish(
+        _ coordinator: RecoverableDictationsCoordinator
+    ) -> (expectation: XCTestExpectation, observation: AnyCancellable) {
+        let completion = expectation(description: "reprocessing finishes")
+        let observation = coordinator.$reprocessingDictationID
+            .dropFirst()
+            .filter { $0 == nil }
+            .sink { _ in completion.fulfill() }
+        return (completion, observation)
     }
 
     private func makeSummary(id: UUID) -> RecoverableDictationSummary {

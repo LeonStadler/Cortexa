@@ -441,9 +441,15 @@ final class MacAppState: ObservableObject {
     @Published var dictionaryTerms: [DictionaryTerm] = []
     @Published var dictionaryReviewQueue: [DictionaryReviewCandidate] = []
     @Published var transcriptHistory: [TranscriptHistoryEntry] = []
-    @Published private(set) var recoverableDictations: [RecoverableDictationSummary] = []
-    @Published private(set) var recoverableDictationsLoadError: String?
-    @Published private(set) var reprocessingDictationID: UUID?
+    var recoverableDictations: [RecoverableDictationSummary] {
+        recoverableDictationsCoordinator.recoverableDictations
+    }
+    var recoverableDictationsLoadError: String? {
+        recoverableDictationsCoordinator.recoverableDictationsLoadError
+    }
+    var reprocessingDictationID: UUID? {
+        recoverableDictationsCoordinator.reprocessingDictationID
+    }
     @Published private(set) var aiModels: [AIModelDescriptor] = []
     @Published private(set) var voiceProviders: [VoiceProviderDescriptor] = []
     @Published private(set) var voiceModels: [VoiceModelDescriptor] = []
@@ -488,6 +494,7 @@ final class MacAppState: ObservableObject {
     private var aiProcessingService = AIProcessingService()
     private let appConfiguration: MacAppConfiguration
     private var permissionCoordinatorObservation: AnyCancellable?
+    private var recoverableDictationsCoordinatorObservation: AnyCancellable?
 
     private lazy var permissionCoordinator = PermissionCoordinator(
         permissionController: permissionController,
@@ -684,11 +691,6 @@ final class MacAppState: ObservableObject {
         currentHistory: { [weak self] in self?.transcriptHistory ?? [] },
         reloadHistory: { [weak self] in self?.transcriptHistoryController.loadHistory() },
         copyHistoryEntry: { [weak self] entry in self?.transcriptHistoryController.copyHistoryEntry(entry) },
-        currentReprocessingID: { [weak self] in self?.reprocessingDictationID },
-        setRecoverableDictations: { [weak self] entries in self?.setRecoverableDictations(entries) },
-        setLoadError: { [weak self] error in self?.setRecoverableDictationsLoadError(error) },
-        setReprocessingID: { [weak self] jobID in self?.setReprocessingDictationID(jobID) },
-        removeRecoverableDictation: { [weak self] jobID in self?.removeRecoverableDictation(jobID) },
         appendDiagnostic: { [weak self] message in self?.appendDiagnostic(message) }
     )
     private lazy var diagnosticsController = DiagnosticsController(
@@ -1108,6 +1110,12 @@ final class MacAppState: ObservableObject {
                 self?.objectWillChange.send()
             }
         }
+        recoverableDictationsCoordinatorObservation =
+            recoverableDictationsCoordinator.objectWillChange.sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    self?.objectWillChange.send()
+                }
+            }
         refreshPermissionStates()
         permissionCoordinator.beginLaunchPermissionStabilization()
         if !skipStartupSystemHooks {
@@ -1211,22 +1219,6 @@ final class MacAppState: ObservableObject {
 
     func reloadTranscriptHistory() {
         transcriptHistoryController.loadHistory()
-    }
-
-    func setRecoverableDictations(_ dictations: [RecoverableDictationSummary]) {
-        recoverableDictations = dictations
-    }
-
-    func setRecoverableDictationsLoadError(_ message: String?) {
-        recoverableDictationsLoadError = message
-    }
-
-    func setReprocessingDictationID(_ id: UUID?) {
-        reprocessingDictationID = id
-    }
-
-    func removeRecoverableDictation(_ id: UUID) {
-        recoverableDictations.removeAll { $0.id == id }
     }
 
     func copyAllHistoryToClipboard() {
