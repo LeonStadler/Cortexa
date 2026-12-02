@@ -70,6 +70,29 @@ struct VoiceModelCapabilityPolicy {
         model.supports(languageCode: language.rawValue)
     }
 
+    func languageOverridesAfterModelSelection(
+        previousLanguage: DictationLanguage,
+        selectedLanguage: DictationLanguage,
+        hadOverride: Bool,
+        selectedModel: VoiceModelDescriptor,
+        currentOverrides: [VoiceLanguageOverride]
+    ) -> [VoiceLanguageOverride]? {
+        guard hadOverride,
+            previousLanguage != .auto,
+            previousLanguage == selectedLanguage else { return nil }
+
+        let remainingOverrides = currentOverrides.filter {
+            $0.languageCode != previousLanguage.rawValue
+        }
+        guard supports(language: selectedLanguage, model: selectedModel) else {
+            return remainingOverrides
+        }
+        return remainingOverrides + [VoiceLanguageOverride(
+            languageCode: selectedLanguage.rawValue,
+            modelID: selectedModel.id
+        )]
+    }
+
     func incompatibleActiveChoices(
         model: VoiceModelDescriptor,
         proposedLanguage: DictationLanguage,

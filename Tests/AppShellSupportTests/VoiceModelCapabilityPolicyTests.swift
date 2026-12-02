@@ -295,6 +295,80 @@ final class VoiceModelCapabilityPolicyTests: XCTestCase {
             catalog: models, installedFiles: files)?.id, standard.id)
     }
 
+    func testModelSelectionUpdatesExistingOverrideAndPreservesOtherLanguages() {
+        let standard = model("whisper.standard")
+        let overrides = [
+            VoiceLanguageOverride(languageCode: "en", modelID: "existing-english"),
+            VoiceLanguageOverride(languageCode: "de", modelID: "existing-german"),
+            VoiceLanguageOverride(languageCode: "fr", modelID: "existing-french"),
+        ]
+
+        let updated = policy.languageOverridesAfterModelSelection(
+            previousLanguage: .german,
+            selectedLanguage: .german,
+            hadOverride: true,
+            selectedModel: standard,
+            currentOverrides: overrides
+        )
+
+        XCTAssertEqual(updated, [
+            overrides[0],
+            overrides[2],
+            VoiceLanguageOverride(languageCode: "de", modelID: standard.id),
+        ])
+    }
+
+    func testModelSelectionRemovesExistingOverrideWhenModelCannotServeLanguage() {
+        let englishOnly = model("whisper.nano.en")
+        let overrides = [
+            VoiceLanguageOverride(languageCode: "de", modelID: "existing-german"),
+            VoiceLanguageOverride(languageCode: "en", modelID: "existing-english"),
+        ]
+
+        let updated = policy.languageOverridesAfterModelSelection(
+            previousLanguage: .german,
+            selectedLanguage: .german,
+            hadOverride: true,
+            selectedModel: englishOnly,
+            currentOverrides: overrides
+        )
+
+        XCTAssertEqual(updated, [overrides[1]])
+    }
+
+    func testModelSelectionDoesNotCreateOverrideWhenNoneExisted() {
+        let standard = model("whisper.standard")
+        let overrides = [VoiceLanguageOverride(languageCode: "en", modelID: "existing-english")]
+
+        XCTAssertNil(policy.languageOverridesAfterModelSelection(
+            previousLanguage: .german,
+            selectedLanguage: .german,
+            hadOverride: false,
+            selectedModel: standard,
+            currentOverrides: overrides
+        ))
+    }
+
+    func testModelSelectionLeavesOtherLanguageAndAutomaticOverridesUntouched() {
+        let standard = model("whisper.standard")
+        let overrides = [VoiceLanguageOverride(languageCode: "de", modelID: "existing-german")]
+
+        XCTAssertNil(policy.languageOverridesAfterModelSelection(
+            previousLanguage: .german,
+            selectedLanguage: .english,
+            hadOverride: true,
+            selectedModel: standard,
+            currentOverrides: overrides
+        ))
+        XCTAssertNil(policy.languageOverridesAfterModelSelection(
+            previousLanguage: .auto,
+            selectedLanguage: .auto,
+            hadOverride: true,
+            selectedModel: standard,
+            currentOverrides: overrides
+        ))
+    }
+
     func testNativeEnglishModelRequiresEnglishAndNeverSilentlyFallsBack() {
         let phonon = VoiceModelDescriptor(
             id: "fermion.phonon2", providerID: "fermion.phonon2",

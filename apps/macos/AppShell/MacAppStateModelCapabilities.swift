@@ -269,16 +269,14 @@ extension MacAppState {
         setSelectedVoiceModel(model)
         guard selectedVoiceModelID == model.id else { return }
         if selectedLanguage != language { selectedLanguage = language }
-        if shouldUpdateVoiceModelLanguageOverride(
+        if let updatedOverrides = VoiceModelCapabilityPolicy().languageOverridesAfterModelSelection(
             previousLanguage: previousLanguage,
             selectedLanguage: selectedLanguage,
-            hadOverride: hadOverride
+            hadOverride: hadOverride,
+            selectedModel: model,
+            currentOverrides: voiceLanguageOverrides
         ) {
-            voiceLanguageOverrides.removeAll { $0.languageCode == previousLanguage.rawValue }
-            if VoiceModelCapabilityPolicy().supports(language: selectedLanguage, model: model) {
-                voiceLanguageOverrides.append(VoiceLanguageOverride(
-                    languageCode: selectedLanguage.rawValue, modelID: model.id))
-            }
+            voiceLanguageOverrides = updatedOverrides
             speechModelController.sanitizeSpeechModelSelections()
         }
     }
@@ -396,12 +394,4 @@ extension MacAppState {
         let raw = UserDefaults.standard.string(forKey: "wispr.uiLanguage") ?? AppLanguage.system.rawValue
         return AppLanguage(rawValue: raw) ?? .system
     }
-}
-
-func shouldUpdateVoiceModelLanguageOverride(
-    previousLanguage: DictationLanguage,
-    selectedLanguage: DictationLanguage,
-    hadOverride: Bool
-) -> Bool {
-    hadOverride && previousLanguage != .auto && previousLanguage == selectedLanguage
 }
