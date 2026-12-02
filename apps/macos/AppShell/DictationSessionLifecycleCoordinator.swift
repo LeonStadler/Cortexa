@@ -1,4 +1,5 @@
 import Foundation
+import SessionCore
 
 struct DictationSessionLifecycleOperations: Sendable {
     let cleanupIsActive: @Sendable () -> Bool
@@ -15,9 +16,9 @@ struct DictationSessionLifecycleOperations: Sendable {
     let cleanupSession: @Sendable (UUID) async -> Bool
     let finishJournal: @Sendable (UUID) -> Void
     let publishDiagnostic: @Sendable (String) -> Void
-    let admitAbort: @Sendable (UUID?) -> UUID?
-    let abortStillOwnsSession: @Sendable (UUID) -> Bool
-    let clearAbortAdmission: @Sendable () -> Void
+    let admitAbort: @Sendable (UUID?) -> SessionAbortAdmissionToken?
+    let abortStillOwnsSession: @Sendable (SessionAbortAdmissionToken) -> Bool
+    let clearAbortAdmission: @Sendable (SessionAbortAdmissionToken) -> Void
     let currentSoundFeedback: @Sendable () -> SoundFeedbackConfiguration?
     let markFailed: @Sendable (UUID, String) -> Void
     let persistFailed: @Sendable (UUID, String) throws -> Void
@@ -138,12 +139,13 @@ actor DictationSessionLifecycleCoordinator {
     }
 
     func abort(reason: String, requiredActiveSession: UUID?) async {
-        guard let sessionID = operations.admitAbort(requiredActiveSession) else { return }
+        guard let admission = operations.admitAbort(requiredActiveSession) else { return }
+        let sessionID = admission.sessionID
         operations.invalidateLiveInsertion()
         await operations.waitForInsertion()
 
-        guard operations.abortStillOwnsSession(sessionID) else {
-            operations.clearAbortAdmission()
+        guard operations.abortStillOwnsSession(admission) else {
+            operations.clearAbortAdmission(admission)
             return
         }
 
@@ -159,12 +161,12 @@ actor DictationSessionLifecycleCoordinator {
         operations.publishErrorStatus(sessionID)
 
         guard await operations.cleanupSession(sessionID) else {
-            operations.clearAbortAdmission()
+            operations.clearAbortAdmission(admission)
             return
         }
         operations.finishJournal(sessionID)
         operations.publishDiagnostic(reason)
         operations.playFailureSound(feedback)
-        operations.clearAbortAdmission()
+        operations.clearAbortAdmission(admission)
     }
 }

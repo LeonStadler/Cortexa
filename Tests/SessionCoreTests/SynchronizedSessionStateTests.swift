@@ -92,4 +92,96 @@ final class SynchronizedSessionStateTests: XCTestCase {
         XCTAssertEqual(state.handle(.cancelRequested(sessionID: sessionID)), .applied)
         XCTAssertFalse(state.acceptsStartTask(sessionID: sessionID))
     }
+
+    func testAbortAdmissionIsOwnedByOneMatchingSessionUntilReleased() throws {
+        let state = SynchronizedSessionState()
+        let sessionID = UUID()
+        XCTAssertEqual(
+            state.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert)),
+            .applied)
+
+        let admission = state.reserveAbort(
+            sessionID: sessionID,
+            condition: .abortableSession)
+
+        XCTAssertEqual(admission?.sessionID, sessionID)
+        XCTAssertTrue(state.hasAbortAdmission)
+        let token = try XCTUnwrap(admission)
+        XCTAssertTrue(state.abortAdmissionIsCurrent(token))
+        XCTAssertNil(state.reserveAbort(sessionID: sessionID, condition: .abortableSession))
+        XCTAssertNil(state.reserveAbort(sessionID: UUID(), condition: .currentSession))
+
+        XCTAssertTrue(state.releaseAbortAdmission(token))
+        XCTAssertFalse(state.hasAbortAdmission)
+    }
+
+    func testAbortAdmissionConditionDistinguishesCurrentFromAbortableSession() throws {
+        let state = SynchronizedSessionState()
+        let sessionID = UUID()
+        XCTAssertEqual(
+            state.handle(.startRequested(sessionID: sessionID, mode: .finalizeInsert)),
+            .applied)
+        XCTAssertEqual(state.handle(.recordingStarted(sessionID: sessionID)), .applied)
+        XCTAssertEqual(state.handle(.stopRequested(sessionID: sessionID)), .applied)
+        XCTAssertEqual(state.handle(.finalSegment(sessionID: sessionID, text: "done")), .applied)
+        XCTAssertEqual(
+            state.handle(.insertSucceeded(sessionID: sessionID, operationID: UUID())),
+            .applied)
+
+        XCTAssertNil(state.reserveAbort(sessionID: sessionID, condition: .abortableSession))
+        let admission = try XCTUnwrap(
+            state.reserveAbort(sessionID: sessionID, condition: .currentSession))
+        XCTAssertFalse(state.abortAdmissionIsCurrent(admission))
+        XCTAssertTrue(state.releaseAbortAdmission(admission))
+    }
+
+    func testResetDoesNotReleaseAbortReservationAndOldTokenCannotClearNextAdmission() throws {
+        let state = SynchronizedSessionState()
+        let firstSessionID = UUID()
+        let secondSessionID = UUID()
+        XCTAssertEqual(
+            state.handle(.startRequested(sessionID: firstSessionID, mode: .streamingInsert)),
+            .applied)
+        let firstAdmission = try XCTUnwrap(
+            state.reserveAbort(sessionID: firstSessionID, condition: .currentSession))
+
+        state.reset()
+
+        XCTAssertNil(state.snapshot().sessionID)
+        XCTAssertTrue(state.hasAbortAdmission)
+        XCTAssertFalse(state.abortAdmissionIsCurrent(firstAdmission))
+        XCTAssertTrue(state.releaseAbortAdmission(firstAdmission))
+        XCTAssertEqual(
+            state.handle(.startRequested(sessionID: secondSessionID, mode: .streamingInsert)),
+            .applied)
+        let secondAdmission = try XCTUnwrap(
+            state.reserveAbort(sessionID: secondSessionID, condition: .abortableSession))
+
+        XCTAssertFalse(state.releaseAbortAdmission(firstAdmission))
+        XCTAssertTrue(state.abortAdmissionIsCurrent(secondAdmission))
+        XCTAssertTrue(state.releaseAbortAdmission(secondAdmission))
+    }
+
+    func testConcurrentAbortReservationsAcceptOnlyOneToken() throws {
+        let state = SynchronizedSessionState()
+        let sessionID = UUID()
+        XCTAssertEqual(
+            state.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert)),
+            .applied)
+        let resultLock = NSLock()
+        var admissions: [SessionAbortAdmissionToken] = []
+
+        DispatchQueue.concurrentPerform(iterations: 32) { _ in
+            guard let admission = state.reserveAbort(
+                sessionID: sessionID,
+                condition: .abortableSession) else { return }
+            resultLock.lock()
+            admissions.append(admission)
+            resultLock.unlock()
+        }
+
+        XCTAssertEqual(admissions.count, 1)
+        let admission = try XCTUnwrap(admissions.first)
+        XCTAssertTrue(state.releaseAbortAdmission(admission))
+    }
 }

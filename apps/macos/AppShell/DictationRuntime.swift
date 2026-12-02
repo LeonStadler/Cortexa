@@ -201,8 +201,6 @@ final class DictationRuntime: @unchecked Sendable {
     private let sessionStatusCoordinator = DictationSessionStatusCoordinator()
     private var activeReprocessJobID: UUID? { reprocessingCoordinator.activeJobID }
     private var activeReprocessTask: Task<Void, Error>? { reprocessingCoordinator.activeTask }
-    private var abortInProgress = false
-
     private var activeJobID: UUID? { sessionJobStore.activeJobIdentity?.jobID }
     private var activeAttemptID: UUID? { sessionJobStore.activeJobIdentity?.attemptID }
 
@@ -258,7 +256,7 @@ final class DictationRuntime: @unchecked Sendable {
                         return self.withSessionLock {
                             guard self.sessionState.snapshot().sessionID == sessionID,
                                   !self.sessionCleanupGate.isActive,
-                                  !self.abortInProgress else { return false }
+                                  !self.sessionState.hasAbortAdmission else { return false }
                             return self.sessionState.handle(
                                 .cancelRequested(sessionID: sessionID)) == .applied
                         }
@@ -299,34 +297,39 @@ final class DictationRuntime: @unchecked Sendable {
                     publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
                     admitAbort: { [weak self] requiredActiveSession in
                         guard let self else { return nil }
-                        return self.withSessionLock { () -> UUID? in
-                            guard !self.abortInProgress, !self.sessionCleanupGate.isActive else {
+                        return self.withSessionLock { () -> SessionAbortAdmissionToken? in
+                            guard !self.sessionState.hasAbortAdmission,
+                                  !self.sessionCleanupGate.isActive else {
                                 return nil
                             }
                             let session = self.sessionState.snapshot()
                             if let requiredActiveSession {
-                                guard session.sessionID == requiredActiveSession,
-                                      session.state.isAbortable else { return nil }
+                                guard session.sessionID == requiredActiveSession else { return nil }
                             }
                             guard self.isStarting(state: session.state) || self.isRunning(state: session.state)
                                 || self.activeJobID != nil || self.activeAttemptID != nil
                                 || self.audioJournalStore.hasActiveJobOrJournal,
                                   let sessionID = session.sessionID else { return nil }
-                            self.abortInProgress = true
-                            return sessionID
+                            let condition: SessionAbortAdmissionCondition = requiredActiveSession == nil
+                                ? .currentSession
+                                : .abortableSession
+                            return self.sessionState.reserveAbort(
+                                sessionID: sessionID,
+                                condition: condition)
                         }
                     },
-                    abortStillOwnsSession: { [weak self] sessionID in
+                    abortStillOwnsSession: { [weak self] admission in
                         guard let self else { return false }
                         return self.withSessionLock {
-                            let session = self.sessionState.snapshot()
-                            return self.abortInProgress && !self.sessionCleanupGate.isActive
-                                && session.sessionID == sessionID && session.state.isAbortable
+                            return self.sessionState.abortAdmissionIsCurrent(admission)
+                                && !self.sessionCleanupGate.isActive
                         }
                     },
-                    clearAbortAdmission: { [weak self] in
+                    clearAbortAdmission: { [weak self] admission in
                         guard let self else { return }
-                        self.withSessionLock { self.abortInProgress = false }
+                        _ = self.withSessionLock {
+                            self.sessionState.releaseAbortAdmission(admission)
+                        }
                     },
                     currentSoundFeedback: { [weak self] in
                         guard let self else { return nil }
@@ -938,7 +941,7 @@ final class DictationRuntime: @unchecked Sendable {
             guard session.acceptsStartTask(sessionID: attempt.sessionID),
                   session.mode == expectedMode,
                   !sessionCleanupGate.isActive,
-                  !abortInProgress else { throw CancellationError() }
+                  !sessionState.hasAbortAdmission else { throw CancellationError() }
             guard durableJobStartGate.begin(sessionID: attempt.sessionID) else {
                 throw CancellationError()
             }
@@ -1415,7 +1418,9 @@ final class DictationRuntime: @unchecked Sendable {
         await cancelRuntimeUnloadTaskAndWait()
         let startAdmission = withSessionLock { () -> DictationSessionStartAdmission in
             let sessionSnapshot = sessionState.snapshot()
-            if jobOperationAdmission.isAudioCleanupInProgress || sessionCleanupGate.isActive || abortInProgress {
+            if jobOperationAdmission.isAudioCleanupInProgress
+                || sessionCleanupGate.isActive
+                || sessionState.hasAbortAdmission {
                 return .rejected("Die lokale Wiederherstellung wird noch vorbereitet. Bitte kurz warten.")
             }
             if isRunning(state: sessionSnapshot.state) {

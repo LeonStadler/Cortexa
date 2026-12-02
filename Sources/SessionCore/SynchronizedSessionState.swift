@@ -7,6 +7,7 @@ import Foundation
 public final class SynchronizedSessionState: @unchecked Sendable {
     private let lock = NSLock()
     private var machine = TranscriptionSessionStateMachine()
+    private var abortAdmission: SessionAbortAdmissionToken?
 
     public init() {}
 
@@ -33,11 +34,56 @@ public final class SynchronizedSessionState: @unchecked Sendable {
         locked { machine.snapshot().acceptsStartTask(sessionID: sessionID) }
     }
 
+    public var hasAbortAdmission: Bool {
+        locked { abortAdmission != nil }
+    }
+
+    public func reserveAbort(
+        sessionID: UUID,
+        condition: SessionAbortAdmissionCondition
+    ) -> SessionAbortAdmissionToken? {
+        locked {
+            let snapshot = machine.snapshot()
+            guard snapshot.sessionID == sessionID,
+                  abortAdmission == nil else {
+                return nil
+            }
+            switch condition {
+            case .currentSession:
+                break
+            case .abortableSession:
+                guard snapshot.state.isAbortable else { return nil }
+            }
+            let token = SessionAbortAdmissionToken(sessionID: sessionID, reservationID: UUID())
+            abortAdmission = token
+            return token
+        }
+    }
+
+    public func abortAdmissionIsCurrent(_ token: SessionAbortAdmissionToken) -> Bool {
+        locked {
+            let snapshot = machine.snapshot()
+            return abortAdmission == token
+                && snapshot.sessionID == token.sessionID
+                && snapshot.state.isAbortable
+        }
+    }
+
+    @discardableResult
+    public func releaseAbortAdmission(_ token: SessionAbortAdmissionToken) -> Bool {
+        locked {
+            guard abortAdmission == token else { return false }
+            abortAdmission = nil
+            return true
+        }
+    }
+
     public func snapshot() -> SessionSnapshot {
         locked { machine.snapshot() }
     }
 
     public func reset() {
+        // The lifecycle owner releases an abort reservation after cleanup and journal finish.
         locked { machine.reset() }
     }
 
@@ -45,5 +91,20 @@ public final class SynchronizedSessionState: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return body()
+    }
+}
+
+public enum SessionAbortAdmissionCondition: Sendable {
+    case currentSession
+    case abortableSession
+}
+
+public struct SessionAbortAdmissionToken: Equatable, Sendable {
+    public let sessionID: UUID
+    private let reservationID: UUID
+
+    fileprivate init(sessionID: UUID, reservationID: UUID) {
+        self.sessionID = sessionID
+        self.reservationID = reservationID
     }
 }
