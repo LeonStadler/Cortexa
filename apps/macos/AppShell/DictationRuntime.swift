@@ -433,6 +433,59 @@ final class DictationRuntime: @unchecked Sendable {
                     }))
         }
     }
+    private var sessionStartTaskOperations: DictationSessionStartTaskOperations {
+        DictationSessionStartTaskOperations(
+            sessionAcceptsStartTask: { [weak self] sessionID in
+                self?.sessionState.acceptsStartTask(sessionID: sessionID) ?? false
+            },
+            waitForJournalFinish: { [weak self] in await self?.waitForJournalFinish() },
+            requestMicrophonePermission: { [weak self] in
+                await self?.requestMicrophonePermission() ?? false
+            },
+            finishPermissionInteraction: { [weak self] in self?.publishPermissionInteractionFinished() },
+            publishDebug: { [weak self] message in self?.publishDebug(message) },
+            publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
+            handleMicrophoneDenied: { [weak self] sessionID in
+                await self?.handleMicrophonePermissionDenied(sessionID: sessionID)
+            },
+            requestAccessibilityPermission: { [weak self] requiresDirectInsertion in
+                self?.prepareAccessibilityPermission(
+                    requiresDirectInsertion: requiresDirectInsertion) ?? false
+            },
+            prepareSpeechSession: { [weak self] options, sessionID, accessibilityGranted in
+                guard let self else { throw CancellationError() }
+                return try await self.speechSessionPreparationCoordinator.prepare(
+                    options: options,
+                    sessionID: sessionID,
+                    accessibilityGranted: accessibilityGranted)
+            },
+            prepareTextTarget: { [weak self] sessionID, options, accessibilityGranted in
+                guard let self else { throw CancellationError() }
+                try self.prepareTextTarget(
+                    sessionID: sessionID,
+                    options: options,
+                    accessibilityGranted: accessibilityGranted)
+            },
+            prepareRuntimeSession: { [weak self] attempt in
+                guard let self else { throw CancellationError() }
+                try self.prepareRuntimeSession(attempt: attempt)
+            },
+            markRecordingStarted: { [weak self] sessionID in
+                self?.markRecordingStarted(sessionID: sessionID) ?? false
+            },
+            publishRecordingStarted: { [weak self] attempt in
+                self?.publishRecordingStarted(attempt: attempt)
+            },
+            finishJournal: { [weak self] sessionID in
+                self?.finishJournalAndClearSession(sessionID: sessionID)
+            },
+            handleCancellation: { [weak self] sessionID in
+                await self?.handleStartCancellation(sessionID: sessionID)
+            },
+            abortStart: { [weak self] sessionID, reason in
+                await self?.abortSession(reason: reason, requiredActiveSession: sessionID)
+            })
+    }
     private let speechSessionPreparationCoordinatorStore =
         SynchronizedLazyValue<DictationSpeechSessionPreparationCoordinator>()
     private var speechSessionPreparationCoordinator: DictationSpeechSessionPreparationCoordinator {
@@ -703,8 +756,6 @@ final class DictationRuntime: @unchecked Sendable {
                 })
         }
     }
-    private var accessibilityPermissionGranted = false
-
     private let reprocessingOperation: (@Sendable (UUID) async throws -> Void)?
     private let microphonePermissionOperation: (@Sendable () async -> Bool)?
 
@@ -1159,173 +1210,141 @@ final class DictationRuntime: @unchecked Sendable {
     ) -> Task<Void, Never> {
         Task { [weak self] in
             guard let self else { return }
-
-            guard !Task.isCancelled,
-                  self.sessionState.acceptsStartTask(sessionID: sessionID) else {
-                finishJournalAndClearSession(sessionID: sessionID)
-                return
-            }
-            if let reprocessTask {
-                do {
-                    try await reprocessTask.value
-                } catch is CancellationError {
-                    // Foreground dictation deliberately cancels background reprocessing.
-                } catch {
-                    publishDiagnostic(
-                        "Hintergrund-Wiederverarbeitung wurde vor dem Diktat nicht abgeschlossen: \(error.localizedDescription)")
-                }
-            }
-            await self.waitForJournalFinish()
-            guard !Task.isCancelled,
-                  self.sessionState.acceptsStartTask(sessionID: sessionID) else {
-                finishJournalAndClearSession(sessionID: sessionID)
-                return
-            }
-            let micGranted = await requestMicrophonePermission()
-            guard !Task.isCancelled,
-                  self.sessionState.acceptsStartTask(sessionID: sessionID) else {
-                finishJournalAndClearSession(sessionID: sessionID)
-                return
-            }
-            publishPermissionInteractionFinished()
-            self.publishDebug("permissions.microphone granted=\(micGranted)")
-            guard micGranted else {
-                guard handleSessionEvent(
-                    .permissionChanged(sessionID: sessionID, granted: false),
-                    forSessionID: sessionID) == .applied else { return }
-                publishStatus(.error, forSessionID: sessionID)
-                publishDiagnostic(
-                    DictationRuntimeError.microphonePermissionDenied.localizedDescription)
-                await cleanupSession(sessionID: sessionID)
-                return
-            }
-
-            do {
-                let requiresDirectInsertion =
-                    options.mode == .streaming
-                    || options.finalResultDeliveryMode == .insert
-                    || options.simulateKeypresses
-                let accessibilityGranted = requestAccessibilityPermission(
-                    promptIfNeeded: false)
-                publishPermissionInteractionFinished()
-                publishDebug(
-                    "permissions.accessibility granted=\(accessibilityGranted) requiresDirectInsertion=\(requiresDirectInsertion)"
-                )
-                withSessionLock {
-                    guard self.sessionState.snapshot().sessionID == sessionID else { return }
-                    self.accessibilityPermissionGranted = accessibilityGranted
-                }
-
-                let attempt = try await speechSessionPreparationCoordinator.prepare(
-                    options: options,
-                    sessionID: sessionID,
-                    accessibilityGranted: accessibilityGranted)
-                let effectiveMode = attempt.runtimeMode
-                let speechConfiguration = attempt.speechConfiguration
-
-                if accessibilityGranted {
-                    var lockedTarget = try? captureFocusedTextTarget()
-                    if lockedTarget == nil {
-                        lockedTarget = resolveAvailableTextTarget()
-                    }
-                    let targetBound = withSessionLock { () -> Bool in
-                        guard self.sessionState.snapshot().sessionID == sessionID else { return false }
-                        self.liveTextDeliveryCoordinator.begin(target: lockedTarget)
-                        let sessionSnapshot = self.sessionState.snapshot()
-                        let bindingID = lockedTarget == nil
-                            ? nil : (sessionSnapshot.targetBindingID ?? UUID())
-                        guard self.sessionState.handle(
-                            .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID)) == .applied
-                        else {
-                            self.liveTextDeliveryCoordinator.begin(target: nil)
-                            return false
-                        }
-                        return true
-                    }
-                    guard targetBound else { throw CancellationError() }
-                    if lockedTarget == nil {
-                        publishDiagnostic(
-                            "Kein Textfeld aktiv. Das Diktat startet trotzdem und wartet auf ein fokussiertes Ziel."
-                        )
-                        schedulePendingStreamingInsertionIfNeeded()
-                    }
-                } else {
-                    let targetCleared = withSessionLock { () -> Bool in
-                        guard self.sessionState.snapshot().sessionID == sessionID else { return false }
-                        guard self.sessionState.handle(
-                            .targetAvailabilityChanged(sessionID: sessionID, bindingID: nil)) == .applied
-                        else { return false }
-                        self.liveTextDeliveryCoordinator.begin(target: nil)
-                        self.liveTextDeliveryCoordinator.setWaitingForTarget(false)
-                        return true
-                    }
-                    guard targetCleared else { throw CancellationError() }
-                    if requiresDirectInsertion {
-                        publishDiagnostic(
-                            "Bedienungshilfen fehlen. Das Diktat läuft im eingeschränkten Modus ohne direktes Einfügen."
-                        )
-                    }
-                }
-                withSessionLock {
-                    guard self.sessionState.snapshot().sessionID == sessionID else { return }
-                    self.runningLocale = options.language.locale
-                    self.activeAttempt = attempt
-                    self.mediaPlaybackService.resetPausedPlayers()
-                    self.audioProcessingCoordinator.reset()
-                    self.liveTranscriptUpdateCoordinator.configure(
-                        generation: self.liveInsertionGeneration,
-                        stabilizer: self.speechRuntimeConfigurationResolver
-                            .makeStreamingCommitStabilizer(for: options, runtimeMode: effectiveMode))
-                    self.snippetMatcher = DefaultSnippetMatcher(rules: options.snippetRules)
-                }
-
-                try ensureStartTaskActive(sessionID: sessionID)
-                try await sessionStartCoordinator.start(
-                    attempt: attempt)
-                publishDebug(
-                    "dictation.start.ready effectiveMode=\(effectiveMode == .streaming ? "streaming" : "finalize")"
-                )
-
-                let recordingStarted = withSessionLock { () -> Bool in
-                    guard self.sessionState.snapshot().sessionID == sessionID else { return false }
-                    return self.sessionState.handle(.recordingStarted(sessionID: sessionID)) == .applied
-                }
-                guard recordingStarted else { throw CancellationError() }
-                publishSessionActivity(true)
-                publishStatus(.recording, forSessionID: sessionID)
-                playSoundFeedback(.started, settings: options.soundFeedback)
-                let modeText = effectiveMode == .streaming ? "Streaming Insert" : "Finalize Insert"
-                let translationText = speechConfiguration.asrConfiguration.translationMode == .toEnglish
-                    ? ", translated to English" : ""
-                publishDiagnostic(
-                    "Recording (\(modeText), \(options.language.displayName)\(translationText))")
-            } catch is CancellationError {
-                guard self.sessionState.snapshot().sessionID == sessionID else {
-                    finishJournalAndClearSession(sessionID: sessionID)
-                    return
-                }
-                do {
-                    try stopAudioCapture()
-                } catch {
-                    publishDiagnostic("Audioaufnahme konnte beim Abbruch nicht vollständig abgeschlossen werden: \(error.localizedDescription)")
-                }
-                do {
-                    try updateDurableState(
-                        sessionID: sessionID,
-                        jobState: .interrupted,
-                        attemptState: .interrupted,
-                        failureMessage: nil)
-                } catch {
-                    publishDiagnostic("Abbruchstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
-                }
-                await cleanupSession(sessionID: sessionID)
-                finishJournalAndClearSession(sessionID: sessionID)
-            } catch {
-                await abortSession(
-                    reason: "Start failed: \(error.localizedDescription)",
-                    requiredActiveSession: sessionID)
-            }
+            await self.sessionStartCoordinator.runStartTask(
+                sessionID: sessionID,
+                options: options,
+                reprocessTask: reprocessTask,
+                taskOperations: self.sessionStartTaskOperations)
         }
+    }
+
+    private func handleMicrophonePermissionDenied(sessionID: UUID) async {
+        guard handleSessionEvent(
+            .permissionChanged(sessionID: sessionID, granted: false),
+            forSessionID: sessionID) == .applied else { return }
+        publishStatus(.error, forSessionID: sessionID)
+        publishDiagnostic(DictationRuntimeError.microphonePermissionDenied.localizedDescription)
+        await cleanupSession(sessionID: sessionID)
+    }
+
+    private func prepareAccessibilityPermission(
+        requiresDirectInsertion: Bool
+    ) -> Bool {
+        let granted = requestAccessibilityPermission(promptIfNeeded: false)
+        publishDebug(
+            "permissions.accessibility granted=\(granted) requiresDirectInsertion=\(requiresDirectInsertion)")
+        return granted
+    }
+
+    private func prepareTextTarget(
+        sessionID: UUID,
+        options: DictationStartOptions,
+        accessibilityGranted: Bool
+    ) throws {
+        let requiresDirectInsertion = options.mode == .streaming
+            || options.finalResultDeliveryMode == .insert
+            || options.simulateKeypresses
+        if accessibilityGranted {
+            var lockedTarget = try? captureFocusedTextTarget()
+            if lockedTarget == nil {
+                lockedTarget = resolveAvailableTextTarget()
+            }
+            let targetBound = withSessionLock { () -> Bool in
+                guard sessionState.snapshot().sessionID == sessionID else { return false }
+                liveTextDeliveryCoordinator.begin(target: lockedTarget)
+                let sessionSnapshot = sessionState.snapshot()
+                let bindingID = lockedTarget == nil ? nil : (sessionSnapshot.targetBindingID ?? UUID())
+                guard sessionState.handle(
+                    .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID)) == .applied
+                else {
+                    liveTextDeliveryCoordinator.begin(target: nil)
+                    return false
+                }
+                return true
+            }
+            guard targetBound else { throw CancellationError() }
+            if lockedTarget == nil {
+                publishDiagnostic(
+                    "Kein Textfeld aktiv. Das Diktat startet trotzdem und wartet auf ein fokussiertes Ziel.")
+                schedulePendingStreamingInsertionIfNeeded()
+            }
+            return
+        }
+
+        let targetCleared = withSessionLock { () -> Bool in
+            guard sessionState.snapshot().sessionID == sessionID else { return false }
+            guard sessionState.handle(
+                .targetAvailabilityChanged(sessionID: sessionID, bindingID: nil)) == .applied
+            else { return false }
+            liveTextDeliveryCoordinator.begin(target: nil)
+            liveTextDeliveryCoordinator.setWaitingForTarget(false)
+            return true
+        }
+        guard targetCleared else { throw CancellationError() }
+        if requiresDirectInsertion {
+            publishDiagnostic(
+                "Bedienungshilfen fehlen. Das Diktat läuft im eingeschränkten Modus ohne direktes Einfügen.")
+        }
+    }
+
+    private func prepareRuntimeSession(attempt: EffectiveDictationAttempt) throws {
+        try withSessionLock {
+            guard sessionState.snapshot().sessionID == attempt.sessionID else {
+                throw CancellationError()
+            }
+            runningLocale = attempt.options.language.locale
+            activeAttempt = attempt
+            mediaPlaybackService.resetPausedPlayers()
+            audioProcessingCoordinator.reset()
+            liveTranscriptUpdateCoordinator.configure(
+                generation: liveInsertionGeneration,
+                stabilizer: speechRuntimeConfigurationResolver.makeStreamingCommitStabilizer(
+                    for: attempt.options,
+                    runtimeMode: attempt.runtimeMode))
+            snippetMatcher = DefaultSnippetMatcher(rules: attempt.options.snippetRules)
+        }
+    }
+
+    private func markRecordingStarted(sessionID: UUID) -> Bool {
+        withSessionLock {
+            guard sessionState.snapshot().sessionID == sessionID else { return false }
+            return sessionState.handle(.recordingStarted(sessionID: sessionID)) == .applied
+        }
+    }
+
+    private func publishRecordingStarted(attempt: EffectiveDictationAttempt) {
+        publishSessionActivity(true)
+        publishStatus(.recording, forSessionID: attempt.sessionID)
+        playSoundFeedback(.started, settings: attempt.options.soundFeedback)
+        let modeText = attempt.runtimeMode == .streaming ? "Streaming Insert" : "Finalize Insert"
+        let translationText = attempt.speechConfiguration.asrConfiguration.translationMode == .toEnglish
+            ? ", translated to English" : ""
+        publishDiagnostic(
+            "Recording (\(modeText), \(attempt.options.language.displayName)\(translationText))")
+    }
+
+    private func handleStartCancellation(sessionID: UUID) async {
+        guard sessionState.snapshot().sessionID == sessionID else {
+            finishJournalAndClearSession(sessionID: sessionID)
+            return
+        }
+        do {
+            try stopAudioCapture()
+        } catch {
+            publishDiagnostic(
+                "Audioaufnahme konnte beim Abbruch nicht vollständig abgeschlossen werden: \(error.localizedDescription)")
+        }
+        do {
+            try updateDurableState(
+                sessionID: sessionID,
+                jobState: .interrupted,
+                attemptState: .interrupted,
+                failureMessage: nil)
+        } catch {
+            publishDiagnostic("Abbruchstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
+        }
+        await cleanupSession(sessionID: sessionID)
+        finishJournalAndClearSession(sessionID: sessionID)
     }
 
     func start(options: DictationStartOptions) async {
@@ -1851,7 +1870,6 @@ final class DictationRuntime: @unchecked Sendable {
             self.liveInsertionGeneration += 1
             self.liveTranscriptUpdateCoordinator.invalidate(to: self.liveInsertionGeneration)
             self.audioProcessingCoordinator.reset()
-            self.accessibilityPermissionGranted = false
             return liveInsertionGeneration
         }
         guard let generationToInvalidate else {

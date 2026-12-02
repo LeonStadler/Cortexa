@@ -89,6 +89,107 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
         XCTAssertFalse(steps.snapshot().contains("mute-playback"))
     }
 
+    func testStartTaskRunsAccessPreparationCaptureAndRecordingInOrder() async {
+        let sessionID = UUID()
+        let options = makeOptions(muteMusicWhileDictating: true)
+        let attempt = makeAttempt(sessionID: sessionID, options: options, runtimeMode: .streaming)
+        let steps = LockedStartSteps()
+        let coordinator = DictationSessionStartCoordinator(
+            operations: DictationSessionStartOperations(
+                beginDurableJob: { _ in steps.append("begin-job") },
+                ensureStartTaskActive: { _ in steps.append("ensure-active") },
+                prepareStreamingTranscription: { steps.append("prepare-asr") },
+                prepareAudioCapture: { steps.append("prepare-capture") },
+                mutePlayback: { steps.append("mute-playback") },
+                startAudioCapture: { _ in steps.append("start-capture") }))
+
+        await coordinator.runStartTask(
+            sessionID: sessionID,
+            options: options,
+            reprocessTask: nil,
+            taskOperations: DictationSessionStartTaskOperations(
+                sessionAcceptsStartTask: { receivedID in
+                    XCTAssertEqual(receivedID, sessionID)
+                    steps.append("session-active")
+                    return true
+                },
+                waitForJournalFinish: { steps.append("wait-journal") },
+                requestMicrophonePermission: {
+                    steps.append("request-microphone")
+                    return true
+                },
+                finishPermissionInteraction: { steps.append("permission-finished") },
+                publishDebug: { message in
+                    if message.hasPrefix("permissions.microphone") {
+                        steps.append("debug-microphone")
+                    } else if message.hasPrefix("dictation.start.ready") {
+                        steps.append("debug-ready")
+                    }
+                },
+                publishDiagnostic: { _ in },
+                handleMicrophoneDenied: { _ in steps.append("microphone-denied") },
+                requestAccessibilityPermission: { requiresDirectInsertion in
+                    XCTAssertTrue(requiresDirectInsertion)
+                    steps.append("request-accessibility")
+                    return true
+                },
+                prepareSpeechSession: { _, receivedID, accessibilityGranted in
+                    XCTAssertEqual(receivedID, sessionID)
+                    XCTAssertTrue(accessibilityGranted)
+                    steps.append("prepare-speech-session")
+                    return attempt
+                },
+                prepareTextTarget: { receivedID, _, accessibilityGranted in
+                    XCTAssertEqual(receivedID, sessionID)
+                    XCTAssertTrue(accessibilityGranted)
+                    steps.append("prepare-target")
+                },
+                prepareRuntimeSession: { receivedAttempt in
+                    XCTAssertEqual(receivedAttempt.sessionID, sessionID)
+                    steps.append("prepare-session-context")
+                },
+                markRecordingStarted: { receivedID in
+                    XCTAssertEqual(receivedID, sessionID)
+                    steps.append("recording-transition")
+                    return true
+                },
+                publishRecordingStarted: { receivedAttempt in
+                    XCTAssertEqual(receivedAttempt.sessionID, sessionID)
+                    steps.append("publish-recording")
+                },
+                finishJournal: { _ in steps.append("finish-journal") },
+                handleCancellation: { _ in steps.append("cancel") },
+                abortStart: { _, _ in steps.append("abort") }))
+
+        XCTAssertEqual(steps.snapshot(), [
+            "session-active",
+            "wait-journal",
+            "session-active",
+            "request-microphone",
+            "session-active",
+            "permission-finished",
+            "debug-microphone",
+            "request-accessibility",
+            "permission-finished",
+            "prepare-speech-session",
+            "ensure-active",
+            "prepare-target",
+            "prepare-session-context",
+            "ensure-active",
+            "begin-job",
+            "ensure-active",
+            "prepare-asr",
+            "ensure-active",
+            "prepare-capture",
+            "mute-playback",
+            "start-capture",
+            "ensure-active",
+            "debug-ready",
+            "recording-transition",
+            "publish-recording"
+        ])
+    }
+
     private func makeOptions(muteMusicWhileDictating: Bool) -> DictationStartOptions {
         DictationStartOptions(
             mode: .streaming,

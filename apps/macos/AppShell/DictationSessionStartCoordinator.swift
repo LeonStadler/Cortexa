@@ -10,6 +10,25 @@ struct DictationSessionStartOperations {
     let startAudioCapture: (UUID) throws -> Void
 }
 
+struct DictationSessionStartTaskOperations {
+    let sessionAcceptsStartTask: (UUID) -> Bool
+    let waitForJournalFinish: () async -> Void
+    let requestMicrophonePermission: () async -> Bool
+    let finishPermissionInteraction: () -> Void
+    let publishDebug: (String) -> Void
+    let publishDiagnostic: (String) -> Void
+    let handleMicrophoneDenied: (UUID) async -> Void
+    let requestAccessibilityPermission: (Bool) -> Bool
+    let prepareSpeechSession: (DictationStartOptions, UUID, Bool) async throws -> EffectiveDictationAttempt
+    let prepareTextTarget: (UUID, DictationStartOptions, Bool) throws -> Void
+    let prepareRuntimeSession: (EffectiveDictationAttempt) throws -> Void
+    let markRecordingStarted: (UUID) -> Bool
+    let publishRecordingStarted: (EffectiveDictationAttempt) -> Void
+    let finishJournal: (UUID) -> Void
+    let handleCancellation: (UUID) async -> Void
+    let abortStart: (UUID, String) async -> Void
+}
+
 /// Runs the fixed sequence that transitions a prepared session into recording.
 struct DictationSessionStartCoordinator {
     private let operations: DictationSessionStartOperations
@@ -29,5 +48,82 @@ struct DictationSessionStartCoordinator {
         }
         try operations.startAudioCapture(attempt.sessionID)
         try operations.ensureStartTaskActive(attempt.sessionID)
+    }
+
+    func runStartTask(
+        sessionID: UUID,
+        options: DictationStartOptions,
+        reprocessTask: Task<Void, Error>?,
+        taskOperations: DictationSessionStartTaskOperations
+    ) async {
+        guard canContinueStartTask(sessionID, taskOperations: taskOperations) else {
+            taskOperations.finishJournal(sessionID)
+            return
+        }
+
+        if let reprocessTask {
+            do {
+                try await reprocessTask.value
+            } catch is CancellationError {
+                // Foreground dictation deliberately cancels background reprocessing.
+            } catch {
+                taskOperations.publishDiagnostic(
+                    "Hintergrund-Wiederverarbeitung wurde vor dem Diktat nicht abgeschlossen: \(error.localizedDescription)")
+            }
+        }
+
+        await taskOperations.waitForJournalFinish()
+        guard canContinueStartTask(sessionID, taskOperations: taskOperations) else {
+            taskOperations.finishJournal(sessionID)
+            return
+        }
+
+        let microphoneGranted = await taskOperations.requestMicrophonePermission()
+        guard canContinueStartTask(sessionID, taskOperations: taskOperations) else {
+            taskOperations.finishJournal(sessionID)
+            return
+        }
+
+        taskOperations.finishPermissionInteraction()
+        taskOperations.publishDebug("permissions.microphone granted=\(microphoneGranted)")
+        guard microphoneGranted else {
+            await taskOperations.handleMicrophoneDenied(sessionID)
+            return
+        }
+
+        do {
+            let requiresDirectInsertion = options.mode == .streaming
+                || options.finalResultDeliveryMode == .insert
+                || options.simulateKeypresses
+            let accessibilityGranted = taskOperations.requestAccessibilityPermission(requiresDirectInsertion)
+            taskOperations.finishPermissionInteraction()
+            let attempt = try await taskOperations.prepareSpeechSession(
+                options,
+                sessionID,
+                accessibilityGranted)
+            try operations.ensureStartTaskActive(sessionID)
+            try taskOperations.prepareTextTarget(sessionID, options, accessibilityGranted)
+            try taskOperations.prepareRuntimeSession(attempt)
+            try operations.ensureStartTaskActive(sessionID)
+            try await start(attempt: attempt)
+
+            let modeName = attempt.runtimeMode == .streaming ? "streaming" : "finalize"
+            taskOperations.publishDebug("dictation.start.ready effectiveMode=\(modeName)")
+            guard taskOperations.markRecordingStarted(sessionID) else { throw CancellationError() }
+            taskOperations.publishRecordingStarted(attempt)
+        } catch is CancellationError {
+            await taskOperations.handleCancellation(sessionID)
+        } catch {
+            await taskOperations.abortStart(
+                sessionID,
+                "Start failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func canContinueStartTask(
+        _ sessionID: UUID,
+        taskOperations: DictationSessionStartTaskOperations
+    ) -> Bool {
+        !Task.isCancelled && taskOperations.sessionAcceptsStartTask(sessionID)
     }
 }
