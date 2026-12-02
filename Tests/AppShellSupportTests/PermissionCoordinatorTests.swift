@@ -10,18 +10,12 @@
             permissions.microphoneStatusValue = .restricted
             permissions.accessibilityStatusValue = .denied
 
-            var microphoneStatus: PermissionStatus = .granted
-            var accessibilityStatus: PermissionStatus = .granted
             var diagnostics: [String] = []
             var debugMessages: [String] = []
             var hotkeyRegistrations: [Bool] = []
 
             let coordinator = makeCoordinator(
                 permissionController: permissions,
-                currentMicrophoneStatus: { microphoneStatus },
-                setMicrophoneStatus: { microphoneStatus = $0 },
-                currentAccessibilityStatus: { accessibilityStatus },
-                setAccessibilityStatus: { accessibilityStatus = $0 },
                 registerSelectedHotkey: { hotkeyRegistrations.append($0) },
                 appendDiagnostic: { diagnostics.append($0) },
                 appendDebug: { debugMessages.append($0) },
@@ -30,8 +24,8 @@
 
             coordinator.refreshPermissionStates()
 
-            XCTAssertEqual(microphoneStatus, .restricted)
-            XCTAssertEqual(accessibilityStatus, .denied)
+            XCTAssertEqual(coordinator.microphonePermissionStatus, .restricted)
+            XCTAssertEqual(coordinator.accessibilityPermissionStatus, .denied)
             XCTAssertTrue(hotkeyRegistrations.isEmpty)
             XCTAssertTrue(debugMessages.contains { $0.contains("permissions.microphone") })
             XCTAssertTrue(diagnostics.isEmpty)
@@ -39,31 +33,27 @@
 
         func testRefreshPermissionsAfterExternalEventRegistersHotkeyWhenStatusChanges() {
             let permissions = AppShellTestPermissionController()
-            permissions.microphoneStatusValue = .denied
+            permissions.microphoneStatusValue = .granted
             permissions.accessibilityStatusValue = .granted
 
-            var microphoneStatus: PermissionStatus = .granted
-            var accessibilityStatus: PermissionStatus = .granted
             var diagnostics: [String] = []
             var debugMessages: [String] = []
             var hotkeyRegistrations: [Bool] = []
 
             let coordinator = makeCoordinator(
                 permissionController: permissions,
-                currentMicrophoneStatus: { microphoneStatus },
-                setMicrophoneStatus: { microphoneStatus = $0 },
-                currentAccessibilityStatus: { accessibilityStatus },
-                setAccessibilityStatus: { accessibilityStatus = $0 },
                 registerSelectedHotkey: { hotkeyRegistrations.append($0) },
                 appendDiagnostic: { diagnostics.append($0) },
                 appendDebug: { debugMessages.append($0) },
                 isDebugModeEnabled: { false }
             )
 
+            coordinator.refreshPermissionStates()
+            permissions.microphoneStatusValue = .denied
             coordinator.refreshPermissionsAfterExternalEvent(reason: "permission-poll")
 
-            XCTAssertEqual(microphoneStatus, .denied)
-            XCTAssertEqual(accessibilityStatus, .granted)
+            XCTAssertEqual(coordinator.microphonePermissionStatus, .denied)
+            XCTAssertEqual(coordinator.accessibilityPermissionStatus, .granted)
             XCTAssertEqual(hotkeyRegistrations, [true])
             XCTAssertEqual(diagnostics, ["Berechtigungen geändert (permission-poll)"])
             XCTAssertTrue(debugMessages.isEmpty)
@@ -77,10 +67,6 @@
             let coordinator = makeCoordinator(
                 permissionController: permissions,
                 dictationRuntime: runtime,
-                currentMicrophoneStatus: { .granted },
-                setMicrophoneStatus: { _ in },
-                currentAccessibilityStatus: { .denied },
-                setAccessibilityStatus: { _ in },
                 registerSelectedHotkey: { _ in },
                 appendDiagnostic: { _ in },
                 appendDebug: { _ in },
@@ -98,10 +84,6 @@
             let runtime = AppShellTestDictationRuntime()
             let coordinator = makeCoordinator(
                 dictationRuntime: runtime,
-                currentMicrophoneStatus: { .granted },
-                setMicrophoneStatus: { _ in },
-                currentAccessibilityStatus: { .granted },
-                setAccessibilityStatus: { _ in },
                 registerSelectedHotkey: { _ in },
                 appendDiagnostic: { _ in },
                 appendDebug: { _ in },
@@ -117,10 +99,6 @@
             let runtime = AppShellTestDictationRuntime()
             let coordinator = makeCoordinator(
                 dictationRuntime: runtime,
-                currentMicrophoneStatus: { .granted },
-                setMicrophoneStatus: { _ in },
-                currentAccessibilityStatus: { .granted },
-                setAccessibilityStatus: { _ in },
                 registerSelectedHotkey: { _ in },
                 appendDiagnostic: { _ in },
                 appendDebug: { _ in },
@@ -135,10 +113,6 @@
         private func makeCoordinator(
             permissionController: PermissionControlling = AppShellTestPermissionController(),
             dictationRuntime: DictationRuntimeControlling = AppShellTestDictationRuntime(),
-            currentMicrophoneStatus: @escaping () -> PermissionStatus,
-            setMicrophoneStatus: @escaping (PermissionStatus) -> Void,
-            currentAccessibilityStatus: @escaping () -> PermissionStatus,
-            setAccessibilityStatus: @escaping (PermissionStatus) -> Void,
             registerSelectedHotkey: @escaping (Bool) -> Void,
             appendDiagnostic: @escaping (String) -> Void,
             appendDebug: @escaping (String) -> Void,
@@ -147,10 +121,6 @@
             PermissionCoordinator(
                 permissionController: permissionController,
                 dictationRuntime: dictationRuntime,
-                currentMicrophonePermissionStatus: currentMicrophoneStatus,
-                setMicrophonePermissionStatus: setMicrophoneStatus,
-                currentAccessibilityPermissionStatus: currentAccessibilityStatus,
-                setAccessibilityPermissionStatus: setAccessibilityStatus,
                 registerSelectedHotkey: registerSelectedHotkey,
                 appendDiagnostic: appendDiagnostic,
                 appendDebug: appendDebug,

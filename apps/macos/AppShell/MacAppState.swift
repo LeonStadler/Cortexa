@@ -6,6 +6,7 @@ import ApplicationServices
 import AudioCore
 import CapabilityCore
 import Carbon
+import Combine
 import Foundation
 import ServiceManagement
 import SnippetCore
@@ -454,8 +455,12 @@ final class MacAppState: ObservableObject {
     @Published var debugLogText: String = ""
     @Published var capabilitySummary: String = ""
     @Published var lastTranscript: String = ""
-    @Published var microphonePermissionStatus: PermissionStatus = .notDetermined
-    @Published var accessibilityPermissionStatus: PermissionStatus = .notDetermined
+    var microphonePermissionStatus: PermissionStatus {
+        permissionCoordinator.microphonePermissionStatus
+    }
+    var accessibilityPermissionStatus: PermissionStatus {
+        permissionCoordinator.accessibilityPermissionStatus
+    }
 
     @Published var updaterStatusText: String = "Updater wird initialisiert..."
     @Published var updaterConfigured: Bool = false
@@ -482,22 +487,11 @@ final class MacAppState: ObservableObject {
     let onboardingStore: OnboardingStore
     private var aiProcessingService = AIProcessingService()
     private let appConfiguration: MacAppConfiguration
+    private var permissionCoordinatorObservation: AnyCancellable?
 
     private lazy var permissionCoordinator = PermissionCoordinator(
         permissionController: permissionController,
         dictationRuntime: dictationRuntime,
-        currentMicrophonePermissionStatus: { [weak self] in
-            self?.microphonePermissionStatus ?? .notDetermined
-        },
-        setMicrophonePermissionStatus: { [weak self] status in
-            self?.microphonePermissionStatus = status
-        },
-        currentAccessibilityPermissionStatus: { [weak self] in
-            self?.accessibilityPermissionStatus ?? .notDetermined
-        },
-        setAccessibilityPermissionStatus: { [weak self] status in
-            self?.accessibilityPermissionStatus = status
-        },
         registerSelectedHotkey: { [weak self] force in
             self?.registerSelectedHotkey(force: force)
         },
@@ -1107,6 +1101,11 @@ final class MacAppState: ObservableObject {
             self.dictationRuntime.prepareRuntime()
             if onboardingStore.isComplete {
                 self.dictationRuntime.prepareRuntimeIfModelAvailable()
+            }
+        }
+        permissionCoordinatorObservation = permissionCoordinator.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.objectWillChange.send()
             }
         }
         refreshPermissionStates()

@@ -2,6 +2,7 @@ import AIProcessingCore
 import ASRCore
 import AudioCore
 import Foundation
+import SessionCore
 import SnippetCore
 import XCTest
 @testable import AppShellSupport
@@ -21,6 +22,58 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
         XCTAssertEqual(context.locale, options.language.locale)
         XCTAssertTrue(context.matches(sessionID: sessionID))
         XCTAssertFalse(context.matches(sessionID: UUID()))
+    }
+
+    func testStartAdmissionAcceptsOnlyOneConcurrentRequest() {
+        let sessionState = SynchronizedSessionState()
+        let trace = LockedStartAdmissionTrace()
+        let coordinator = makeStartAdmissionCoordinator(
+            sessionState: sessionState,
+            trace: trace,
+            applyStartRequested: { sessionID, mode in
+                sessionState.handle(.startRequested(sessionID: sessionID, mode: mode))
+            })
+        let results = LockedStartAdmissionResults()
+        let options = makeOptions(muteMusicWhileDictating: false)
+
+        DispatchQueue.concurrentPerform(iterations: 32) { _ in
+            results.append(coordinator.admit(options: options))
+        }
+
+        let admissions = results.snapshot().compactMap { result -> UUID? in
+            guard case let .accepted(sessionID, _) = result else { return nil }
+            return sessionID
+        }
+        XCTAssertEqual(admissions.count, 1)
+        XCTAssertEqual(sessionState.snapshot().sessionID, admissions.first)
+        XCTAssertTrue(sessionState.snapshot().state.isStarting)
+        XCTAssertEqual(trace.beginCount, 1)
+        XCTAssertEqual(trace.activeAISessionID, admissions.first)
+        XCTAssertEqual(trace.statusSessionIDs, admissions)
+    }
+
+    func testRejectedStartTransitionRollsBackAISessionWithoutPublishingStatus() {
+        let sessionState = SynchronizedSessionState()
+        let trace = LockedStartAdmissionTrace()
+        let coordinator = makeStartAdmissionCoordinator(
+            sessionState: sessionState,
+            trace: trace,
+            applyStartRequested: { _, _ in .ignoredInvalidTransition })
+
+        let result = coordinator.admit(options: makeOptions(muteMusicWhileDictating: false))
+
+        guard case let .rejected(message) = result else {
+            XCTFail("A rejected session transition must reject the start admission.")
+            return
+        }
+        XCTAssertEqual(
+            message,
+            "Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden.")
+        XCTAssertEqual(trace.beginCount, 1)
+        XCTAssertEqual(trace.endedAISessionIDs, trace.begunAISessionIDs)
+        XCTAssertNil(trace.activeAISessionID)
+        XCTAssertTrue(trace.statusSessionIDs.isEmpty)
+        XCTAssertNil(sessionState.snapshot().sessionID)
     }
 
     func testStartRunsStagesInOrderAndOnlyMutesWhenConfigured() async throws {
@@ -231,6 +284,23 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
             soundFeedback: SoundFeedbackConfiguration())
     }
 
+    private func makeStartAdmissionCoordinator(
+        sessionState: SynchronizedSessionState,
+        trace: LockedStartAdmissionTrace,
+        applyStartRequested: @escaping (UUID, SessionMode) -> SessionEventDisposition
+    ) -> DictationSessionStartAdmissionCoordinator {
+        DictationSessionStartAdmissionCoordinator(
+            sessionLock: NSLock(),
+            sessionState: sessionState,
+            operations: DictationSessionStartAdmissionOperations(
+                hasBlockingOperation: { false },
+                beginAIProcessingSession: { trace.beginAISession($0) },
+                endAIProcessingSession: { trace.endAISession($0) },
+                applyStartRequested: applyStartRequested,
+                beginSessionStatus: { trace.beginStatusSession($0) },
+                currentReprocessingTask: { nil }))
+    }
+
     private func makeAttempt(
         sessionID: UUID,
         options: DictationStartOptions,
@@ -292,5 +362,84 @@ private final class LockedStartSteps: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return values
+    }
+}
+
+private final class LockedStartAdmissionResults: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [DictationSessionStartAdmission] = []
+
+    func append(_ value: DictationSessionStartAdmission) {
+        lock.lock()
+        values.append(value)
+        lock.unlock()
+    }
+
+    func snapshot() -> [DictationSessionStartAdmission] {
+        lock.lock()
+        defer { lock.unlock() }
+        return values
+    }
+}
+
+private final class LockedStartAdmissionTrace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedBegunAISessionIDs: [UUID] = []
+    private var storedEndedAISessionIDs: [UUID] = []
+    private var storedStatusSessionIDs: [UUID] = []
+    private var storedActiveAISessionID: UUID?
+
+    var beginCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedBegunAISessionIDs.count
+    }
+
+    var begunAISessionIDs: [UUID] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedBegunAISessionIDs
+    }
+
+    var endedAISessionIDs: [UUID] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedEndedAISessionIDs
+    }
+
+    var statusSessionIDs: [UUID] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedStatusSessionIDs
+    }
+
+    var activeAISessionID: UUID? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedActiveAISessionID
+    }
+
+    func beginAISession(_ sessionID: UUID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard storedActiveAISessionID == nil else { return false }
+        storedActiveAISessionID = sessionID
+        storedBegunAISessionIDs.append(sessionID)
+        return true
+    }
+
+    func endAISession(_ sessionID: UUID) {
+        lock.lock()
+        if storedActiveAISessionID == sessionID {
+            storedActiveAISessionID = nil
+        }
+        storedEndedAISessionIDs.append(sessionID)
+        lock.unlock()
+    }
+
+    func beginStatusSession(_ sessionID: UUID) {
+        lock.lock()
+        storedStatusSessionIDs.append(sessionID)
+        lock.unlock()
     }
 }

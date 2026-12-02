@@ -1,14 +1,13 @@
 import AVFoundation
+import Combine
 import Foundation
 
 @MainActor
-final class PermissionCoordinator {
+final class PermissionCoordinator: ObservableObject {
     private let permissionController: PermissionControlling
     private let dictationRuntime: DictationRuntimeControlling
-    private let currentMicrophonePermissionStatus: () -> PermissionStatus
-    private let setMicrophonePermissionStatus: (PermissionStatus) -> Void
-    private let currentAccessibilityPermissionStatus: () -> PermissionStatus
-    private let setAccessibilityPermissionStatus: (PermissionStatus) -> Void
+    @Published private(set) var microphonePermissionStatus: PermissionStatus = .notDetermined
+    @Published private(set) var accessibilityPermissionStatus: PermissionStatus = .notDetermined
     private let registerSelectedHotkey: (Bool) -> Void
     private let appendDiagnostic: (String) -> Void
     private let appendDebug: (String) -> Void
@@ -19,10 +18,6 @@ final class PermissionCoordinator {
     init(
         permissionController: PermissionControlling,
         dictationRuntime: DictationRuntimeControlling,
-        currentMicrophonePermissionStatus: @escaping () -> PermissionStatus,
-        setMicrophonePermissionStatus: @escaping (PermissionStatus) -> Void,
-        currentAccessibilityPermissionStatus: @escaping () -> PermissionStatus,
-        setAccessibilityPermissionStatus: @escaping (PermissionStatus) -> Void,
         registerSelectedHotkey: @escaping (Bool) -> Void,
         appendDiagnostic: @escaping (String) -> Void,
         appendDebug: @escaping (String) -> Void,
@@ -30,10 +25,6 @@ final class PermissionCoordinator {
     ) {
         self.permissionController = permissionController
         self.dictationRuntime = dictationRuntime
-        self.currentMicrophonePermissionStatus = currentMicrophonePermissionStatus
-        self.setMicrophonePermissionStatus = setMicrophonePermissionStatus
-        self.currentAccessibilityPermissionStatus = currentAccessibilityPermissionStatus
-        self.setAccessibilityPermissionStatus = setAccessibilityPermissionStatus
         self.registerSelectedHotkey = registerSelectedHotkey
         self.appendDiagnostic = appendDiagnostic
         self.appendDebug = appendDebug
@@ -58,10 +49,10 @@ final class PermissionCoordinator {
     func refreshPermissionStates() {
         let rawMic = AVCaptureDevice.authorizationStatus(for: .audio)
         let microphoneStatus = permissionController.microphoneStatus()
-        setMicrophonePermissionStatus(microphoneStatus)
+        self.microphonePermissionStatus = microphoneStatus
 
         let accessibilityStatus = permissionController.accessibilityStatus()
-        setAccessibilityPermissionStatus(accessibilityStatus)
+        self.accessibilityPermissionStatus = accessibilityStatus
 
         if isDebugModeEnabled() {
             appendDebug(
@@ -152,10 +143,10 @@ final class PermissionCoordinator {
     }
 
     func refreshPermissionsAfterExternalEvent(reason: String) {
-        let beforeMic = currentMicrophonePermissionStatus()
+        let beforeMic = microphonePermissionStatus
         let rawAXBefore = permissionController.accessibilityStatus()
         refreshPermissionStates()
-        let afterMic = currentMicrophonePermissionStatus()
+        let afterMic = microphonePermissionStatus
         let rawAXAfter = permissionController.accessibilityStatus()
         if beforeMic != afterMic || rawAXBefore != rawAXAfter {
             registerSelectedHotkey(true)

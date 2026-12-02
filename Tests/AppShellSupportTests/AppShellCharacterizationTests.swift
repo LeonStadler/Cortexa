@@ -2,6 +2,7 @@
 import AVFoundation
 import AIProcessingCore
 import ASRCore
+import Combine
 import Foundation
 import XCTest
 @testable import AppShellSupport
@@ -26,10 +27,16 @@ final class AppShellCharacterizationTests: XCTestCase {
 
         XCTAssertEqual(state.accessibilityPermissionStatus, .granted)
 
+        let permissionUpdate = expectation(description: "MacAppState forwards coordinator publication")
+        permissionUpdate.assertForOverFulfill = false
+        let observation = state.objectWillChange.sink { _ in permissionUpdate.fulfill() }
+
         permissions.accessibilityStatusValue = .denied
         state.refreshPermissionStates()
 
         XCTAssertEqual(state.accessibilityPermissionStatus, .denied)
+        await fulfillment(of: [permissionUpdate], timeout: 1)
+        withExtendedLifetime(observation) {}
     }
 
     func testStartupMaintenanceFailureDoesNotSkipLaterStepsAndProjectsDiagnostics() {

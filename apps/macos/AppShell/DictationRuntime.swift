@@ -72,6 +72,36 @@ final class DictationRuntime: @unchecked Sendable {
         initialService: AIProcessingService())
     private let soundFeedbackPlayer = SoundFeedbackPlayer()
     private let sessionLock = NSLock()
+    private let sessionStartAdmissionCoordinatorStore =
+        SynchronizedLazyValue<DictationSessionStartAdmissionCoordinator>()
+    private var sessionStartAdmissionCoordinator: DictationSessionStartAdmissionCoordinator {
+        sessionStartAdmissionCoordinatorStore.value {
+            DictationSessionStartAdmissionCoordinator(
+                sessionLock: sessionLock,
+                sessionState: sessionState,
+                operations: DictationSessionStartAdmissionOperations(
+                    hasBlockingOperation: { [weak self] in
+                        guard let self else { return true }
+                        return self.jobOperationAdmission.isAudioCleanupInProgress
+                            || self.sessionCleanupGate.isActive
+                            || self.sessionState.hasAbortAdmission
+                    },
+                    beginAIProcessingSession: { [weak self] sessionID in
+                        self?.aiProcessingServiceSessionStore.beginSession(id: sessionID) ?? false
+                    },
+                    endAIProcessingSession: { [weak self] sessionID in
+                        _ = self?.aiProcessingServiceSessionStore.endSession(id: sessionID)
+                    },
+                    applyStartRequested: { [weak self] sessionID, mode in
+                        self?.sessionState.handle(.startRequested(sessionID: sessionID, mode: mode))
+                            ?? .ignoredStaleSession
+                    },
+                    beginSessionStatus: { [weak self] sessionID in
+                        self?.sessionStatusCoordinator.begin(sessionID: sessionID)
+                    },
+                    currentReprocessingTask: { [weak self] in self?.activeReprocessTask }))
+        }
+    }
     private let runtimeRetentionCoordinator = SpeechRuntimeRetentionCoordinator(
         sleep: { nanoseconds in try await Task.sleep(nanoseconds: nanoseconds) })
     private let permissionService = RuntimePermissionService()
@@ -1416,31 +1446,7 @@ final class DictationRuntime: @unchecked Sendable {
             "dictation.start.requested mode=\(options.mode == .streaming ? "streaming" : "finalize") language=\(options.language.rawValue) translation=\(options.translationOutput.rawValue) performance=\(options.performance.rawValue)"
         )
         await cancelRuntimeUnloadTaskAndWait()
-        let startAdmission = withSessionLock { () -> DictationSessionStartAdmission in
-            let sessionSnapshot = sessionState.snapshot()
-            if jobOperationAdmission.isAudioCleanupInProgress
-                || sessionCleanupGate.isActive
-                || sessionState.hasAbortAdmission {
-                return .rejected("Die lokale Wiederherstellung wird noch vorbereitet. Bitte kurz warten.")
-            }
-            if isRunning(state: sessionSnapshot.state) {
-                return .rejected(DictationRuntimeError.alreadyRunning.localizedDescription)
-            }
-            if isStarting(state: sessionSnapshot.state) {
-                return .rejected("Diktat startet bereits.")
-            }
-            let sessionID = UUID()
-            let mode: SessionMode = options.mode == .streaming ? .streamingInsert : .finalizeInsert
-            guard aiProcessingServiceSessionStore.beginSession(id: sessionID) else {
-                return .rejected("Eine vorherige AI-Verarbeitungssitzung wird noch abgeschlossen.")
-            }
-            guard sessionState.handle(.startRequested(sessionID: sessionID, mode: mode)) == .applied else {
-                _ = aiProcessingServiceSessionStore.endSession(id: sessionID)
-                return .rejected("Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden.")
-            }
-            sessionStatusCoordinator.begin(sessionID: sessionID)
-            return .accepted(sessionID: sessionID, reprocessingTask: activeReprocessTask)
-        }
+        let startAdmission = sessionStartAdmissionCoordinator.admit(options: options)
 
         guard case let .accepted(sessionID, reprocessingTask) = startAdmission else {
             guard case let .rejected(message) = startAdmission else { return }
@@ -1460,11 +1466,6 @@ final class DictationRuntime: @unchecked Sendable {
                 taskOperations: self.sessionStartTaskOperations)
         }
         reprocessingTask?.cancel()
-    }
-
-    private enum DictationSessionStartAdmission {
-        case rejected(String)
-        case accepted(sessionID: UUID, reprocessingTask: Task<Void, Error>?)
     }
 
     func stop() async {
