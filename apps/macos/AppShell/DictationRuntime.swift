@@ -577,7 +577,7 @@ final class DictationRuntime: @unchecked Sendable {
                         Task { _ = await self.sessionLifecycleCoordinator.cancelStartTask(for: sessionID) }
                     },
                     cancelPendingStreamingInsertion: { [weak self] in
-                        self?.pendingStreamingInsertionCoordinator.cancel()
+                        self?.pendingTargetRetryCoordinator.cancel()
                     },
                     invalidateLiveInsertion: { [weak self] generation in
                         self?.notifyLiveCoordinatorOfInvalidation(before: generation)
@@ -871,7 +871,26 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
     private var voiceModelActiveDuration: VoiceModelActiveDuration = .oneMinute
-    private let pendingStreamingInsertionCoordinator = PendingStreamingInsertionCoordinator()
+    private let pendingTargetRetryCoordinatorStore =
+        SynchronizedLazyValue<DictationPendingTargetRetryCoordinator>()
+    private var pendingTargetRetryCoordinator: DictationPendingTargetRetryCoordinator {
+        pendingTargetRetryCoordinatorStore.value {
+            DictationPendingTargetRetryCoordinator(
+                insertionQueue: insertionQueue,
+                liveTextDeliveryCoordinator: liveTextDeliveryCoordinator,
+                pollNanoseconds: DictationTextDeliveryAdapter.pendingInsertionPollNanoseconds,
+                operations: DictationPendingTargetRetryOperations(
+                    currentWaitingStreamingSessionID: { [weak self] in
+                        self?.currentWaitingStreamingTargetSessionID()
+                    },
+                    isWaitingStreamingSessionCurrent: { [weak self] sessionID in
+                        self?.isWaitingStreamingTargetSessionCurrent(sessionID) ?? false
+                    },
+                    makeLiveTextDeliveryOperations: { [weak self] in
+                        self?.makeLiveTextDeliveryOperations()
+                    }))
+        }
+    }
     private let liveAIResilienceCoordinator = LiveAIResilienceCoordinator()
     private let liveTextProcessingUseCaseStore = SynchronizedLazyValue<DictationLiveTextUseCase>()
     private var liveTextProcessingUseCase: DictationLiveTextUseCase {
@@ -1403,7 +1422,7 @@ final class DictationRuntime: @unchecked Sendable {
             if lockedTarget == nil {
                 publishDiagnostic(
                     "Kein Textfeld aktiv. Das Diktat startet trotzdem und wartet auf ein fokussiertes Ziel.")
-                schedulePendingStreamingInsertionIfNeeded()
+                pendingTargetRetryCoordinator.scheduleIfNeeded()
             }
             return
         }
@@ -1590,66 +1609,27 @@ final class DictationRuntime: @unchecked Sendable {
         await textDeliveryAdapter.deliverFinalText(finalText)
     }
 
-    private func schedulePendingStreamingInsertionIfNeeded() {
-        let sessionID = withSessionLock { () -> UUID? in
+    private func currentWaitingStreamingTargetSessionID() -> UUID? {
+        withSessionLock {
             let session = sessionState.snapshot()
             guard isRunning(state: session.state),
                   liveTextDeliveryCoordinator.state.isWaitingForTarget,
-                  runningMode(session.mode) == .streaming,
+                  session.mode == .streamingInsert,
                   let sessionID = session.sessionID
             else {
                 return nil
             }
             return sessionID
         }
-        guard let sessionID else { return }
-        pendingStreamingInsertionCoordinator.schedule(
-            sessionID: sessionID,
-            pollNanoseconds: DictationTextDeliveryAdapter.pendingInsertionPollNanoseconds,
-            shouldContinue: { [weak self] expectedSessionID in
-                guard let self else { return false }
-                return self.withSessionLock {
-                    let session = self.sessionState.snapshot()
-                    return session.sessionID == expectedSessionID
-                        && self.isRunning(state: session.state)
-                        && self.liveTextDeliveryCoordinator.state.isWaitingForTarget
-                        && self.runningMode(session.mode) == .streaming
-                }
-            },
-            retry: { [weak self] expectedSessionID in
-                await self?.retryPendingStreamingInsertion(sessionID: expectedSessionID)
-            })
     }
 
-    private func retryPendingStreamingInsertion(sessionID: UUID) async {
-        await withCheckedContinuation { continuation in
-            insertionQueue.async { [weak self] in
-                guard let self else {
-                    continuation.resume()
-                    return
-                }
-                let insertionSnapshot = self.withSessionLock {
-                    let session = self.sessionState.snapshot()
-                    let delivery = self.liveTextDeliveryCoordinator.state
-                    return (
-                        sessionID: session.sessionID,
-                        isRunning: self.isRunning(state: session.state),
-                        waitingForInsertionTarget: delivery.isWaitingForTarget,
-                        latestInsertedPreview: delivery.latestPreview
-                    )
-                }
-                guard insertionSnapshot.isRunning,
-                      insertionSnapshot.waitingForInsertionTarget,
-                      insertionSnapshot.sessionID == sessionID,
-                      !insertionSnapshot.latestInsertedPreview.isEmpty
-                else {
-                    continuation.resume()
-                    return
-                }
-                self.liveTextDeliveryCoordinator.retryPendingInsertion(
-                    operations: self.makeLiveTextDeliveryOperations())
-                continuation.resume()
-            }
+    private func isWaitingStreamingTargetSessionCurrent(_ sessionID: UUID) -> Bool {
+        withSessionLock {
+            let session = sessionState.snapshot()
+            return session.sessionID == sessionID
+                && isRunning(state: session.state)
+                && session.mode == .streamingInsert
+                && liveTextDeliveryCoordinator.state.isWaitingForTarget
         }
     }
 
@@ -1695,7 +1675,7 @@ final class DictationRuntime: @unchecked Sendable {
                 self?.publishTranscript(text)
             },
             scheduleRetry: { [weak self] in
-                self?.schedulePendingStreamingInsertionIfNeeded()
+                self?.pendingTargetRetryCoordinator.scheduleIfNeeded()
             },
             publishDiagnostic: { [weak self] message in
                 self?.publishDiagnostic(message)
