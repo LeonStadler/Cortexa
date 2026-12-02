@@ -433,6 +433,80 @@ final class DictationRuntime: @unchecked Sendable {
                     }))
         }
     }
+    private let sessionCleanupCoordinatorStore = SynchronizedLazyValue<DictationSessionCleanupCoordinator>()
+    private var sessionCleanupCoordinator: DictationSessionCleanupCoordinator {
+        sessionCleanupCoordinatorStore.value {
+            DictationSessionCleanupCoordinator(
+                operations: DictationSessionCleanupOperations(
+                    claimCleanup: { [weak self] sessionID in
+                        guard let self else { return false }
+                        return self.withSessionLock {
+                            guard self.sessionState.snapshot().sessionID == sessionID,
+                                  self.sessionCleanupGate.claim(sessionID: sessionID) else { return false }
+                            self.invalidateASRCallbacks()
+                            self.sessionStatusCoordinator.markTerminal(sessionID: sessionID)
+                            return true
+                        }
+                    },
+                    publishDebug: { [weak self] message in self?.publishDebug(message) },
+                    stopAudioCapture: { [weak self] in
+                        guard let self else { throw CancellationError() }
+                        try self.stopAudioCapture()
+                    },
+                    waitForProcessingQueue: { [weak self] in await self?.waitForProcessingQueue() },
+                    registerJournalFinish: { [weak self] sessionID in
+                        guard let self else { return }
+                        _ = self.sessionCleanupGate.registerJournalFinish(sessionID: sessionID) {
+                            self.finishJournalAndClearSession(sessionID: sessionID)
+                        }
+                    },
+                    resetSessionState: { [weak self] sessionID in
+                        guard let self else { return nil }
+                        return self.withSessionLock {
+                            guard self.sessionState.snapshot().sessionID == sessionID else { return nil }
+                            self.sessionState.reset()
+                            self.activeAttempt = nil
+                            self.liveTextDeliveryCoordinator.reset()
+                            self.snippetMatcher = nil
+                            self.liveInsertionGeneration += 1
+                            self.liveTranscriptUpdateCoordinator.invalidate(to: self.liveInsertionGeneration)
+                            self.audioProcessingCoordinator.reset()
+                            return self.liveInsertionGeneration
+                        }
+                    },
+                    endAIProcessingSession: { [weak self] sessionID in
+                        _ = self?.aiProcessingServiceSessionStore.endSession(id: sessionID)
+                    },
+                    resetLiveAIResilience: { [weak self] in self?.liveAIResilienceCoordinator.reset() },
+                    cancelStartTask: { [weak self] sessionID in
+                        guard let self else { return }
+                        Task { _ = await self.sessionLifecycleCoordinator.cancelStartTask(for: sessionID) }
+                    },
+                    cancelPendingStreamingInsertion: { [weak self] in
+                        self?.pendingStreamingInsertionCoordinator.cancel()
+                    },
+                    invalidateLiveInsertion: { [weak self] generation in
+                        self?.notifyLiveCoordinatorOfInvalidation(before: generation)
+                    },
+                    resetStreamingEngine: { [weak self] in
+                        self?.speechEngineConfigurationCoordinator.currentEngine().resetStreaming()
+                    },
+                    resumePausedPlayback: { [weak self] in
+                        guard let self else { return }
+                        self.mediaPlaybackService.resumePlaybackPausedByCortexa(
+                            publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
+                    },
+                    resetTranscriptStabilizer: { [weak self] in
+                        self?.liveTranscriptUpdateCoordinator.resetStabilizer()
+                    },
+                    publishSessionActivity: { [weak self] active in self?.publishSessionActivity(active) },
+                    scheduleRuntimeUnload: { [weak self] in self?.scheduleRuntimeUnloadIfNeeded() },
+                    releaseCleanup: { [weak self] sessionID in
+                        _ = self?.sessionCleanupGate.release(sessionID: sessionID)
+                    },
+                    publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) }))
+        }
+    }
     private var sessionStartTaskOperations: DictationSessionStartTaskOperations {
         DictationSessionStartTaskOperations(
             sessionAcceptsStartTask: { [weak self] sessionID in
@@ -1843,54 +1917,7 @@ final class DictationRuntime: @unchecked Sendable {
 
     @discardableResult
     private func cleanupSession(sessionID: UUID) async -> Bool {
-        let claimed = withSessionLock { () -> Bool in
-            guard sessionState.snapshot().sessionID == sessionID,
-                  sessionCleanupGate.claim(sessionID: sessionID) else { return false }
-            invalidateASRCallbacks()
-            sessionStatusCoordinator.markTerminal(sessionID: sessionID)
-            return true
-        }
-        guard claimed else { return false }
-        publishDebug("dictation.cleanup.begin")
-        do {
-            try stopAudioCapture()
-        } catch {
-            publishDiagnostic("Audioaufnahme konnte beim Aufräumen nicht vollständig abgeschlossen werden: \(error.localizedDescription)")
-        }
-        await waitForProcessingQueue()
-        _ = sessionCleanupGate.registerJournalFinish(sessionID: sessionID) {
-            finishJournalAndClearSession(sessionID: sessionID)
-        }
-        let generationToInvalidate = withSessionLock { () -> UInt64? in
-            guard sessionState.snapshot().sessionID == sessionID else { return nil }
-            self.sessionState.reset()
-            self.activeAttempt = nil
-            self.liveTextDeliveryCoordinator.reset()
-            self.snippetMatcher = nil
-            self.liveInsertionGeneration += 1
-            self.liveTranscriptUpdateCoordinator.invalidate(to: self.liveInsertionGeneration)
-            self.audioProcessingCoordinator.reset()
-            return liveInsertionGeneration
-        }
-        guard let generationToInvalidate else {
-            _ = aiProcessingServiceSessionStore.endSession(id: sessionID)
-            _ = sessionCleanupGate.release(sessionID: sessionID)
-            return false
-        }
-        _ = aiProcessingServiceSessionStore.endSession(id: sessionID)
-        liveAIResilienceCoordinator.reset()
-        Task { _ = await sessionLifecycleCoordinator.cancelStartTask(for: sessionID) }
-        pendingStreamingInsertionCoordinator.cancel()
-        notifyLiveCoordinatorOfInvalidation(before: generationToInvalidate)
-        speechEngineConfigurationCoordinator.currentEngine().resetStreaming()
-        mediaPlaybackService.resumePlaybackPausedByCortexa(
-            publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
-        liveTranscriptUpdateCoordinator.resetStabilizer()
-        publishSessionActivity(false)
-        scheduleRuntimeUnloadIfNeeded()
-        _ = sessionCleanupGate.release(sessionID: sessionID)
-        publishDebug("dictation.cleanup.end")
-        return true
+        await sessionCleanupCoordinator.cleanup(sessionID: sessionID)
     }
 
     private func scheduleRuntimeUnloadIfNeeded() {
