@@ -218,6 +218,19 @@ final class AppShellCharacterizationTests: XCTestCase {
         withExtendedLifetime(observation) {}
     }
 
+    func testSnippetRulesProjectionForwardsControllerPublication() async {
+        let state = makeState()
+        let rulesUpdate = expectation(description: "MacAppState forwards snippet rule publication")
+        rulesUpdate.assertForOverFulfill = false
+        let observation = state.objectWillChange.sink { _ in rulesUpdate.fulfill() }
+
+        state.addSnippet(trigger: "brb", replacement: "be right back")
+
+        XCTAssertEqual(state.snippetRules.map(\.trigger), ["brb"])
+        await fulfillment(of: [rulesUpdate], timeout: 1)
+        withExtendedLifetime(observation) {}
+    }
+
     func testDefaultRuntimeCompositionUsesDistinctJobPersistenceAdapter() {
         let storageRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("runtime-composition-\(UUID().uuidString)", isDirectory: true)

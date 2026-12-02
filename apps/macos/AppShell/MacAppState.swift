@@ -436,7 +436,9 @@ final class MacAppState: ObservableObject {
     @Published var remoteProviderAPIKeyDraft: String = ""
     @Published var selectedSettingsTab: SettingsTab = .general
 
-    @Published var snippetRules: [SnippetRule] = []
+    var snippetRules: [SnippetRule] {
+        snippetController.snippetRules
+    }
     @Published var dictionaryTerms: [DictionaryTerm] = []
     @Published var dictionaryReviewQueue: [DictionaryReviewCandidate] = []
     @Published var transcriptHistory: [TranscriptHistoryEntry] = []
@@ -502,6 +504,7 @@ final class MacAppState: ObservableObject {
     let onboardingStore: OnboardingStore
     private var aiProcessingService = AIProcessingService()
     private let appConfiguration: MacAppConfiguration
+    private var snippetControllerObservation: AnyCancellable?
     private var permissionCoordinatorObservation: AnyCancellable?
     private var recoverableDictationsCoordinatorObservation: AnyCancellable?
     private var aiProviderControllerObservation: AnyCancellable?
@@ -737,12 +740,6 @@ final class MacAppState: ObservableObject {
     )
     private lazy var snippetController = SnippetController(
         snippetStore: snippetStore,
-        currentSnippetRules: { [weak self] in
-            self?.snippetRules ?? []
-        },
-        setSnippetRules: { [weak self] rules in
-            self?.snippetRules = rules
-        },
         currentSelectedLanguageLocaleIdentifier: { [weak self] in
             self?.selectedLanguage.locale.identifier
                 ?? DictationLanguage.german.locale.identifier
@@ -1070,6 +1067,11 @@ final class MacAppState: ObservableObject {
         }
         registerSelectedHotkey(force: true)
 
+        snippetControllerObservation = snippetController.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.objectWillChange.send()
+            }
+        }
         loadSnippets()
         loadDictionary()
         let startupMaintenance = AppStartupMaintenanceCoordinator(

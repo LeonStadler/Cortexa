@@ -1,28 +1,25 @@
 import AppKit
+import Combine
 import Foundation
 import SnippetCore
 import UniformTypeIdentifiers
 
 @MainActor
-final class SnippetController {
+final class SnippetController: ObservableObject {
+    @Published private(set) var snippetRules: [SnippetRule] = []
+
     private let snippetStore: SnippetStore
-    private let currentSnippetRules: () -> [SnippetRule]
-    private let setSnippetRules: ([SnippetRule]) -> Void
     private let currentSelectedLanguageLocaleIdentifier: () -> String
     private let appendDiagnostic: (String) -> Void
     private let appendAudit: (String) -> Void
 
     init(
         snippetStore: SnippetStore,
-        currentSnippetRules: @escaping () -> [SnippetRule],
-        setSnippetRules: @escaping ([SnippetRule]) -> Void,
         currentSelectedLanguageLocaleIdentifier: @escaping () -> String,
         appendDiagnostic: @escaping (String) -> Void,
         appendAudit: @escaping (String) -> Void
     ) {
         self.snippetStore = snippetStore
-        self.currentSnippetRules = currentSnippetRules
-        self.setSnippetRules = setSnippetRules
         self.currentSelectedLanguageLocaleIdentifier = currentSelectedLanguageLocaleIdentifier
         self.appendDiagnostic = appendDiagnostic
         self.appendAudit = appendAudit
@@ -38,7 +35,7 @@ final class SnippetController {
             return
         }
 
-        if currentSnippetRules().contains(where: { rule in
+        if snippetRules.contains(where: { rule in
             rule.caseSensitive
                 ? rule.trigger == trimmedTrigger
                 : rule.trigger.lowercased() == trimmedTrigger.lowercased()
@@ -47,7 +44,7 @@ final class SnippetController {
             return
         }
 
-        var rules = currentSnippetRules()
+        var rules = snippetRules
         rules.append(
             SnippetRule(
                 trigger: trimmedTrigger,
@@ -56,12 +53,12 @@ final class SnippetController {
                 localeIdentifier: currentSelectedLanguageLocaleIdentifier()
             )
         )
-        setSnippetRules(rules)
+        snippetRules = rules
         persistSnippets()
     }
 
     func removeSnippet(ruleID: UUID) {
-        setSnippetRules(currentSnippetRules().filter { $0.id != ruleID })
+        snippetRules = snippetRules.filter { $0.id != ruleID }
         persistSnippets()
     }
 
@@ -76,8 +73,8 @@ final class SnippetController {
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         do {
-            setSnippetRules(try snippetStore.importRules(from: url))
-            appendDiagnostic("Snippets importiert: \(currentSnippetRules().count)")
+            snippetRules = try snippetStore.importRules(from: url)
+            appendDiagnostic("Snippets importiert: \(snippetRules.count)")
             appendAudit("snippets.import path=\(url.path)")
         } catch {
             appendDiagnostic("Snippet-Import fehlgeschlagen: \(error.localizedDescription)")
@@ -94,8 +91,8 @@ final class SnippetController {
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         do {
-            try snippetStore.exportRules(currentSnippetRules(), to: url)
-            appendDiagnostic("Snippets exportiert: \(currentSnippetRules().count)")
+            try snippetStore.exportRules(snippetRules, to: url)
+            appendDiagnostic("Snippets exportiert: \(snippetRules.count)")
             appendAudit("snippets.export path=\(url.path)")
         } catch {
             appendDiagnostic("Snippet-Export fehlgeschlagen: \(error.localizedDescription)")
@@ -105,7 +102,7 @@ final class SnippetController {
     func loadSnippets() {
         do {
             let rules = try snippetStore.load()
-            setSnippetRules(rules)
+            snippetRules = rules
             if rules.isEmpty {
                 appendDiagnostic("Keine Snippets gespeichert.")
             } else {
@@ -118,9 +115,9 @@ final class SnippetController {
 
     func persistSnippets() {
         do {
-            try snippetStore.save(currentSnippetRules())
-            appendDiagnostic("Snippets gespeichert: \(currentSnippetRules().count)")
-            appendAudit("snippets.save count=\(currentSnippetRules().count)")
+            try snippetStore.save(snippetRules)
+            appendDiagnostic("Snippets gespeichert: \(snippetRules.count)")
+            appendAudit("snippets.save count=\(snippetRules.count)")
         } catch {
             appendDiagnostic("Snippet-Save fehlgeschlagen: \(error.localizedDescription)")
         }

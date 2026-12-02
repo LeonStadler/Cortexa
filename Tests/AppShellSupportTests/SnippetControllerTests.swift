@@ -13,17 +13,18 @@ final class SnippetControllerTests: XCTestCase {
 
         controller.addSnippet(trigger: "  brb  ", replacement: "  be right back  ")
 
-        XCTAssertEqual(state.snippetRules.count, 1)
-        XCTAssertEqual(state.snippetRules.first?.trigger, "brb")
-        XCTAssertEqual(state.snippetRules.first?.replacement, "be right back")
+        XCTAssertEqual(controller.snippetRules.count, 1)
+        XCTAssertEqual(controller.snippetRules.first?.trigger, "brb")
+        XCTAssertEqual(controller.snippetRules.first?.replacement, "be right back")
+        XCTAssertEqual(controller.snippetRules.first?.localeIdentifier, "de_DE")
         XCTAssertTrue(state.diagnostics.contains(where: { $0.contains("Snippets gespeichert: 1") }))
         XCTAssertTrue(state.auditLines.contains(where: { $0.contains("snippets.save count=1") }))
     }
 
-    func testAddSnippetRejectsDuplicateTriggerCaseInsensitive() {
+    func testAddSnippetRejectsDuplicateTriggerCaseInsensitive() throws {
         let store = SnippetStore(fileURL: uniqueStoreURL())
         let state = SnippetControllerState()
-        state.snippetRules = [
+        let persisted = [
             SnippetRule(
                 trigger: "brb",
                 replacement: "be right back",
@@ -31,11 +32,13 @@ final class SnippetControllerTests: XCTestCase {
                 localeIdentifier: "de_DE"
             )
         ]
+        try store.save(persisted)
         let controller = makeController(state: state, store: store)
+        controller.loadSnippets()
 
         controller.addSnippet(trigger: "BRB", replacement: "duplicate")
 
-        XCTAssertEqual(state.snippetRules.count, 1)
+        XCTAssertEqual(controller.snippetRules, persisted)
         XCTAssertTrue(state.diagnostics.contains(where: { $0.contains("Trigger existiert bereits") }))
     }
 
@@ -56,15 +59,13 @@ final class SnippetControllerTests: XCTestCase {
 
         controller.loadSnippets()
 
-        XCTAssertEqual(state.snippetRules, persisted)
+        XCTAssertEqual(controller.snippetRules, persisted)
         XCTAssertTrue(state.diagnostics.contains(where: { $0.contains("Snippets geladen: 1") }))
     }
 
     private func makeController(state: SnippetControllerState, store: SnippetStore) -> SnippetController {
         SnippetController(
             snippetStore: store,
-            currentSnippetRules: { state.snippetRules },
-            setSnippetRules: { state.snippetRules = $0 },
             currentSelectedLanguageLocaleIdentifier: { state.selectedLanguageLocaleIdentifier },
             appendDiagnostic: { state.diagnostics.append($0) },
             appendAudit: { state.auditLines.append($0) }
@@ -80,7 +81,6 @@ final class SnippetControllerTests: XCTestCase {
 }
 
 private final class SnippetControllerState {
-    var snippetRules: [SnippetRule] = []
     var selectedLanguageLocaleIdentifier = "de_DE"
     var diagnostics: [String] = []
     var auditLines: [String] = []
