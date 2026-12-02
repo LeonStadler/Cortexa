@@ -70,6 +70,22 @@ struct VoiceModelCapabilityPolicy {
         model.supports(languageCode: language.rawValue)
     }
 
+    func incompatibleActiveChoices(
+        model: VoiceModelDescriptor,
+        proposedLanguage: DictationLanguage,
+        translationOutput: TranslationOutputMode,
+        streamingEnabled: Bool,
+        performanceProfile: DictationPerformance
+    ) -> [VoiceModelCapabilityChoice] {
+        var choices: [VoiceModelCapabilityChoice] = [.language(proposedLanguage)]
+        if translationOutput == .english { choices.append(.translation(.english)) }
+        if streamingEnabled { choices.append(.liveText) }
+        if performanceProfile != .auto { choices.append(.quality(performanceProfile)) }
+        return choices.filter {
+            !supports($0, model: model, currentLanguage: proposedLanguage)
+        }
+    }
+
     func suggestedModel(
         for choice: VoiceModelCapabilityChoice,
         currentModel: VoiceModelDescriptor,

@@ -106,6 +106,63 @@ final class VoiceModelCapabilityPolicyTests: XCTestCase {
         XCTAssertFalse(policy.supports(.quality(.accurate), model: parakeet, currentLanguage: .auto))
     }
 
+    func testIncompatibleActiveChoicesOmitCapabilitiesThatAreDisabled() {
+        let parakeet = model("parakeet.multilingual")
+
+        let choices = policy.incompatibleActiveChoices(
+            model: parakeet,
+            proposedLanguage: .auto,
+            translationOutput: .original,
+            streamingEnabled: false,
+            performanceProfile: .auto)
+
+        XCTAssertTrue(choices.isEmpty)
+    }
+
+    func testIncompatibleActiveChoicesAreEmptyWhenModelSupportsEveryActiveCapability() {
+        let standard = model("whisper.standard")
+
+        let choices = policy.incompatibleActiveChoices(
+            model: standard,
+            proposedLanguage: .german,
+            translationOutput: .english,
+            streamingEnabled: true,
+            performanceProfile: .accurate)
+
+        XCTAssertTrue(choices.isEmpty)
+    }
+
+    func testIncompatibleActiveChoicesPreserveLanguageAndFeatureOrder() {
+        let parakeet = model("parakeet.multilingual")
+
+        let choices = policy.incompatibleActiveChoices(
+            model: parakeet,
+            proposedLanguage: .turkish,
+            translationOutput: .english,
+            streamingEnabled: true,
+            performanceProfile: .accurate)
+
+        XCTAssertEqual(choices, [
+            .language(.turkish),
+            .translation(.english),
+            .liveText,
+            .quality(.accurate)
+        ])
+    }
+
+    func testIncompatibleActiveChoicesUseProposedLanguageAndOnlyActiveFeatures() {
+        let parakeet = model("parakeet.multilingual")
+
+        let choices = policy.incompatibleActiveChoices(
+            model: parakeet,
+            proposedLanguage: .auto,
+            translationOutput: .english,
+            streamingEnabled: false,
+            performanceProfile: .auto)
+
+        XCTAssertEqual(choices, [.translation(.english)])
+    }
+
     func testSupportedLanguagesFollowDescriptorCapabilities() {
         let parakeet = model("parakeet.multilingual")
 

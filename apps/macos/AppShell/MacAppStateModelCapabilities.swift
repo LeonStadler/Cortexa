@@ -287,23 +287,13 @@ extension MacAppState {
         model: VoiceModelDescriptor,
         language: DictationLanguage
     ) -> [String] {
-        let policy = VoiceModelCapabilityPolicy()
-        var conflicts: [String] = []
-        if !policy.supports(language: language, model: model) {
-            conflicts.append(capabilityText("Eingabesprache", "Input language"))
-        }
-        if translationOutputMode == .english,
-            !policy.supports(.translation(.english), model: model, currentLanguage: language) {
-            conflicts.append(capabilityText("Übersetzung", "Translation"))
-        }
-        if streamingEnabled && !policy.supports(.liveText, model: model, currentLanguage: language) {
-            conflicts.append(capabilityText("Live-Text", "Live text"))
-        }
-        if performanceProfile != .auto,
-            !policy.supports(.quality(performanceProfile), model: model, currentLanguage: language) {
-            conflicts.append(capabilityText("Qualitätsprofil", "Quality profile"))
-        }
-        return conflicts
+        VoiceModelCapabilityPolicy().incompatibleActiveChoices(
+            model: model,
+            proposedLanguage: language,
+            translationOutput: translationOutputMode,
+            streamingEnabled: streamingEnabled,
+            performanceProfile: performanceProfile
+        ).map(capabilityText(for:))
     }
 
     private func suggestedModelsPreservingCurrentCapabilities(
@@ -391,8 +381,17 @@ extension MacAppState {
             pausedCapabilities: incompatibleActiveCapabilities(model: model, language: language))
     }
 
-    private func capabilityText(_ german: String, _ english: String) -> String {
-        capabilityAppLanguage.text(german, english)
+    private func capabilityText(for choice: VoiceModelCapabilityChoice) -> String {
+        switch choice {
+        case .language:
+            capabilityAppLanguage.text("Eingabesprache", "Input language")
+        case .translation:
+            capabilityAppLanguage.text("Übersetzung", "Translation")
+        case .liveText:
+            capabilityAppLanguage.text("Live-Text", "Live text")
+        case .quality:
+            capabilityAppLanguage.text("Qualitätsprofil", "Quality profile")
+        }
     }
 
     private var capabilityAppLanguage: AppLanguage {
