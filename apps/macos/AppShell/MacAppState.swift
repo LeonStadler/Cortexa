@@ -316,7 +316,6 @@ final class MacAppState: ObservableObject {
         }
     }
 
-    @Published var remoteProviderAPIKeyDraft: String = ""
     @Published var selectedSettingsTab: SettingsTab = .general
 
     var remoteProviders: [AIRemoteProviderConfiguration] {
@@ -653,12 +652,6 @@ final class MacAppState: ObservableObject {
             dictationRuntime: dictationRuntime,
             remoteProviders: initialSettings.remoteProviders,
             selectedRemoteProviderID: initialSettings.selectedRemoteProviderID,
-            currentRemoteProviderAPIKeyDraft: { [weak self] in
-                self?.remoteProviderAPIKeyDraft ?? ""
-            },
-            setRemoteProviderAPIKeyDraft: { [weak self] apiKey in
-                self?.remoteProviderAPIKeyDraft = apiKey
-            },
             currentSelectedAIModelID: { [weak self] in
                 self?.selectedAIModelID
             },

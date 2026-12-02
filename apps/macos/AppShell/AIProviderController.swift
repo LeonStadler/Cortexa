@@ -12,11 +12,10 @@ final class AIProviderController: ObservableObject {
     @Published private(set) var remoteProviders: [AIRemoteProviderConfiguration]
     @Published private(set) var selectedRemoteProviderID: String?
     @Published private(set) var aiModels: [AIModelDescriptor] = []
+    @Published private(set) var remoteProviderAPIKeyDraft = ""
 
     private let aiRemoteProviderSecretStore: AIRemoteProviderSecretStoring
     private let dictationRuntime: DictationRuntimeControlling
-    private let currentRemoteProviderAPIKeyDraft: () -> String
-    private let setRemoteProviderAPIKeyDraft: (String) -> Void
     private let currentSelectedAIModelID: () -> String?
     private let setSelectedAIModelID: (String?) -> Void
     private let currentAIProcessingEnabled: () -> Bool
@@ -35,8 +34,6 @@ final class AIProviderController: ObservableObject {
         dictationRuntime: DictationRuntimeControlling,
         remoteProviders: [AIRemoteProviderConfiguration],
         selectedRemoteProviderID: String?,
-        currentRemoteProviderAPIKeyDraft: @escaping () -> String,
-        setRemoteProviderAPIKeyDraft: @escaping (String) -> Void,
         currentSelectedAIModelID: @escaping () -> String?,
         setSelectedAIModelID: @escaping (String?) -> Void,
         currentAIProcessingEnabled: @escaping () -> Bool,
@@ -50,8 +47,6 @@ final class AIProviderController: ObservableObject {
         self.selectedRemoteProviderID = selectedRemoteProviderID
         self.aiRemoteProviderSecretStore = aiRemoteProviderSecretStore
         self.dictationRuntime = dictationRuntime
-        self.currentRemoteProviderAPIKeyDraft = currentRemoteProviderAPIKeyDraft
-        self.setRemoteProviderAPIKeyDraft = setRemoteProviderAPIKeyDraft
         self.currentSelectedAIModelID = currentSelectedAIModelID
         self.setSelectedAIModelID = setSelectedAIModelID
         self.currentAIProcessingEnabled = currentAIProcessingEnabled
@@ -65,7 +60,11 @@ final class AIProviderController: ObservableObject {
     func selectRemoteProvider(id: String?) {
         selectedRemoteProviderID = id
         persistSelectedRemoteProviderID(id)
-        setRemoteProviderAPIKeyDraft("")
+        remoteProviderAPIKeyDraft = ""
+    }
+
+    func setRemoteProviderAPIKeyDraft(_ draft: String) {
+        remoteProviderAPIKeyDraft = draft
     }
 
     func selectedAIModelDidChange() {
@@ -118,7 +117,7 @@ final class AIProviderController: ObservableObject {
 
     func saveSelectedRemoteProviderAPIKey() {
         guard let selectedRemoteProviderID else { return }
-        let trimmed = currentRemoteProviderAPIKeyDraft().trimmingCharacters(
+        let trimmed = remoteProviderAPIKeyDraft.trimmingCharacters(
             in: .whitespacesAndNewlines)
 
         if trimmed.isEmpty {
@@ -128,7 +127,7 @@ final class AIProviderController: ObservableObject {
 
         do {
             try aiRemoteProviderSecretStore.saveAPIKey(trimmed, providerID: selectedRemoteProviderID)
-            setRemoteProviderAPIKeyDraft("")
+            remoteProviderAPIKeyDraft = ""
             appendDiagnostic("API-Key für den gewählten Anbieter im Keychain gespeichert.")
         } catch {
             appendDiagnostic(
@@ -141,7 +140,7 @@ final class AIProviderController: ObservableObject {
     func removeSelectedRemoteProviderAPIKey() {
         guard let selectedRemoteProviderID else { return }
         aiRemoteProviderSecretStore.removeAPIKey(providerID: selectedRemoteProviderID)
-        setRemoteProviderAPIKeyDraft("")
+        remoteProviderAPIKeyDraft = ""
         appendDiagnostic("API-Key für den gewählten Anbieter entfernt.")
         rebuildAIProcessingStack(reason: "remote-provider-api-key-removed")
     }
