@@ -292,8 +292,8 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         audioJournalArtifactStore.audioJournalURL(jobID: jobID)
     }
 
-    func acquireAudioJournalReadLease(jobID: UUID) -> AudioJournalReadLease {
-        audioJournalArtifactStore.acquireAudioJournalReadLease(jobID: jobID)
+    func acquireAudioJournalReadLease(jobID: UUID) throws -> AudioJournalReadLease {
+        try audioJournalArtifactStore.acquireAudioJournalReadLease(jobID: jobID)
     }
 
     func appendAudio(sessionID: UUID, samples: [Float]) throws {

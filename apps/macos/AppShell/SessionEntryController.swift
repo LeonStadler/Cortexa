@@ -8,6 +8,7 @@ final class SessionEntryController {
     private let refreshPermissionStates: () -> Void
     private let dictationCapabilityAllowsDirectInsertion: () -> Bool
     private let lastExternalApplication: () -> NSRunningApplication?
+    private let activateApplication: (NSRunningApplication) -> Void
     private let appendAudit: (String) -> Void
     private let appendDiagnostic: (String) -> Void
     private let currentRecordingStatus: () -> String
@@ -31,6 +32,7 @@ final class SessionEntryController {
         refreshPermissionStates: @escaping () -> Void,
         dictationCapabilityAllowsDirectInsertion: @escaping () -> Bool,
         lastExternalApplication: @escaping () -> NSRunningApplication?,
+        activateApplication: @escaping (NSRunningApplication) -> Void,
         appendAudit: @escaping (String) -> Void,
         appendDiagnostic: @escaping (String) -> Void,
         currentRecordingStatus: @escaping () -> String,
@@ -52,6 +54,7 @@ final class SessionEntryController {
         self.refreshPermissionStates = refreshPermissionStates
         self.dictationCapabilityAllowsDirectInsertion = dictationCapabilityAllowsDirectInsertion
         self.lastExternalApplication = lastExternalApplication
+        self.activateApplication = activateApplication
         self.appendAudit = appendAudit
         self.appendDiagnostic = appendDiagnostic
         self.currentRecordingStatus = currentRecordingStatus
@@ -268,7 +271,7 @@ final class SessionEntryController {
             if let targetApplication, let bundleIdentifier = targetApplication.bundleIdentifier {
                 self.appendDiagnostic(
                     "Aktiviere die letzte App erneut, damit das Ziel-Textfeld fokussiert bleibt.")
-                targetApplication.activate(options: [.activateAllWindows])
+                self.activateApplication(targetApplication)
                 let waitOk = await self.waitForFrontmostApplicationOperation(
                     bundleIdentifier, 1_500_000_000)
                 AgentSessionDebugLog.append(

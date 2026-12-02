@@ -129,7 +129,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         let canResumeTextProcessing = savedASRTranscript?.isEmpty == false
         let audioJournalReadLease = canResumeTextProcessing
             ? nil
-            : audioArtifacts.acquireAudioJournalReadLease(jobID: jobID)
+            : try audioArtifacts.acquireAudioJournalReadLease(jobID: jobID)
         defer { audioJournalReadLease?.release() }
         try Task.checkCancellation()
         let hasConfirmedAudio: Bool

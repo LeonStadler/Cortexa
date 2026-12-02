@@ -158,6 +158,7 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
                 whisperModelsDirectoryProvider: { storageRoot },
                 parakeetModelURLProvider: { _ in modelURL },
                 nativeModelURLProvider: { _ in modelURL }),
+            requestAccessibilityPermission: { _ in true },
             copyTranscriptToClipboard: copyTranscriptToClipboard)
         return DictationRuntime(
             storageRootDirectory: storageRoot,

@@ -41,7 +41,44 @@ final class AudioJournalAccessLeaseTests: XCTestCase {
         }
     }
 
-    func testRetentionWaitsUntilAudioJournalReadLeaseIsReleased() throws {
+    func testConcurrentReadLeasesDoNotBlockAndRemovalCanBeRetried() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audio-journal-concurrent-read-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let jobID = UUID()
+        let audioURL = root.appendingPathComponent("\(jobID.uuidString).f32")
+        try Data(repeating: 1, count: 4_000).write(to: audioURL)
+        let audioArtifacts = AudioJournalArtifactStore(directoryURL: root)
+        let firstLease = try audioArtifacts.acquireAudioJournalReadLease(jobID: jobID)
+        let secondLeaseResult = RetentionResult()
+        let secondLeaseFinished = DispatchSemaphore(value: 0)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let secondLease = try audioArtifacts.acquireAudioJournalReadLease(jobID: jobID)
+                secondLease.release()
+            } catch {
+                secondLeaseResult.setError(error)
+            }
+            secondLeaseFinished.signal()
+        }
+
+        XCTAssertEqual(secondLeaseFinished.wait(timeout: .now() + 2), .success)
+        XCTAssertNil(secondLeaseResult.error)
+        XCTAssertThrowsError(try audioArtifacts.removeAudioJournal(jobID: jobID)) { error in
+            XCTAssertEqual(
+                error as? AudioJournalArtifactStoreError,
+                .journalInUse(jobID: jobID, readers: 1))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audioURL.path))
+
+        firstLease.release()
+        try audioArtifacts.removeAudioJournal(jobID: jobID)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audioURL.path))
+    }
+
+    func testRetentionReturnsPromptlyForAnActiveLeaseAndCanBeRetried() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("audio-journal-lease-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -82,7 +119,7 @@ final class AudioJournalAccessLeaseTests: XCTestCase {
             audioJournalArtifactStore: audioArtifacts,
             processQueue: DispatchQueue(label: "cortexa.test.audio-journal-lease"))
         let result = RetentionResult()
-        let lease = coordinator.acquireAudioJournalReadLease(jobID: jobID)
+        let lease = try coordinator.acquireAudioJournalReadLease(jobID: jobID)
         let unrelatedRemovalFinished = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInitiated).async {
             do {
@@ -109,13 +146,12 @@ final class AudioJournalAccessLeaseTests: XCTestCase {
         }
 
         XCTAssertEqual(retentionStarted.wait(timeout: .now() + 2), .success)
-        XCTAssertEqual(retentionFinished.wait(timeout: .now() + 0.1), .timedOut)
+        XCTAssertEqual(retentionFinished.wait(timeout: .now() + 2), .success)
+        XCTAssertNotNil(result.error)
         XCTAssertTrue(FileManager.default.fileExists(atPath: audioURL.path))
 
         lease.release()
-
-        XCTAssertEqual(retentionFinished.wait(timeout: .now() + 2), .success)
-        XCTAssertNil(result.error)
+        try maintenanceStore.cleanupCompletedAudioJournals(policy: .immediately, now: Date())
         XCTAssertFalse(FileManager.default.fileExists(atPath: audioURL.path))
     }
 

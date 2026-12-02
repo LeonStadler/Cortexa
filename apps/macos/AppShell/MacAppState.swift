@@ -585,6 +585,9 @@ final class MacAppState: ObservableObject {
         lastExternalApplication: { [weak self] in
             self?.appLifecycleCoordinator.lastExternalApplication
         },
+        activateApplication: { application in
+            application.activate(options: [.activateAllWindows])
+        },
         appendAudit: { [weak self] line in
             self?.appendAudit(line)
         },

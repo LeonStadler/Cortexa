@@ -10,6 +10,8 @@ struct AudioJournalFileMetadata: Equatable, Sendable {
 enum AudioJournalArtifactStoreError: LocalizedError, Equatable {
     case metadataLookupFailed(jobID: UUID, code: Int32)
     case journalIsNotRegularFile(jobID: UUID)
+    case journalInUse(jobID: UUID, readers: Int)
+    case journalIsBeingRemoved(jobID: UUID)
 
     var errorDescription: String? {
         switch self {
@@ -18,13 +20,17 @@ enum AudioJournalArtifactStoreError: LocalizedError, Equatable {
             return "Das Audiojournal für Diktat \(jobID.uuidString) konnte nicht geprüft werden: \(reason) (errno \(code))."
         case let .journalIsNotRegularFile(jobID):
             return "Das Audiojournal für Diktat \(jobID.uuidString) ist keine reguläre Datei."
+        case let .journalInUse(jobID, readers):
+            return "Das Audiojournal für Diktat \(jobID.uuidString) wird gerade von \(readers) aktiven Lesevorgängen verwendet. Die Löschung kann nach Abschluss erneut versucht werden."
+        case let .journalIsBeingRemoved(jobID):
+            return "Das Audiojournal für Diktat \(jobID.uuidString) wird gerade gelöscht. Bitte den Zugriff erneut versuchen."
         }
     }
 }
 
-private final class AudioJournalAccessGate {
-    let semaphore = DispatchSemaphore(value: 1)
-    var users = 0
+private struct AudioJournalAccessState {
+    var readerCount = 0
+    var isDeleting = false
 }
 
 /// Owns paths, read leases, and deletion of durable audio files.
@@ -32,7 +38,7 @@ final class AudioJournalArtifactStore: @unchecked Sendable {
     typealias FileMetadataReader = (UUID, URL) throws -> AudioJournalFileMetadata?
 
     private let lock = NSLock()
-    private var accessGates: [UUID: AudioJournalAccessGate] = [:]
+    private var accessStates: [UUID: AudioJournalAccessState] = [:]
     private let fileMetadataReader: FileMetadataReader
     let audioJournalDirectoryURL: URL
 
@@ -81,23 +87,35 @@ final class AudioJournalArtifactStore: @unchecked Sendable {
         return metadata.byteCount >= expectedByteCount.partialValue
     }
 
-    func acquireAudioJournalReadLease(jobID: UUID) -> AudioJournalReadLease {
-        let gate = withLock { () -> AudioJournalAccessGate in
-            let gate = accessGates[jobID] ?? AudioJournalAccessGate()
-            gate.users += 1
-            accessGates[jobID] = gate
-            return gate
+    func acquireAudioJournalReadLease(jobID: UUID) throws -> AudioJournalReadLease {
+        try withLock {
+            var state = accessStates[jobID] ?? AudioJournalAccessState()
+            guard !state.isDeleting else {
+                throw AudioJournalArtifactStoreError.journalIsBeingRemoved(jobID: jobID)
+            }
+            state.readerCount += 1
+            accessStates[jobID] = state
         }
-        gate.semaphore.wait()
         return AudioJournalReadLease { [weak self] in
-            gate.semaphore.signal()
-            self?.release(gate, jobID: jobID)
+            self?.releaseReadLease(jobID: jobID)
         }
     }
 
     func removeAudioJournal(jobID: UUID) throws {
-        let lease = acquireAudioJournalReadLease(jobID: jobID)
-        defer { lease.release() }
+        try withLock {
+            var state = accessStates[jobID] ?? AudioJournalAccessState()
+            guard !state.isDeleting else {
+                throw AudioJournalArtifactStoreError.journalIsBeingRemoved(jobID: jobID)
+            }
+            guard state.readerCount == 0 else {
+                throw AudioJournalArtifactStoreError.journalInUse(
+                    jobID: jobID,
+                    readers: state.readerCount)
+            }
+            state.isDeleting = true
+            accessStates[jobID] = state
+        }
+        defer { finishDeletion(jobID: jobID) }
         do {
             try FileManager.default.removeItem(at: audioJournalURL(jobID: jobID))
         } catch let error as CocoaError where error.code == .fileNoSuchFile {
@@ -140,18 +158,34 @@ final class AudioJournalArtifactStore: @unchecked Sendable {
         return removedCount
     }
 
-    private func release(_ gate: AudioJournalAccessGate, jobID: UUID) {
+    private func releaseReadLease(jobID: UUID) {
         withLock {
-            guard accessGates[jobID] === gate else { return }
-            gate.users -= 1
-            if gate.users == 0 { accessGates.removeValue(forKey: jobID) }
+            guard var state = accessStates[jobID], state.readerCount > 0 else { return }
+            state.readerCount -= 1
+            update(state, for: jobID)
         }
     }
 
-    private func withLock<T>(_ operation: () -> T) -> T {
+    private func finishDeletion(jobID: UUID) {
+        withLock {
+            guard var state = accessStates[jobID] else { return }
+            state.isDeleting = false
+            update(state, for: jobID)
+        }
+    }
+
+    private func update(_ state: AudioJournalAccessState, for jobID: UUID) {
+        if state.readerCount == 0, !state.isDeleting {
+            accessStates.removeValue(forKey: jobID)
+        } else {
+            accessStates[jobID] = state
+        }
+    }
+
+    private func withLock<T>(_ operation: () throws -> T) rethrows -> T {
         lock.lock()
         defer { lock.unlock() }
-        return operation()
+        return try operation()
     }
 
     private static func readFileMetadata(

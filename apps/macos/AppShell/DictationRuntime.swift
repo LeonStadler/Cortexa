@@ -1606,7 +1606,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func requestAccessibilityPermission(promptIfNeeded: Bool) -> Bool {
-        permissionService.requestAccessibilityPermission(promptIfNeeded: promptIfNeeded)
+        adapters.requestAccessibilityPermission(promptIfNeeded)
     }
 
     private func captureFocusedTextTarget() throws -> LockedTextTarget {

@@ -204,20 +204,23 @@ final class SessionEntryControllerTests: XCTestCase {
         XCTAssertEqual(runtime.startCalls.count, 0)
     }
 
-    func testStartTranscriptionForShortcutAbortsWhenRestoreTargetDoesNotBecomeFrontmost() async {
+    func testStartTranscriptionForShortcutAbortsWhenRestoreTargetDoesNotBecomeFrontmost() async throws {
         let runtime = AppShellTestDictationRuntime()
         var audits: [String] = []
         var diagnostics: [String] = []
-        let targetApplication =
-            NSWorkspace.shared.frontmostApplication
-            ?? NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier != nil })
-            ?? NSRunningApplication.current
+        guard let targetApplication = NSWorkspace.shared.runningApplications.first(where: {
+            guard let bundleIdentifier = $0.bundleIdentifier else { return false }
+            return bundleIdentifier != Bundle.main.bundleIdentifier
+        }) else {
+            throw XCTSkip("Für den Fokusfehler-Test ist keine externe App mit Bundle-ID aktiv.")
+        }
         let controller = makeController(
             dictationRuntime: runtime,
             dictationCapabilityAllowsDirectInsertion: { true },
             lastExternalApplication: { targetApplication },
             appendAudit: { audits.append($0) },
             appendDiagnostic: { diagnostics.append($0) },
+            activateApplicationOperation: { _ in },
             shouldRestorePreviousApplicationBeforeStarting: { true },
             waitForFrontmostApplicationOperation: { _, _ in false }
         )
@@ -270,6 +273,7 @@ final class SessionEntryControllerTests: XCTestCase {
         currentDictationCapability: @escaping () -> DictationCapability = { .limitedTranscription },
         isSessionActive: @escaping () -> Bool = { false },
         holdToDictateEnabled: @escaping () -> Bool = { true },
+        activateApplicationOperation: @escaping (NSRunningApplication) -> Void = { _ in },
         shouldRestorePreviousApplicationBeforeStarting: (() -> Bool)? = nil,
         waitForMenuBarToCloseOperation: @escaping () async -> Bool = {
             await SessionEntryController.defaultWaitForMenuBarToClose()
@@ -289,6 +293,7 @@ final class SessionEntryControllerTests: XCTestCase {
             refreshPermissionStates: refreshPermissionStates,
             dictationCapabilityAllowsDirectInsertion: dictationCapabilityAllowsDirectInsertion,
             lastExternalApplication: lastExternalApplication,
+            activateApplication: activateApplicationOperation,
             appendAudit: appendAudit,
             appendDiagnostic: appendDiagnostic,
             currentRecordingStatus: currentRecordingStatus,

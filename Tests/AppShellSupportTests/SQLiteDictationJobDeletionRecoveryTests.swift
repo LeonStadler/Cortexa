@@ -173,8 +173,8 @@ private final class FailOnceOnRemovalAudioArtifacts: AudioJournalArtifactAccessi
         try base.hasConfirmedAudio(jobID: jobID, sampleCount: sampleCount)
     }
 
-    func acquireAudioJournalReadLease(jobID: UUID) -> AudioJournalReadLease {
-        base.acquireAudioJournalReadLease(jobID: jobID)
+    func acquireAudioJournalReadLease(jobID: UUID) throws -> AudioJournalReadLease {
+        try base.acquireAudioJournalReadLease(jobID: jobID)
     }
 
     func removeAudioJournal(jobID: UUID) throws {
