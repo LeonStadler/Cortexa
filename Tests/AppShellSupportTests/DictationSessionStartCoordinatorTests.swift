@@ -7,6 +7,22 @@ import XCTest
 @testable import AppShellSupport
 
 final class DictationSessionStartCoordinatorTests: XCTestCase {
+    func testActiveSessionContextRejectsAttemptForAnotherSession() {
+        let sessionID = UUID()
+        let options = makeOptions(muteMusicWhileDictating: false)
+        let attempt = makeAttempt(sessionID: sessionID, options: options, runtimeMode: .streaming)
+        let context = ActiveDictationSessionContext(attempt: attempt)
+
+        XCTAssertEqual(context.sessionID, sessionID)
+        XCTAssertEqual(context.attempt.sessionID, attempt.sessionID)
+        XCTAssertEqual(
+            context.attempt.configurationSnapshot.modelID,
+            attempt.configurationSnapshot.modelID)
+        XCTAssertEqual(context.locale, options.language.locale)
+        XCTAssertTrue(context.matches(sessionID: sessionID))
+        XCTAssertFalse(context.matches(sessionID: UUID()))
+    }
+
     func testStartRunsStagesInOrderAndOnlyMutesWhenConfigured() async throws {
         let sessionID = UUID()
         let options = makeOptions(muteMusicWhileDictating: true)

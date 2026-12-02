@@ -208,7 +208,19 @@ final class DictationRuntime: @unchecked Sendable {
 
     private let audioProcessingCoordinator = DictationAudioProcessingCoordinator()
     private let sessionState = SynchronizedSessionState()
-    private var runningLocale: Locale = Locale(identifier: "de_DE")
+    private var sessionExecutionContext: ActiveDictationSessionContext?
+    private var activeAttempt: EffectiveDictationAttempt? {
+        sessionExecutionContext?.attempt
+    }
+
+    private func executionContext(for sessionID: UUID) -> ActiveDictationSessionContext? {
+        guard let sessionExecutionContext,
+              sessionExecutionContext.matches(sessionID: sessionID) else {
+            return nil
+        }
+        return sessionExecutionContext
+    }
+
     private let liveTextDeliveryCoordinatorStore = SynchronizedLazyValue<LiveTextDeliveryCoordinator>()
     private var liveTextDeliveryCoordinator: LiveTextDeliveryCoordinator {
         liveTextDeliveryCoordinatorStore.value {
@@ -472,9 +484,8 @@ final class DictationRuntime: @unchecked Sendable {
                         return self.withSessionLock {
                             guard self.sessionState.snapshot().sessionID == sessionID else { return nil }
                             self.sessionState.reset()
-                            self.activeAttempt = nil
+                            self.sessionExecutionContext = nil
                             self.liveTextDeliveryCoordinator.reset()
-                            self.snippetMatcher = nil
                             self.liveInsertionGeneration += 1
                             self.liveTranscriptUpdateCoordinator.invalidate(to: self.liveInsertionGeneration)
                             self.audioProcessingCoordinator.reset()
@@ -637,13 +648,14 @@ final class DictationRuntime: @unchecked Sendable {
                     makeFinalTextRequest: { [weak self] sessionID in
                         guard let self else { throw CancellationError() }
                         return try self.withSessionLock { () throws -> DictationFinalTextRequest in
-                            guard let options = self.activeAttempt?.options,
+                            guard let context = self.executionContext(for: sessionID),
                                   let service = self.aiProcessingServiceSessionStore.service(forSessionID: sessionID) else {
                                 throw DictationRuntimeError.invalidAudioPipeline
                             }
+                            let options = context.attempt.options
                             return DictationFinalTextRequest(
-                                fallbackLocale: self.runningLocale,
-                                snippetMatcher: self.snippetMatcher,
+                                fallbackLocale: context.locale,
+                                snippetMatcher: context.snippetMatcher,
                                 aiService: service,
                                 configuration: options.aiProcessing,
                                 context: options.finalContextText,
@@ -782,8 +794,6 @@ final class DictationRuntime: @unchecked Sendable {
                     }))
         }
     }
-    private var snippetMatcher: DefaultSnippetMatcher?
-    private var activeAttempt: EffectiveDictationAttempt?
     private var voiceModelActiveDuration: VoiceModelActiveDuration = .oneMinute
     private let pendingStreamingInsertionCoordinator = PendingStreamingInsertionCoordinator()
     private let liveAIResilienceCoordinator = LiveAIResilienceCoordinator()
@@ -802,17 +812,17 @@ final class DictationRuntime: @unchecked Sendable {
                     return self.withSessionLock {
                         guard self.liveInsertionGeneration == generation,
                               let sessionID = self.sessionState.snapshot().sessionID,
+                              let context = self.executionContext(for: sessionID),
                               let service = self.aiProcessingServiceSessionStore.service(forSessionID: sessionID)
                         else {
                             return nil
                         }
                         return LiveTextProcessingInput(
-                            locale: self.runningLocale,
+                            locale: context.locale,
                             aiService: service,
-                            configuration: self.activeAttempt?.options.aiProcessing
-                                ?? AIProcessingConfiguration(enabled: false, selectedModelID: nil),
-                            context: self.activeAttempt?.options.liveContextText,
-                            dictionaryTerms: self.activeAttempt?.options.dictionaryTerms ?? [])
+                            configuration: context.attempt.options.aiProcessing,
+                            context: context.attempt.options.liveContextText,
+                            dictionaryTerms: context.attempt.options.dictionaryTerms)
                     }
                 },
                 onMissingInput: { [weak self] in
@@ -1344,8 +1354,8 @@ final class DictationRuntime: @unchecked Sendable {
             guard sessionState.snapshot().sessionID == attempt.sessionID else {
                 throw CancellationError()
             }
-            runningLocale = attempt.options.language.locale
-            activeAttempt = attempt
+            let context = ActiveDictationSessionContext(attempt: attempt)
+            sessionExecutionContext = context
             mediaPlaybackService.resetPausedPlayers()
             audioProcessingCoordinator.reset()
             liveTranscriptUpdateCoordinator.configure(
@@ -1353,7 +1363,6 @@ final class DictationRuntime: @unchecked Sendable {
                 stabilizer: speechRuntimeConfigurationResolver.makeStreamingCommitStabilizer(
                     for: attempt.options,
                     runtimeMode: attempt.runtimeMode))
-            snippetMatcher = DefaultSnippetMatcher(rules: attempt.options.snippetRules)
         }
     }
 
@@ -1549,14 +1558,15 @@ final class DictationRuntime: @unchecked Sendable {
                 guard current.sessionID == sessionID,
                       self.liveInsertionGeneration == runtimeSnapshot.generation,
                       self.isRunning(state: current.state),
-                      self.runningMode(current.mode) == .streaming
+                      self.runningMode(current.mode) == .streaming,
+                      let context = self.executionContext(for: sessionID)
                 else { return nil }
                 return self.liveTranscriptUpdateCoordinator.makeRequest(
                     from: preparedPartial,
                     generation: runtimeSnapshot.generation,
-                    locale: self.runningLocale,
+                    locale: context.locale,
                     applySnippets: { text, locale in
-                        self.applySnippetsToFinalText(text, locale: locale)
+                        context.snippetMatcher.applyToFinal(text, locale: locale)
                     },
                     applyStableCommit: { stable in
                         self.sessionState.handle(
@@ -1771,11 +1781,6 @@ final class DictationRuntime: @unchecked Sendable {
             modelID: modelID,
             sessionIsActive: isRunning(state: session.state) || isStarting(state: session.state))
         bindEngineCallbacks(forSessionID: nil)
-    }
-
-    private func applySnippetsToFinalText(_ text: String, locale: Locale) -> String {
-        guard let snippetMatcher else { return text }
-        return snippetMatcher.applyToFinal(text, locale: locale)
     }
 
     private func currentAIProcessingConfiguration() -> AIProcessingConfiguration {
