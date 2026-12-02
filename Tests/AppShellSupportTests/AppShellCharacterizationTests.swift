@@ -379,6 +379,31 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertEqual(state.transcriptHistory.first?.mode, "streaming")
     }
 
+    func testHistoryProjectionForwardsControllerPublication() async {
+        let runtime = StubDictationRuntime()
+        let state = makeState(runtime: runtime)
+        let historyUpdate = expectation(description: "MacAppState forwards history publication")
+        historyUpdate.assertForOverFulfill = false
+        let observation = state.objectWillChange.sink { _ in historyUpdate.fulfill() }
+
+        runtime.emitFinalTranscript(
+            FinalTranscriptEvent(
+                text: "Projectionsergebnis",
+                languageCode: "de",
+                mode: .finalize,
+                deliveryOutcome: .inserted
+            )
+        )
+
+        let projected = await eventually {
+            state.transcriptHistory.first?.text == "Projectionsergebnis"
+        }
+        XCTAssertTrue(projected)
+        await fulfillment(of: [historyUpdate], timeout: 1)
+        XCTAssertEqual(state.transcriptHistory.first?.text, "Projectionsergebnis")
+        withExtendedLifetime(observation) {}
+    }
+
     func testMacAppStateConnectsRuntimeThroughInjectedBridge() {
         let permissions = StubPermissionController(
             microphone: .granted,

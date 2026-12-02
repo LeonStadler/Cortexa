@@ -441,7 +441,9 @@ final class MacAppState: ObservableObject {
     }
     @Published var dictionaryTerms: [DictionaryTerm] = []
     @Published var dictionaryReviewQueue: [DictionaryReviewCandidate] = []
-    @Published var transcriptHistory: [TranscriptHistoryEntry] = []
+    var transcriptHistory: [TranscriptHistoryEntry] {
+        transcriptHistoryController.transcriptHistory
+    }
     var recoverableDictations: [RecoverableDictationSummary] {
         recoverableDictationsCoordinator.recoverableDictations
     }
@@ -505,6 +507,7 @@ final class MacAppState: ObservableObject {
     private var aiProcessingService = AIProcessingService()
     private let appConfiguration: MacAppConfiguration
     private var snippetControllerObservation: AnyCancellable?
+    private var transcriptHistoryControllerObservation: AnyCancellable?
     private var permissionCoordinatorObservation: AnyCancellable?
     private var recoverableDictationsCoordinatorObservation: AnyCancellable?
     private var aiProviderControllerObservation: AnyCancellable?
@@ -640,12 +643,7 @@ final class MacAppState: ObservableObject {
     )
     private lazy var transcriptHistoryController = TranscriptHistoryController(
         historyStore: historyStore,
-        currentTranscriptHistory: { [weak self] in
-            self?.transcriptHistory ?? []
-        },
-        setTranscriptHistory: { [weak self] entries in
-            self?.transcriptHistory = entries
-        },
+        initialTranscriptHistory: [],
         currentHistoryRetentionPolicy: { [weak self] in
             self?.historyRetentionPolicy ?? .forever
         },
@@ -1014,6 +1012,12 @@ final class MacAppState: ObservableObject {
         sanitizeAIProcessingSelections()
         sanitizeSpeechModelSelections()
         sanitizeVisibleMenuBarLanguages()
+
+        transcriptHistoryControllerObservation = transcriptHistoryController.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.objectWillChange.send()
+            }
+        }
 
         runtimeEventBridge.connect(
             runtime: self.dictationRuntime,

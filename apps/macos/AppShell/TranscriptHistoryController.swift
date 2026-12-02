@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 
 private enum HistoryMigrationError: Error, LocalizedError {
@@ -39,11 +40,11 @@ final class SystemHistoryClipboard: HistoryClipboardWriting {
 }
 
 @MainActor
-final class TranscriptHistoryController {
+final class TranscriptHistoryController: ObservableObject {
+    @Published private(set) var transcriptHistory: [TranscriptHistoryEntry]
+
     private let historyStore: TranscriptHistoryStoring
     private let clipboard: HistoryClipboardWriting
-    private let currentTranscriptHistory: () -> [TranscriptHistoryEntry]
-    private let setTranscriptHistory: ([TranscriptHistoryEntry]) -> Void
     private let currentHistoryRetentionPolicy: () -> HistoryRetentionPolicy
     private let deletePersistentJob: (UUID) throws -> Void
     private let loadPersistentHistory: () throws -> [TranscriptHistoryEntry]
@@ -55,8 +56,7 @@ final class TranscriptHistoryController {
     init(
         historyStore: TranscriptHistoryStoring,
         clipboard: HistoryClipboardWriting = SystemHistoryClipboard(),
-        currentTranscriptHistory: @escaping () -> [TranscriptHistoryEntry],
-        setTranscriptHistory: @escaping ([TranscriptHistoryEntry]) -> Void,
+        initialTranscriptHistory: [TranscriptHistoryEntry],
         currentHistoryRetentionPolicy: @escaping () -> HistoryRetentionPolicy,
         deletePersistentJob: @escaping (UUID) throws -> Void = { _ in },
         loadPersistentHistory: @escaping () throws -> [TranscriptHistoryEntry] = { [] },
@@ -65,10 +65,9 @@ final class TranscriptHistoryController {
         appendDiagnostic: @escaping (String) -> Void,
         appendAudit: @escaping (String) -> Void
     ) {
+        self.transcriptHistory = initialTranscriptHistory
         self.historyStore = historyStore
         self.clipboard = clipboard
-        self.currentTranscriptHistory = currentTranscriptHistory
-        self.setTranscriptHistory = setTranscriptHistory
         self.currentHistoryRetentionPolicy = currentHistoryRetentionPolicy
         self.deletePersistentJob = deletePersistentJob
         self.loadPersistentHistory = loadPersistentHistory
@@ -99,7 +98,7 @@ final class TranscriptHistoryController {
                 if $0.createdAt == $1.createdAt { return $0.id.uuidString < $1.id.uuidString }
                 return $0.createdAt > $1.createdAt
             }
-            setTranscriptHistory(mergedEntries)
+            transcriptHistory = mergedEntries
             if importedCount > 0 {
                 appendDiagnostic("\(importedCount) Einträge aus der bisherigen History dauerhaft übernommen.")
             }
@@ -107,7 +106,7 @@ final class TranscriptHistoryController {
                 appendDiagnostic("\(recoveredEntries.count) abgeschlossene Diktate aus dem Job-Speicher wiederhergestellt.")
             }
             pruneHistoryIfNeeded()
-            appendDiagnostic("History geladen: \(currentTranscriptHistory().count)")
+            appendDiagnostic("History geladen: \(transcriptHistory.count)")
         } catch {
             appendDiagnostic("History-Load fehlgeschlagen: \(error.localizedDescription)")
             let legacyEntries = retainedLegacyEntries ?? []
@@ -115,25 +114,25 @@ final class TranscriptHistoryController {
                 let persistentEntries = try loadPersistentHistory()
                 let legacyIDs = Set(legacyEntries.map(\.id))
                 let visibleEntries = legacyEntries + persistentEntries.filter { !legacyIDs.contains($0.id) }
-                setTranscriptHistory(visibleEntries.sorted {
+                transcriptHistory = visibleEntries.sorted {
                     if $0.createdAt == $1.createdAt { return $0.id.uuidString < $1.id.uuidString }
                     return $0.createdAt > $1.createdAt
-                })
+                }
                 if !legacyEntries.isEmpty && !persistentEntries.isEmpty {
                     appendDiagnostic("Alte und gespeicherte History werden gemeinsam angezeigt. Bei gleicher ID bleibt die gespeicherte Version in SQLite erhalten; der Abgleich ist offen.")
                 }
             } catch {
                 appendDiagnostic("Gespeicherte History konnte ebenfalls nicht geladen werden: \(error.localizedDescription)")
-                setTranscriptHistory(legacyEntries)
+                transcriptHistory = legacyEntries
             }
         }
     }
 
     func pruneHistoryIfNeeded() {
-        let oldEntries = currentTranscriptHistory()
+        let oldEntries = transcriptHistory
         let remaining = applyingRetentionAndLimit(to: oldEntries)
         guard remaining != oldEntries else { return }
-        setTranscriptHistory(remaining)
+        transcriptHistory = remaining
         appendDiagnostic(
             "History bereinigt: \(remaining.count) Einträge verbleiben; fehlgeschlagene Löschungen bleiben erhalten."
         )
@@ -150,11 +149,11 @@ final class TranscriptHistoryController {
             mode: event.mode == .streaming ? "streaming" : "finalize"
         )
 
-        var entries = currentTranscriptHistory()
+        var entries = transcriptHistory
         entries.insert(entry, at: 0)
         entries = applyingRetentionAndLimit(to: entries)
-        setTranscriptHistory(entries)
-        appendDiagnostic("History gespeichert (\(currentTranscriptHistory().count) Einträge)")
+        transcriptHistory = entries
+        appendDiagnostic("History gespeichert (\(transcriptHistory.count) Einträge)")
         switch event.deliveryOutcome {
         case .inserted:
             appendDiagnostic("Finales Transkript eingefügt.")
@@ -178,7 +177,7 @@ final class TranscriptHistoryController {
 
     func copyAllHistoryToClipboard() {
         let joined =
-            currentTranscriptHistory()
+            transcriptHistory
             .reversed()
             .map {
                 "[\(Self.displayDate($0.createdAt))] [\($0.mode)] [\($0.languageCode)] \($0.text)"
@@ -202,7 +201,7 @@ final class TranscriptHistoryController {
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         do {
-            try historyStore.exportText(entries: currentTranscriptHistory(), to: url)
+            try historyStore.exportText(entries: transcriptHistory, to: url)
             appendDiagnostic("History exportiert")
             appendAudit("history.export path=\(url.path)")
         } catch {
@@ -211,7 +210,7 @@ final class TranscriptHistoryController {
     }
 
     func removeHistoryEntry(_ entryID: UUID) {
-        let entries = currentTranscriptHistory()
+        let entries = transcriptHistory
         guard let target = entries.first(where: { $0.id == entryID }) else { return }
         do {
             try deletePersistentJob(target.id)
@@ -219,12 +218,12 @@ final class TranscriptHistoryController {
             appendDiagnostic("History-Eintrag \(target.id.uuidString) konnte nicht vollständig gelöscht werden: \(error.localizedDescription)")
             return
         }
-        setTranscriptHistory(entries.filter { $0.id != entryID })
+        transcriptHistory = entries.filter { $0.id != entryID }
     }
 
     func clearHistory() {
-        let remaining = deletingPersistentJobs(for: currentTranscriptHistory())
-        setTranscriptHistory(remaining)
+        let remaining = deletingPersistentJobs(for: transcriptHistory)
+        transcriptHistory = remaining
         if remaining.isEmpty {
             appendDiagnostic("History geleert")
             appendAudit("history.clear")

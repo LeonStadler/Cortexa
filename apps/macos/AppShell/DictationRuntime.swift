@@ -419,6 +419,14 @@ final class DictationRuntime: @unchecked Sendable {
         speechEngineConfigurationCoordinator.snapshot().loadedModelPath != nil
     }
     private let liveTranscriptUpdateCoordinator = LiveTranscriptUpdateCoordinator()
+    private let liveInsertionLifecycleCoordinatorStore =
+        SynchronizedLazyValue<DictationLiveInsertionLifecycleCoordinator>()
+    private var liveInsertionLifecycleCoordinator: DictationLiveInsertionLifecycleCoordinator {
+        liveInsertionLifecycleCoordinatorStore.value {
+            DictationLiveInsertionLifecycleCoordinator(
+                transcriptUpdates: liveTranscriptUpdateCoordinator)
+        }
+    }
     private let dictationLiveTranscriptCoordinatorStore =
         SynchronizedLazyValue<DictationLiveTranscriptCoordinator>()
     private var dictationLiveTranscriptCoordinator: DictationLiveTranscriptCoordinator {
@@ -436,7 +444,7 @@ final class DictationRuntime: @unchecked Sendable {
                         self?.liveTextDeliveryCoordinator.state.target != nil
                     },
                     currentGeneration: { [weak self] in
-                        self?.liveInsertionGeneration ?? 0
+                        self?.liveInsertionLifecycleCoordinator.currentGeneration ?? 0
                     },
                     makeRequest: { [weak self] transcriptUpdates, partial, sessionID, generation in
                         guard let self,
@@ -474,7 +482,7 @@ final class DictationRuntime: @unchecked Sendable {
                         return self.withSessionLock {
                             let session = self.sessionState.snapshot()
                             return DictationLivePatchAdmissionSnapshot(
-                                generation: self.liveInsertionGeneration,
+                                generation: self.liveInsertionLifecycleCoordinator.currentGeneration,
                                 transcriptVersion: self.liveTranscriptUpdateCoordinator.currentVersion,
                                 isRunning: self.isRunning(state: session.state),
                                 isStreaming: self.runningMode(session.mode) == .streaming)
@@ -614,10 +622,10 @@ final class DictationRuntime: @unchecked Sendable {
                             self.sessionState.reset()
                             self.sessionExecutionContext = nil
                             self.liveTextDeliveryCoordinator.reset()
-                            self.liveInsertionGeneration += 1
-                            self.liveTranscriptUpdateCoordinator.invalidate(to: self.liveInsertionGeneration)
+                            let generation = self.liveInsertionLifecycleCoordinator
+                                .invalidateTranscriptUpdates()
                             self.audioProcessingCoordinator.reset()
-                            return self.liveInsertionGeneration
+                            return generation
                         }
                     },
                     endAIProcessingSession: { [weak self] sessionID in
@@ -969,7 +977,7 @@ final class DictationRuntime: @unchecked Sendable {
                 inputProvider: { [weak self] generation in
                     guard let self else { return nil }
                     return self.withSessionLock {
-                        guard self.liveInsertionGeneration == generation,
+                        guard self.liveInsertionLifecycleCoordinator.currentGeneration == generation,
                               let sessionID = self.sessionState.snapshot().sessionID,
                               let context = self.executionContext(for: sessionID),
                               let service = self.aiProcessingServiceSessionStore.service(forSessionID: sessionID)
@@ -992,7 +1000,6 @@ final class DictationRuntime: @unchecked Sendable {
                 })
         }
     }
-    private var liveInsertionGeneration: UInt64 = 0
     private let liveInsertionCoordinatorStore = SynchronizedLazyValue<LiveInsertionCoordinator>()
     private var liveInsertionCoordinator: LiveInsertionCoordinator {
         liveInsertionCoordinatorStore.value {
@@ -1511,8 +1518,7 @@ final class DictationRuntime: @unchecked Sendable {
             sessionExecutionContext = context
             mediaPlaybackService.resetPausedPlayers()
             audioProcessingCoordinator.reset()
-            liveTranscriptUpdateCoordinator.configure(
-                generation: liveInsertionGeneration,
+            liveInsertionLifecycleCoordinator.configureTranscriptUpdates(
                 stabilizer: speechRuntimeConfigurationResolver.makeStreamingCommitStabilizer(
                     for: attempt.options,
                     runtimeMode: attempt.runtimeMode))
@@ -1832,7 +1838,9 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func waitForLiveInsertionTasks() async {
-        let generation = withSessionLock { liveInsertionGeneration }
+        let generation = withSessionLock {
+            liveInsertionLifecycleCoordinator.currentGeneration
+        }
         await dictationLiveTranscriptCoordinator.currentSubmissionTask()?.value
         await liveCoordinator().waitUntilIdle(generation: generation)
     }
@@ -1855,14 +1863,14 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func isLiveInsertionGenerationCurrent(_ generation: UInt64) -> Bool {
-        withSessionLock { liveInsertionGeneration == generation }
+        withSessionLock {
+            liveInsertionLifecycleCoordinator.currentGeneration == generation
+        }
     }
 
     private func invalidateLiveInsertionTasks() {
         let generation = withSessionLock { () -> UInt64 in
-            liveInsertionGeneration += 1
-            liveTranscriptUpdateCoordinator.invalidate(to: liveInsertionGeneration)
-            return liveInsertionGeneration
+            liveInsertionLifecycleCoordinator.invalidateTranscriptUpdates()
         }
         notifyLiveCoordinatorOfInvalidation(before: generation)
     }
@@ -1873,7 +1881,9 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func notifyLiveCoordinatorOfInvalidation(before generation: UInt64) {
         let coordinator = liveCoordinator()
-        Task { await coordinator.invalidate(before: generation) }
+        _ = liveInsertionLifecycleCoordinator.notifyInsertionCoordinatorAfterUnlock(
+            coordinator,
+            invalidatedBefore: generation)
     }
 
     @discardableResult
