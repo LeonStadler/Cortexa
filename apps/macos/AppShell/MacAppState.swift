@@ -450,10 +450,18 @@ final class MacAppState: ObservableObject {
         recoverableDictationsCoordinator.reprocessingDictationID
     }
     @Published private(set) var aiModels: [AIModelDescriptor] = []
-    @Published private(set) var voiceProviders: [VoiceProviderDescriptor] = []
-    @Published private(set) var voiceModels: [VoiceModelDescriptor] = []
-    @Published private(set) var installedVoiceModelFileNames: Set<String> = []
-    let voiceModelOperationStore = VoiceModelOperationStore()
+    var voiceProviders: [VoiceProviderDescriptor] {
+        speechModelController.voiceProviders
+    }
+    var voiceModels: [VoiceModelDescriptor] {
+        speechModelController.voiceModels
+    }
+    var installedVoiceModelFileNames: Set<String> {
+        speechModelController.installedVoiceModelFileNames
+    }
+    var voiceModelOperationStore: VoiceModelOperationStore {
+        speechModelController.voiceModelOperationStore
+    }
 
     @Published var recordingStatus: DictationRuntimeStatus = .idle
     @Published var diagnosticsText: String = "Initializing ASR runtime..."
@@ -494,6 +502,7 @@ final class MacAppState: ObservableObject {
     private let appConfiguration: MacAppConfiguration
     private var permissionCoordinatorObservation: AnyCancellable?
     private var recoverableDictationsCoordinatorObservation: AnyCancellable?
+    private var speechModelControllerObservation: AnyCancellable?
 
     private lazy var permissionCoordinator = PermissionCoordinator(
         permissionController: permissionController,
@@ -814,30 +823,7 @@ final class MacAppState: ObservableObject {
         setVoiceLanguageOverrides: { [weak self] overrides in
             self?.voiceLanguageOverrides = overrides
         },
-        currentVoiceProviders: { [weak self] in
-            self?.voiceProviders ?? []
-        },
-        setVoiceProviders: { [weak self] providers in
-            self?.voiceProviders = providers
-        },
-        currentVoiceModels: { [weak self] in
-            self?.voiceModels ?? []
-        },
-        setVoiceModels: { [weak self] models in
-            self?.voiceModels = models
-        },
-        currentInstalledVoiceModelFileNames: { [weak self] in
-            self?.installedVoiceModelFileNames ?? []
-        },
-        setInstalledVoiceModelFileNames: { [weak self] fileNames in
-            self?.installedVoiceModelFileNames = fileNames
-        },
-        currentVoiceModelOperationStates: { [weak self] in
-            self?.voiceModelOperationStore.states ?? [:]
-        },
-        setVoiceModelOperationStates: { [weak self] states in
-            self?.voiceModelOperationStore.replaceStates(states)
-        },
+        initialState: .empty(),
         appendDiagnostic: { [weak self] line in
             self?.appendDiagnostic(line)
         }
@@ -1115,6 +1101,11 @@ final class MacAppState: ObservableObject {
                     self?.objectWillChange.send()
                 }
             }
+        speechModelControllerObservation = speechModelController.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.objectWillChange.send()
+            }
+        }
         refreshPermissionStates()
         permissionCoordinator.beginLaunchPermissionStabilization()
         if !skipStartupSystemHooks {

@@ -1,5 +1,21 @@
 import ASRCore
+import Combine
 import Foundation
+
+struct SpeechModelControllerInitialState {
+    let voiceProviders: [VoiceProviderDescriptor]
+    let voiceModels: [VoiceModelDescriptor]
+    let installedVoiceModelFileNames: Set<String>
+    let voiceModelOperationStates: [String: VoiceModelOperationKind]
+
+    static func empty() -> SpeechModelControllerInitialState {
+        SpeechModelControllerInitialState(
+            voiceProviders: [],
+            voiceModels: [],
+            installedVoiceModelFileNames: [],
+            voiceModelOperationStates: [:])
+    }
+}
 
 private let voiceModelProgressUpdateIntervalPercent = 5
 
@@ -28,7 +44,12 @@ func shouldPublishVoiceModelOperation(
 }
 
 @MainActor
-final class SpeechModelController {
+final class SpeechModelController: ObservableObject {
+    @Published private(set) var voiceProviders: [VoiceProviderDescriptor]
+    @Published private(set) var voiceModels: [VoiceModelDescriptor]
+    @Published private(set) var installedVoiceModelFileNames: Set<String>
+    let voiceModelOperationStore = VoiceModelOperationStore()
+
     private var voiceSelectionRevisionTracker = VoiceSelectionRevisionTracker()
     private var installationTasks: [String: Task<Void, Never>] = [:]
     private let voiceModelInstaller: VoiceModelInstaller
@@ -40,14 +61,6 @@ final class SpeechModelController {
     private let setSelectedVoiceModelID: (String) -> Void
     private let currentVoiceLanguageOverrides: () -> [VoiceLanguageOverride]
     private let setVoiceLanguageOverrides: ([VoiceLanguageOverride]) -> Void
-    private let currentVoiceProviders: () -> [VoiceProviderDescriptor]
-    private let setVoiceProviders: ([VoiceProviderDescriptor]) -> Void
-    private let currentVoiceModels: () -> [VoiceModelDescriptor]
-    private let setVoiceModels: ([VoiceModelDescriptor]) -> Void
-    private let currentInstalledVoiceModelFileNames: () -> Set<String>
-    private let setInstalledVoiceModelFileNames: (Set<String>) -> Void
-    private let currentVoiceModelOperationStates: () -> [String: VoiceModelOperationKind]
-    private let setVoiceModelOperationStates: ([String: VoiceModelOperationKind]) -> Void
     private let appendDiagnostic: (String) -> Void
 
     init(
@@ -60,16 +73,12 @@ final class SpeechModelController {
         setSelectedVoiceModelID: @escaping (String) -> Void,
         currentVoiceLanguageOverrides: @escaping () -> [VoiceLanguageOverride],
         setVoiceLanguageOverrides: @escaping ([VoiceLanguageOverride]) -> Void,
-        currentVoiceProviders: @escaping () -> [VoiceProviderDescriptor],
-        setVoiceProviders: @escaping ([VoiceProviderDescriptor]) -> Void,
-        currentVoiceModels: @escaping () -> [VoiceModelDescriptor],
-        setVoiceModels: @escaping ([VoiceModelDescriptor]) -> Void,
-        currentInstalledVoiceModelFileNames: @escaping () -> Set<String>,
-        setInstalledVoiceModelFileNames: @escaping (Set<String>) -> Void,
-        currentVoiceModelOperationStates: @escaping () -> [String: VoiceModelOperationKind],
-        setVoiceModelOperationStates: @escaping ([String: VoiceModelOperationKind]) -> Void,
+        initialState: SpeechModelControllerInitialState,
         appendDiagnostic: @escaping (String) -> Void
     ) {
+        self.voiceProviders = initialState.voiceProviders
+        self.voiceModels = initialState.voiceModels
+        self.installedVoiceModelFileNames = initialState.installedVoiceModelFileNames
         self.voiceModelInstaller = voiceModelInstaller
         self.currentSelectedLanguage = currentSelectedLanguage
         self.setSelectedLanguage = setSelectedLanguage
@@ -79,15 +88,8 @@ final class SpeechModelController {
         self.setSelectedVoiceModelID = setSelectedVoiceModelID
         self.currentVoiceLanguageOverrides = currentVoiceLanguageOverrides
         self.setVoiceLanguageOverrides = setVoiceLanguageOverrides
-        self.currentVoiceProviders = currentVoiceProviders
-        self.setVoiceProviders = setVoiceProviders
-        self.currentVoiceModels = currentVoiceModels
-        self.setVoiceModels = setVoiceModels
-        self.currentInstalledVoiceModelFileNames = currentInstalledVoiceModelFileNames
-        self.setInstalledVoiceModelFileNames = setInstalledVoiceModelFileNames
-        self.currentVoiceModelOperationStates = currentVoiceModelOperationStates
-        self.setVoiceModelOperationStates = setVoiceModelOperationStates
         self.appendDiagnostic = appendDiagnostic
+        voiceModelOperationStore.replaceStates(initialState.voiceModelOperationStates)
     }
 
     var voiceSelectionRevision: UInt64 {
@@ -105,24 +107,24 @@ final class SpeechModelController {
     func refreshVoiceModelCatalog() {
         let providers = LocalVoiceModelCatalog.availableProviders(
             parakeetBinaryURL: VoiceModelInstaller.resolveNemoSpeechCLI())
-        setVoiceProviders(providers)
-        setVoiceModels(LocalVoiceModelCatalog.availableModels(includeParakeet: true))
+        voiceProviders = providers
+        voiceModels = LocalVoiceModelCatalog.availableModels(includeParakeet: true)
 
         Task { @MainActor [weak self] in
             guard let self else { return }
             var installedFiles: Set<String> = []
             do {
                 installedFiles = try await self.voiceModelInstaller.installedVoiceModelFileNames()
-                self.setInstalledVoiceModelFileNames(installedFiles)
+                self.installedVoiceModelFileNames = installedFiles
             } catch {
-                self.setInstalledVoiceModelFileNames([])
+                self.installedVoiceModelFileNames = []
                 self.appendDiagnostic(
                     "Speech-Model-Katalog konnte nicht vollständig geladen werden: \(error.localizedDescription)"
                 )
             }
 
             self.sanitizeSpeechModelSelections()
-            self.setVoiceModels(LocalVoiceModelCatalog.availableModels(includeParakeet: true))
+            self.voiceModels = LocalVoiceModelCatalog.availableModels(includeParakeet: true)
             self.reportLegacyInstalledModelsIfNeeded(installedFiles: installedFiles)
         }
     }
@@ -197,9 +199,9 @@ final class SpeechModelController {
                     _ = try await installer.install(descriptor, progressHandler: progressHandler)
                 }
                 let installedFileNames = try await installer.installedVoiceModelFileNames()
-                self.setInstalledVoiceModelFileNames(installedFileNames)
-                self.setVoiceProviders(LocalVoiceModelCatalog.availableProviders(
-                    parakeetBinaryURL: VoiceModelInstaller.resolveNemoSpeechCLI()))
+                self.installedVoiceModelFileNames = installedFileNames
+                self.voiceProviders = LocalVoiceModelCatalog.availableProviders(
+                    parakeetBinaryURL: VoiceModelInstaller.resolveNemoSpeechCLI())
                 self.clearOperation(for: descriptor.id)
                 onInstalled()
                 self.appendDiagnostic("Speech-Modell \(descriptor.displayName) wurde installiert.")
@@ -230,14 +232,14 @@ final class SpeechModelController {
             return
         }
 
-        let previousInstalledFileNames = currentInstalledVoiceModelFileNames()
+        let previousInstalledFileNames = installedVoiceModelFileNames
         let localFileName = descriptor.localFileName
 
         setOperation(.removing, for: descriptor.id)
         if let localFileName {
             var optimisticInstalled = previousInstalledFileNames
             optimisticInstalled.remove(localFileName)
-            setInstalledVoiceModelFileNames(optimisticInstalled)
+            installedVoiceModelFileNames = optimisticInstalled
         }
         sanitizeSpeechModelSelections()
         appendDiagnostic("Entferne Speech-Modell \(descriptor.displayName)...")
@@ -255,7 +257,7 @@ final class SpeechModelController {
                     _ = try await self.voiceModelInstaller.remove(descriptor)
                 }
                 let installedFileNames = try await self.voiceModelInstaller.installedVoiceModelFileNames()
-                self.setInstalledVoiceModelFileNames(installedFileNames)
+                self.installedVoiceModelFileNames = installedFileNames
                 self.setVoiceLanguageOverrides(
                     self.currentVoiceLanguageOverrides().filter { $0.modelID != descriptor.id })
                 self.sanitizeSpeechModelSelections()
@@ -263,9 +265,9 @@ final class SpeechModelController {
             } catch {
                 do {
                     let actualFiles = try await self.voiceModelInstaller.installedVoiceModelFileNames()
-                    self.setInstalledVoiceModelFileNames(actualFiles)
+                    self.installedVoiceModelFileNames = actualFiles
                 } catch {
-                    self.setInstalledVoiceModelFileNames(previousInstalledFileNames)
+                    self.installedVoiceModelFileNames = previousInstalledFileNames
                 }
                 self.sanitizeSpeechModelSelections()
                 self.appendDiagnostic(
@@ -343,7 +345,7 @@ final class SpeechModelController {
 
     func voiceModelOperationState(for descriptor: VoiceModelDescriptor) -> VoiceModelOperationKind?
     {
-        currentVoiceModelOperationStates()[descriptor.id]
+        voiceModelOperationStore.states[descriptor.id]
     }
 
     func isVoiceModelInstalled(_ descriptor: VoiceModelDescriptor) -> Bool {
@@ -355,7 +357,7 @@ final class SpeechModelController {
         }
 
         guard let localFileName = descriptor.localFileName else { return false }
-        return currentInstalledVoiceModelFileNames().contains(localFileName)
+        return installedVoiceModelFileNames.contains(localFileName)
     }
 
     func isVoiceModelBusy(_ descriptor: VoiceModelDescriptor) -> Bool {
@@ -395,12 +397,12 @@ final class SpeechModelController {
     }
 
     func sanitizeSpeechModelSelections() {
-        if currentVoiceProviders().isEmpty {
-            setVoiceProviders(LocalVoiceModelCatalog.availableProviders(
-                parakeetBinaryURL: VoiceModelInstaller.resolveNemoSpeechCLI()))
+        if voiceProviders.isEmpty {
+            voiceProviders = LocalVoiceModelCatalog.availableProviders(
+                parakeetBinaryURL: VoiceModelInstaller.resolveNemoSpeechCLI())
         }
-        if currentVoiceModels().isEmpty {
-            setVoiceModels(LocalVoiceModelCatalog.availableModels(includeParakeet: true))
+        if voiceModels.isEmpty {
+            voiceModels = LocalVoiceModelCatalog.availableModels(includeParakeet: true)
         }
 
         if !isVoiceProviderAvailable(currentSelectedVoiceProviderID()) {
@@ -413,7 +415,7 @@ final class SpeechModelController {
             selectedVoiceModel.providerID != currentSelectedVoiceProviderID()
         {
             let fallbackModelID =
-                currentVoiceModels().first(where: {
+                voiceModels.first(where: {
                     $0.providerID == currentSelectedVoiceProviderID()
                 })?.id
                 ?? LocalVoiceModelCatalog.defaultModelID
@@ -423,7 +425,7 @@ final class SpeechModelController {
         }
 
         if selectedVoiceModel == nil || selectedVoiceModel.map(isVoiceModelInstalled) == false {
-            if let defaultModel = currentVoiceModels().first(where: {
+            if let defaultModel = voiceModels.first(where: {
                 $0.id == LocalVoiceModelCatalog.defaultModelID
             }) {
                 if currentSelectedVoiceProviderID() != defaultModel.providerID {
@@ -432,13 +434,13 @@ final class SpeechModelController {
                 if currentSelectedVoiceModelID() != defaultModel.id {
                     setSelectedVoiceModelID(defaultModel.id)
                 }
-            } else if let providerFallback = currentVoiceModels().first(where: {
+            } else if let providerFallback = voiceModels.first(where: {
                 $0.providerID == currentSelectedVoiceProviderID()
             }) {
                 if currentSelectedVoiceModelID() != providerFallback.id {
                     setSelectedVoiceModelID(providerFallback.id)
                 }
-            } else if let anyFallback = currentVoiceModels().first {
+            } else if let anyFallback = voiceModels.first {
                 if currentSelectedVoiceProviderID() != anyFallback.providerID {
                     setSelectedVoiceProviderID(anyFallback.providerID)
                 }
@@ -454,7 +456,7 @@ final class SpeechModelController {
             let language = currentSelectedLanguage()
             let hasUsableOverride = currentVoiceLanguageOverrides().contains { entry in
                 guard entry.languageCode == language.rawValue,
-                    let model = currentVoiceModels().first(where: { $0.id == entry.modelID })
+                    let model = voiceModels.first(where: { $0.id == entry.modelID })
                 else { return false }
                 return canUseVoiceModel(model, for: language)
             }
@@ -467,7 +469,7 @@ final class SpeechModelController {
         setVoiceLanguageOverrides(
             currentVoiceLanguageOverrides().filter { overrideEntry in
                 guard
-                    let descriptor = currentVoiceModels().first(where: {
+                    let descriptor = voiceModels.first(where: {
                         $0.id == overrideEntry.modelID
                     })
                 else {
@@ -481,25 +483,25 @@ final class SpeechModelController {
     }
 
     private var selectedVoiceModel: VoiceModelDescriptor? {
-        currentVoiceModels().first(where: { $0.id == currentSelectedVoiceModelID() })
+        voiceModels.first(where: { $0.id == currentSelectedVoiceModelID() })
     }
 
     private func isVoiceProviderAvailable(_ providerID: String) -> Bool {
-        currentVoiceProviders().contains(where: { $0.id == providerID && $0.isAvailable })
+        voiceProviders.contains(where: { $0.id == providerID && $0.isAvailable })
     }
 
     private func setOperation(_ operation: VoiceModelOperationKind, for modelID: String) {
-        var states = currentVoiceModelOperationStates()
+        var states = voiceModelOperationStore.states
         guard shouldPublishVoiceModelOperation(current: states[modelID], proposed: operation) else {
             return
         }
         states[modelID] = operation
-        setVoiceModelOperationStates(states)
+        voiceModelOperationStore.replaceStates(states)
     }
 
     private func clearOperation(for modelID: String) {
-        var states = currentVoiceModelOperationStates()
+        var states = voiceModelOperationStore.states
         states.removeValue(forKey: modelID)
-        setVoiceModelOperationStates(states)
+        voiceModelOperationStore.replaceStates(states)
     }
 }

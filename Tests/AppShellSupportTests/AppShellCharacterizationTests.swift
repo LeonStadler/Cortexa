@@ -169,6 +169,41 @@ final class AppShellCharacterizationTests: XCTestCase {
         withExtendedLifetime(observation) {}
     }
 
+    func testSpeechModelProjectionForwardsCatalogAndPreservesOperationStoreProgress() async {
+        let state = makeState()
+        let controller = state.speechModelController
+        let operationStore = state.voiceModelOperationStore
+        XCTAssertTrue(operationStore === controller.voiceModelOperationStore)
+        XCTAssertTrue(operationStore === state.voiceModelOperationStore)
+
+        let stateUpdate = expectation(description: "MacAppState forwards speech-model publication")
+        stateUpdate.assertForOverFulfill = false
+        let stateObservation = state.objectWillChange.sink { _ in stateUpdate.fulfill() }
+
+        controller.refreshVoiceModelCatalog()
+
+        XCTAssertEqual(state.voiceProviders.map(\.id), controller.voiceProviders.map(\.id))
+        XCTAssertEqual(state.voiceModels.map(\.id), controller.voiceModels.map(\.id))
+        await fulfillment(of: [stateUpdate], timeout: 1)
+
+        let modelID = LocalVoiceModelCatalog.defaultModelID
+        let progress = VoiceModelOperationKind.installing(
+            VoiceModelInstallProgress(phase: .downloading, fractionCompleted: 0.42))
+        let progressUpdate = expectation(description: "operation store publishes model progress")
+        let operationObservation = operationStore.$states
+            .dropFirst()
+            .filter { $0[modelID] == progress }
+            .sink { _ in progressUpdate.fulfill() }
+
+        operationStore.replaceStates([modelID: progress])
+
+        await fulfillment(of: [progressUpdate], timeout: 1)
+        XCTAssertEqual(state.voiceModelOperationStore.states[modelID], progress)
+        XCTAssertTrue(state.voiceModelOperationStore === operationStore)
+        withExtendedLifetime(stateObservation) {}
+        withExtendedLifetime(operationObservation) {}
+    }
+
     func testDefaultRuntimeCompositionUsesDistinctJobPersistenceAdapter() {
         let storageRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("runtime-composition-\(UUID().uuidString)", isDirectory: true)

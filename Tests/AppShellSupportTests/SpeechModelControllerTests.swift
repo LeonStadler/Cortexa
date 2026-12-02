@@ -131,8 +131,8 @@
             XCTAssertEqual(state.selectedLanguage, .german)
             XCTAssertEqual(state.translationOutputMode, .english)
             XCTAssertTrue(state.voiceLanguageOverrides.isEmpty)
-            XCTAssertFalse(state.voiceProviders.isEmpty)
-            XCTAssertFalse(state.voiceModels.isEmpty)
+            XCTAssertFalse(controller.voiceProviders.isEmpty)
+            XCTAssertFalse(controller.voiceModels.isEmpty)
         }
 
         func testAssignSelectedVoiceModelToCurrentLanguageAddsOverrideAndLogsDiagnostic() {
@@ -212,16 +212,19 @@
             XCTAssertFalse(controller.isVoiceModelInstalled(englishModel))
             XCTAssertTrue(controller.isVoiceModelBusy(englishModel))
             XCTAssertEqual(
-                controller.voiceModelOperationState(for: englishModel),
+                controller.voiceModelOperationStore.states[englishModel.id],
                 .installing(VoiceModelInstallProgress(phase: .downloading, fractionCompleted: 0.42))
             )
 
+            XCTAssertTrue(controller.installedVoiceModelFileNames.isEmpty)
             state.installedVoiceModelFileNames = ["ggml-base.en.bin"]
             state.voiceModelOperationStates = [:]
 
-            XCTAssertTrue(controller.isVoiceModelInstalled(englishModel))
-            XCTAssertTrue(controller.canUseVoiceModel(englishModel, for: .english))
-            XCTAssertFalse(controller.canUseVoiceModel(englishModel, for: .auto))
+            let installedController = makeController(state: state)
+            XCTAssertEqual(installedController.installedVoiceModelFileNames, ["ggml-base.en.bin"])
+            XCTAssertTrue(installedController.isVoiceModelInstalled(englishModel))
+            XCTAssertTrue(installedController.canUseVoiceModel(englishModel, for: .english))
+            XCTAssertFalse(installedController.canUseVoiceModel(englishModel, for: .auto))
         }
 
         func testSanitizeSelectsEnglishForEnglishOnlyModelWithoutAutoDetection() {
@@ -329,7 +332,7 @@
             let controller = makeController(state: state)
 
             XCTAssertFalse(controller.isVoiceModelInstalled(proModel))
-            XCTAssertEqual(controller.voiceModelOperationState(for: proModel), .removing)
+            XCTAssertEqual(controller.voiceModelOperationStore.states[proModel.id], .removing)
         }
 
         private func makeController(state: SpeechModelControllerState) -> SpeechModelController {
@@ -343,14 +346,11 @@
                 setSelectedVoiceModelID: { state.selectedVoiceModelID = $0 },
                 currentVoiceLanguageOverrides: { state.voiceLanguageOverrides },
                 setVoiceLanguageOverrides: { state.voiceLanguageOverrides = $0 },
-                currentVoiceProviders: { state.voiceProviders },
-                setVoiceProviders: { state.voiceProviders = $0 },
-                currentVoiceModels: { state.voiceModels },
-                setVoiceModels: { state.voiceModels = $0 },
-                currentInstalledVoiceModelFileNames: { state.installedVoiceModelFileNames },
-                setInstalledVoiceModelFileNames: { state.installedVoiceModelFileNames = $0 },
-                currentVoiceModelOperationStates: { state.voiceModelOperationStates },
-                setVoiceModelOperationStates: { state.voiceModelOperationStates = $0 },
+                initialState: SpeechModelControllerInitialState(
+                    voiceProviders: state.voiceProviders,
+                    voiceModels: state.voiceModels,
+                    installedVoiceModelFileNames: state.installedVoiceModelFileNames,
+                    voiceModelOperationStates: state.voiceModelOperationStates),
                 appendDiagnostic: { state.diagnostics.append($0) }
             )
         }
