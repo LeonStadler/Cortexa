@@ -3,6 +3,7 @@ import ASRCore
 import AudioCore
 import Foundation
 import JobPersistence
+import SQLite3
 import XCTest
 @testable import AppShellSupport
 
@@ -122,6 +123,165 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
         let failedJob = try XCTUnwrap(runtime.jobMaintenanceStore.loadRecoverableDictations().first)
         XCTAssertEqual(failedJob.state, .failed)
         XCTAssertTrue(failedJob.failureMessage?.contains("Live transcription failed") == true)
+    }
+
+    func testJournalCheckpointFailureStopsCaptureAndPreservesOnlyConfirmedAudioForRetry() async throws {
+        let storageRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cortexa-runtime-checkpoint-failure-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: storageRoot) }
+
+        let repository = try SQLiteDictationJobRepository(
+            databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: storageRoot))
+        try installCheckpointFailureTrigger(
+            databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: storageRoot))
+
+        let infrastructure = DictationRuntimeFactory.makeInfrastructure(storageRootDirectory: storageRoot)
+        let capture = ImmediateAudioCapture()
+        let engine = RuntimeLifecycleTestEngine()
+        let runtime = makeRuntime(
+            storageRoot: storageRoot,
+            capture: capture,
+            engine: engine,
+            copyTranscriptToClipboard: { _ in },
+            infrastructure: infrastructure,
+            sessionJobStore: infrastructure.durableJobCoordinator)
+        let firstRecording = expectation(description: "Runtime reaches recording for the failed attempt")
+        let journalFailure = expectation(description: "Checkpoint persistence failure reaches runtime error status")
+        let retryRecording = expectation(description: "Runtime can start a new session after journal failure")
+        var recordingCount = 0
+        var diagnostics: [String] = []
+        runtime.onStatus = { status in
+            if status == .recording {
+                recordingCount += 1
+                if recordingCount == 1 { firstRecording.fulfill() }
+                if recordingCount == 2 { retryRecording.fulfill() }
+            } else if status == .error {
+                journalFailure.fulfill()
+            }
+        }
+        runtime.onDiagnostic = { diagnostics.append($0) }
+
+        await runtime.start(options: Self.startOptions())
+        await fulfillment(of: [firstRecording], timeout: 5)
+        let activeIdentity = try XCTUnwrap(infrastructure.durableJobCoordinator.activeJobIdentity)
+
+        capture.emit(AudioChunk(
+            pcm16kMonoFloat: Array(repeating: 0.25, count: 16_000),
+            sampleRate: 16_000,
+            channelCount: 1,
+            frameCount: 16_000))
+        try await waitForCheckpoint(
+            attemptID: activeIdentity.attemptID,
+            sampleOffset: 16_000,
+            repository: repository)
+
+        capture.emit(AudioChunk(
+            pcm16kMonoFloat: Array(repeating: 0.5, count: 16_000),
+            sampleRate: 16_000,
+            channelCount: 1,
+            frameCount: 16_000))
+        await fulfillment(of: [journalFailure], timeout: 5)
+        await runtime.saveDictationAndPrepareForTermination()
+
+        XCTAssertTrue(capture.didStop)
+        XCTAssertFalse(infrastructure.durableJobCoordinator.hasActiveJobOrJournal)
+        XCTAssertTrue(diagnostics.contains { $0.contains("Audio journal checkpoint could not be persisted") })
+
+        let recovered = try XCTUnwrap(runtime.jobMaintenanceStore.loadRecoverableDictations().first)
+        XCTAssertEqual(recovered.id, activeIdentity.jobID)
+        XCTAssertEqual(recovered.state, .failed)
+        XCTAssertEqual(recovered.confirmedSampleCount, 16_000)
+        XCTAssertTrue(recovered.hasConfirmedAudio)
+
+        let wavURL = storageRoot.appendingPathComponent("confirmed-prefix.wav")
+        try PCMJournalWAVConverter.convert(
+            journalURL: infrastructure.audioJournalArtifactStore.audioJournalURL(jobID: recovered.id),
+            sampleCount: recovered.confirmedSampleCount,
+            destinationURL: wavURL,
+            audioConfiguration: AudioProcessingConfiguration(),
+            encoding: .pcm16)
+        let wav = try Data(contentsOf: wavURL)
+        XCTAssertEqual(wav.count, 44 + 16_000 * MemoryLayout<Int16>.size)
+        var expectedConfirmedPCM = Data()
+        for _ in 0..<16_000 {
+            expectedConfirmedPCM.append(contentsOf: [0xFF, 0x1F])
+        }
+        XCTAssertEqual(Data(wav.dropFirst(44)), expectedConfirmedPCM)
+
+        await runtime.start(options: Self.startOptions())
+        await fulfillment(of: [retryRecording], timeout: 5)
+        await runtime.cancel()
+        await runtime.saveDictationAndPrepareForTermination()
+        XCTAssertEqual(recordingCount, 2)
+    }
+
+    func testJournalWriterCreationFailureReleasesOwnershipAndAllowsANewSession() async throws {
+        let storageRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cortexa-runtime-writer-creation-failure-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: storageRoot) }
+        let invalidJournalURL = storageRoot.appendingPathComponent("invalid-journal-directory", isDirectory: true)
+        try FileManager.default.createDirectory(at: invalidJournalURL, withIntermediateDirectories: true)
+
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: storageRoot)
+        let repositoryProvider = SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL)
+        let audioProcessingQueue = AudioProcessingQueue(
+            label: "cortexa.runtime-writer-creation-failure",
+            qos: .userInitiated)
+        let baseArtifacts = AudioJournalArtifactStore(
+            directoryURL: AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: storageRoot))
+        let failingArtifacts = FailOnceOnAudioJournalCreation(
+            base: baseArtifacts,
+            failingURL: invalidJournalURL)
+        let maintenanceStore = SQLiteDictationJobMaintenanceStore(
+            repositoryProvider: repositoryProvider,
+            audioArtifacts: failingArtifacts,
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: storageRoot))
+        let durableJobCoordinator = DurableDictationJobCoordinator(
+            repositoryProvider: repositoryProvider,
+            maintenanceStore: maintenanceStore,
+            audioJournalArtifactStore: failingArtifacts,
+            audioProcessingQueue: audioProcessingQueue)
+        let infrastructure = DictationRuntimeInfrastructure(
+            audioProcessingQueue: audioProcessingQueue,
+            maintenanceStore: maintenanceStore,
+            durableJobCoordinator: durableJobCoordinator,
+            audioJournalArtifactStore: failingArtifacts)
+        let capture = ImmediateAudioCapture()
+        let runtime = makeRuntime(
+            storageRoot: storageRoot,
+            capture: capture,
+            engine: RuntimeLifecycleTestEngine(),
+            copyTranscriptToClipboard: { _ in },
+            infrastructure: infrastructure,
+            sessionJobStore: durableJobCoordinator)
+        let firstError = expectation(description: "Writer creation failure reaches runtime error status")
+        let retryRecording = expectation(description: "A subsequent session starts after writer creation failure")
+        var errorCount = 0
+        runtime.onStatus = { status in
+            if status == .error {
+                errorCount += 1
+                if errorCount == 1 { firstError.fulfill() }
+            } else if status == .recording {
+                retryRecording.fulfill()
+            }
+        }
+
+        await runtime.start(options: Self.startOptions())
+        await fulfillment(of: [firstError], timeout: 5)
+        await runtime.saveDictationAndPrepareForTermination()
+
+        XCTAssertFalse(durableJobCoordinator.hasActiveJobOrJournal)
+        let failedJob = try XCTUnwrap(runtime.jobMaintenanceStore.loadRecoverableDictations().first)
+        XCTAssertEqual(failedJob.state, .failed)
+        XCTAssertEqual(failedJob.confirmedSampleCount, 0)
+        XCTAssertFalse(failedJob.hasConfirmedAudio)
+        XCTAssertEqual(failingArtifacts.failedCreationCount, 1)
+
+        await runtime.start(options: Self.startOptions())
+        await fulfillment(of: [retryRecording], timeout: 5)
+        await runtime.cancel()
+        await runtime.saveDictationAndPrepareForTermination()
+        XCTAssertFalse(durableJobCoordinator.hasActiveJobOrJournal)
     }
 
     func testFinalizePipelinePersistsResultAndUsesInjectedClipboardDelivery() async throws {
@@ -271,6 +431,100 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
             aiProcessing: AIProcessingConfiguration(enabled: false, selectedModelID: nil),
             audioProcessing: AudioProcessingConfiguration(),
             soundFeedback: SoundFeedbackConfiguration(enabled: false, volume: 0))
+    }
+
+    private func waitForCheckpoint(
+        attemptID: UUID,
+        sampleOffset: Int64,
+        repository: SQLiteDictationJobRepository
+    ) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        var latestOffset: Int64 = 0
+        while Date() < deadline {
+            latestOffset = try repository.attempt(id: attemptID).checkpointOffset
+            if latestOffset == sampleOffset { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        throw NSError(
+            domain: "DictationRuntimeLifecycleIntegrationTests",
+            code: 3,
+            userInfo: [NSLocalizedDescriptionKey:
+                "Timed out waiting for checkpoint \(sampleOffset); latest confirmed offset was \(latestOffset)."])
+    }
+
+    private func installCheckpointFailureTrigger(databaseURL: URL) throws {
+        var database: OpaquePointer?
+        guard sqlite3_open(databaseURL.path, &database) == SQLITE_OK, let database else {
+            throw NSError(domain: "DictationRuntimeLifecycleIntegrationTests", code: 1)
+        }
+        defer { sqlite3_close(database) }
+        let sql = """
+            CREATE TRIGGER fail_unconfirmed_audio_checkpoint
+            BEFORE UPDATE OF checkpoint_offset ON attempts
+            WHEN NEW.checkpoint_offset > 16000
+            BEGIN SELECT RAISE(ABORT, 'injected checkpoint metadata failure'); END;
+            """
+        guard sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK else {
+            let message = String(cString: sqlite3_errmsg(database))
+            throw NSError(
+                domain: "DictationRuntimeLifecycleIntegrationTests",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: message])
+        }
+    }
+}
+
+private final class FailOnceOnAudioJournalCreation: AudioJournalArtifactAccessing, @unchecked Sendable {
+    private let base: AudioJournalArtifactStore
+    private let failingURL: URL
+    private let lock = NSLock()
+    private var shouldFailCreation = true
+    private var storedFailedCreationCount = 0
+
+    init(base: AudioJournalArtifactStore, failingURL: URL) {
+        self.base = base
+        self.failingURL = failingURL
+    }
+
+    var failedCreationCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedFailedCreationCount
+    }
+
+    func ensureDirectory() throws { try base.ensureDirectory() }
+
+    func audioJournalURL(jobID: UUID) -> URL {
+        lock.lock()
+        defer { lock.unlock() }
+        guard shouldFailCreation else { return base.audioJournalURL(jobID: jobID) }
+        shouldFailCreation = false
+        storedFailedCreationCount += 1
+        return failingURL
+    }
+
+    func temporaryFinalizationWAVURL(jobID: UUID) -> URL {
+        base.temporaryFinalizationWAVURL(jobID: jobID)
+    }
+
+    func containsJournal(jobID: UUID) throws -> Bool { try base.containsJournal(jobID: jobID) }
+
+    func hasConfirmedAudio(jobID: UUID, sampleCount: Int64) throws -> Bool {
+        try base.hasConfirmedAudio(jobID: jobID, sampleCount: sampleCount)
+    }
+
+    func acquireAudioJournalReadLease(jobID: UUID) throws -> AudioJournalReadLease {
+        try base.acquireAudioJournalReadLease(jobID: jobID)
+    }
+
+    func removeAudioJournal(jobID: UUID) throws { try base.removeAudioJournal(jobID: jobID) }
+
+    func removeTemporaryFinalizationWAV(at url: URL) throws {
+        try base.removeTemporaryFinalizationWAV(at: url)
+    }
+
+    func cleanupOrphanedAudioArtifacts(knownJobIDs: Set<UUID>) throws -> Int {
+        try base.cleanupOrphanedAudioArtifacts(knownJobIDs: knownJobIDs)
     }
 }
 
