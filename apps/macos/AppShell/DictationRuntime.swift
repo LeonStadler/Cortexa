@@ -391,66 +391,91 @@ final class DictationRuntime: @unchecked Sendable {
                     finishJournal: { [weak self] sessionID in
                         self?.finishJournalAndClearSession(sessionID: sessionID)
                     },
-                    publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
-                    admitAbort: { [weak self] requiredActiveSession in
-                        guard let self else { return nil }
-                        return self.withSessionLock { () -> SessionAbortAdmissionToken? in
-                            guard !self.sessionState.hasAbortAdmission,
-                                  !self.sessionCleanupGate.isActive else {
-                                return nil
-                            }
-                            let session = self.sessionState.snapshot()
-                            if let requiredActiveSession {
-                                guard session.sessionID == requiredActiveSession else { return nil }
-                            }
-                            guard self.isStarting(state: session.state) || self.isRunning(state: session.state)
-                                || self.activeJobID != nil || self.activeAttemptID != nil
-                                || self.audioJournalStore.hasActiveJobOrJournal,
-                                  let sessionID = session.sessionID else { return nil }
-                            let condition: SessionAbortAdmissionCondition = requiredActiveSession == nil
-                                ? .currentSession
-                                : .abortableSession
-                            return self.sessionState.reserveAbort(
-                                sessionID: sessionID,
-                                condition: condition)
+                    publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) }))
+        }
+    }
+    private let sessionAbortCoordinatorStore =
+        SynchronizedLazyValue<DictationSessionAbortCoordinator>()
+    private var sessionAbortCoordinator: DictationSessionAbortCoordinator {
+        sessionAbortCoordinatorStore.value {
+            DictationSessionAbortCoordinator(operations: DictationSessionAbortOperations(
+                admitAbort: { [weak self] requiredActiveSession in
+                    guard let self else { return nil }
+                    return self.withSessionLock { () -> SessionAbortAdmissionToken? in
+                        guard !self.sessionState.hasAbortAdmission,
+                              !self.sessionCleanupGate.isActive else {
+                            return nil
                         }
-                    },
-                    abortStillOwnsSession: { [weak self] admission in
-                        guard let self else { return false }
-                        return self.withSessionLock {
-                            return self.sessionState.abortAdmissionIsCurrent(admission)
-                                && !self.sessionCleanupGate.isActive
+                        let session = self.sessionState.snapshot()
+                        if let requiredActiveSession {
+                            guard session.sessionID == requiredActiveSession else { return nil }
                         }
-                    },
-                    clearAbortAdmission: { [weak self] admission in
-                        guard let self else { return }
-                        _ = self.withSessionLock {
-                            self.sessionState.releaseAbortAdmission(admission)
-                        }
-                    },
-                    currentSoundFeedback: { [weak self] in
-                        guard let self else { return nil }
-                        return self.withSessionLock { self.activeAttempt?.options.soundFeedback }
-                    },
-                    markFailed: { [weak self] sessionID, reason in
-                        _ = self?.handleSessionEvent(
-                            .sessionFailed(sessionID: sessionID, reason: reason),
-                            forSessionID: sessionID)
-                    },
-                    persistFailed: { [weak self] sessionID, reason in
-                        guard let self else { throw CancellationError() }
-                        try self.updateDurableState(
+                        guard self.isStarting(state: session.state) || self.isRunning(state: session.state)
+                            || self.activeJobID != nil || self.activeAttemptID != nil
+                            || self.audioJournalStore.hasActiveJobOrJournal,
+                              let sessionID = session.sessionID else { return nil }
+                        let condition: SessionAbortAdmissionCondition = requiredActiveSession == nil
+                            ? .currentSession
+                            : .abortableSession
+                        return self.sessionState.reserveAbort(
                             sessionID: sessionID,
-                            jobState: .failed,
-                            attemptState: .failed,
-                            failureMessage: reason)
-                    },
-                    publishErrorStatus: { [weak self] sessionID in
-                        self?.publishStatus(.error, forSessionID: sessionID)
-                    },
-                    playFailureSound: { [weak self] settings in
-                        self?.playSoundFeedback(.failed, settings: settings)
-                    }))
+                            condition: condition)
+                    }
+                },
+                abortStillOwnsSession: { [weak self] admission in
+                    guard let self else { return false }
+                    return self.withSessionLock {
+                        self.sessionState.abortAdmissionIsCurrent(admission)
+                            && !self.sessionCleanupGate.isActive
+                    }
+                },
+                clearAbortAdmission: { [weak self] admission in
+                    guard let self else { return }
+                    _ = self.withSessionLock {
+                        self.sessionState.releaseAbortAdmission(admission)
+                    }
+                },
+                invalidateLiveInsertion: { [weak self] in
+                    self?.invalidateLiveInsertionTasks()
+                },
+                waitForInsertion: { [weak self] in
+                    await self?.waitForInsertionQueue()
+                },
+                currentSoundFeedback: { [weak self] in
+                    guard let self else { return nil }
+                    return self.withSessionLock { self.activeAttempt?.options.soundFeedback }
+                },
+                markFailed: { [weak self] sessionID, reason in
+                    _ = self?.handleSessionEvent(
+                        .sessionFailed(sessionID: sessionID, reason: reason),
+                        forSessionID: sessionID)
+                },
+                persistFailed: { [weak self] sessionID, reason in
+                    guard let self else { throw CancellationError() }
+                    try self.updateDurableState(
+                        sessionID: sessionID,
+                        jobState: .failed,
+                        attemptState: .failed,
+                        failureMessage: reason)
+                },
+                cancelSpeech: { [weak self] in
+                    self?.speechEngineConfigurationCoordinator.currentEngine().cancelStreaming()
+                },
+                publishErrorStatus: { [weak self] sessionID in
+                    self?.publishStatus(.error, forSessionID: sessionID)
+                },
+                cleanupSession: { [weak self] sessionID in
+                    await self?.cleanupSession(sessionID: sessionID) ?? false
+                },
+                finishJournal: { [weak self] sessionID in
+                    self?.finishJournalAndClearSession(sessionID: sessionID)
+                },
+                publishDiagnostic: { [weak self] message in
+                    self?.publishDiagnostic(message)
+                },
+                playFailureSound: { [weak self] settings in
+                    self?.playSoundFeedback(.failed, settings: settings)
+                }))
         }
     }
     private var runtimePrepared: Bool {
@@ -1967,7 +1992,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func abortSession(reason: String, requiredActiveSession: UUID?) async {
-        await sessionLifecycleCoordinator.abort(
+        await sessionAbortCoordinator.abort(
             reason: reason,
             requiredActiveSession: requiredActiveSession)
     }

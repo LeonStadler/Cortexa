@@ -16,14 +16,6 @@ struct DictationSessionLifecycleOperations: Sendable {
     let cleanupSession: @Sendable (UUID) async -> Bool
     let finishJournal: @Sendable (UUID) -> Void
     let publishDiagnostic: @Sendable (String) -> Void
-    let admitAbort: @Sendable (UUID?) -> SessionAbortAdmissionToken?
-    let abortStillOwnsSession: @Sendable (SessionAbortAdmissionToken) -> Bool
-    let clearAbortAdmission: @Sendable (SessionAbortAdmissionToken) -> Void
-    let currentSoundFeedback: @Sendable () -> SoundFeedbackConfiguration?
-    let markFailed: @Sendable (UUID, String) -> Void
-    let persistFailed: @Sendable (UUID, String) throws -> Void
-    let publishErrorStatus: @Sendable (UUID) -> Void
-    let playFailureSound: @Sendable (SoundFeedbackConfiguration?) -> Void
 }
 
 /// Owns the asynchronous cancellation sequence while the synchronous state owner admits events.
@@ -138,35 +130,4 @@ actor DictationSessionLifecycleCoordinator {
         return true
     }
 
-    func abort(reason: String, requiredActiveSession: UUID?) async {
-        guard let admission = operations.admitAbort(requiredActiveSession) else { return }
-        let sessionID = admission.sessionID
-        operations.invalidateLiveInsertion()
-        await operations.waitForInsertion()
-
-        guard operations.abortStillOwnsSession(admission) else {
-            operations.clearAbortAdmission(admission)
-            return
-        }
-
-        let feedback = operations.currentSoundFeedback()
-        operations.markFailed(sessionID, reason)
-        do {
-            try operations.persistFailed(sessionID, reason)
-        } catch {
-            operations.publishDiagnostic(
-                "Fehlerstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
-        }
-        operations.cancelSpeech()
-        operations.publishErrorStatus(sessionID)
-
-        guard await operations.cleanupSession(sessionID) else {
-            operations.clearAbortAdmission(admission)
-            return
-        }
-        operations.finishJournal(sessionID)
-        operations.publishDiagnostic(reason)
-        operations.playFailureSound(feedback)
-        operations.clearAbortAdmission(admission)
-    }
 }
