@@ -1191,34 +1191,27 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func toggle(options: DictationStartOptions) async {
-        let snapshot = withSessionLock {
-            let session = sessionState.snapshot()
-            return (
-                sessionID: session.sessionID,
-                isStarting: isStarting(state: session.state),
-                isRunning: isRunning(state: session.state))
+        let decision = withSessionLock {
+            SessionCommandPolicy.toggle(for: sessionState.snapshot())
         }
 
-        if snapshot.isStarting {
-            guard let sessionID = snapshot.sessionID else { return }
+        switch decision {
+        case let .cancelStart(sessionID):
             guard await cancelActiveSession(sessionID: sessionID) else {
                 publishDiagnostic("Der Diktatabschluss läuft bereits.")
                 return
             }
             publishStatus(.idle, forSessionID: sessionID)
             publishDiagnostic("Start wurde abgebrochen.")
-            return
-        }
-
-        if snapshot.isRunning {
-            guard let sessionID = snapshot.sessionID else { return }
+        case let .stop(sessionID):
             Task {
                 await stop(sessionID: sessionID)
             }
+        case .start:
+            await start(options: options)
+        case .ignore:
             return
         }
-
-        await start(options: options)
     }
 
     func cancel() async {

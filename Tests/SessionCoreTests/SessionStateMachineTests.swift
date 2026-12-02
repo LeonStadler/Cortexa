@@ -30,6 +30,65 @@ final class SessionStateMachineTests: XCTestCase {
         XCTAssertTrue(SessionState.armingTarget.isStarting)
     }
 
+    func testTogglePolicyStartsWhenSessionIsInactive() {
+        let snapshot = SessionSnapshot(
+            sessionID: nil,
+            state: .idle,
+            mode: nil,
+            targetBindingID: nil,
+            committedText: "",
+            uncommittedTail: "")
+
+        XCTAssertEqual(SessionCommandPolicy.toggle(for: snapshot), .start)
+    }
+
+    func testTogglePolicyCancelsTheMatchingStartingSession() {
+        var machine = TranscriptionSessionStateMachine()
+        let sessionID = UUID()
+        machine.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert))
+
+        XCTAssertEqual(
+            SessionCommandPolicy.toggle(for: machine.snapshot()),
+            .cancelStart(sessionID: sessionID))
+    }
+
+    func testTogglePolicyStopsRunningAndFinalizingSessions() {
+        var machine = TranscriptionSessionStateMachine()
+        let sessionID = UUID()
+        machine.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert))
+        machine.handle(.recordingStarted(sessionID: sessionID))
+
+        XCTAssertEqual(
+            SessionCommandPolicy.toggle(for: machine.snapshot()),
+            .stop(sessionID: sessionID))
+
+        machine.handle(.stopRequested(sessionID: sessionID))
+        XCTAssertEqual(machine.state, .finalizing)
+        XCTAssertEqual(
+            SessionCommandPolicy.toggle(for: machine.snapshot()),
+            .stop(sessionID: sessionID))
+    }
+
+    func testTogglePolicyIgnoresActiveStatesWithoutSessionIdentity() {
+        let startingSnapshot = SessionSnapshot(
+            sessionID: nil,
+            state: .armingTarget,
+            mode: .streamingInsert,
+            targetBindingID: nil,
+            committedText: "",
+            uncommittedTail: "")
+        let runningSnapshot = SessionSnapshot(
+            sessionID: nil,
+            state: .recording,
+            mode: .streamingInsert,
+            targetBindingID: nil,
+            committedText: "",
+            uncommittedTail: "")
+
+        XCTAssertEqual(SessionCommandPolicy.toggle(for: startingSnapshot), .ignore)
+        XCTAssertEqual(SessionCommandPolicy.toggle(for: runningSnapshot), .ignore)
+    }
+
     func testFinalizationWorkIsAllowedOnlyDuringFinalizingAndInsertion() {
         XCTAssertTrue(SessionState.finalizing.allowsFinalizationWork)
         XCTAssertTrue(SessionState.inserting.allowsFinalizationWork)
