@@ -1049,31 +1049,65 @@ final class MacAppState: ObservableObject {
         }
         registerSelectedHotkey(force: true)
 
+        startApplication(mode: skipStartupSystemHooks ? .isolatedTest : .standard)
+    }
+
+    private func startApplication(mode: AppStartupMode) {
         snippetControllerObservation = snippetController.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
                 self?.objectWillChange.send()
             }
         }
-        loadSnippets()
-        loadDictionary()
-        let startupMaintenance = AppStartupMaintenanceCoordinator(
-            operations: AppStartupMaintenanceOperations(jobs: self.dictationJobs)
-        ).perform(audioRetentionPolicy: self.audioRetentionPolicy)
-        for event in startupMaintenance.events {
-            appendDiagnostic(AppStartupMaintenanceDiagnosticMapper.message(for: event))
-        }
-        transcriptHistoryController.loadHistory()
-        refreshRecoverableDictations()
-        updateCapabilitySummary()
-        rebuildAIProcessingStack(reason: "initial-load")
-        updateUpdaterState()
-        self.dictationRuntime.setVoiceModelActiveDuration(voiceModelActiveDuration)
-        if SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: selectedVoiceModel?.runtime) {
-            self.dictationRuntime.prepareRuntime()
-            if onboardingStore.isComplete {
-                self.dictationRuntime.prepareRuntimeIfModelAvailable()
-            }
-        }
+
+        let startupCoordinator = AppStartupCoordinator(
+            operations: AppStartupOperations(
+                data: AppStartupDataOperations(
+                    loadSnippets: { self.loadSnippets() },
+                    loadDictionary: { self.loadDictionary() },
+                    performMaintenance: { policy in
+                        AppStartupMaintenanceCoordinator(
+                            operations: AppStartupMaintenanceOperations(jobs: self.dictationJobs))
+                            .perform(audioRetentionPolicy: policy)
+                    },
+                    appendDiagnostic: { self.appendDiagnostic($0) },
+                    loadHistory: { self.transcriptHistoryController.loadHistory() },
+                    refreshRecoverableDictations: { self.refreshRecoverableDictations() },
+                    updateCapabilitySummary: { self.updateCapabilitySummary() },
+                    rebuildAIProcessingStack: { self.rebuildAIProcessingStack(reason: $0) },
+                    updateUpdaterState: { self.updateUpdaterState() }),
+                runtime: AppStartupRuntimeOperations(
+                    setVoiceModelActiveDuration: {
+                        self.dictationRuntime.setVoiceModelActiveDuration($0)
+                    },
+                    prepareRuntime: { self.dictationRuntime.prepareRuntime() },
+                    prepareRuntimeIfModelAvailable: {
+                        self.dictationRuntime.prepareRuntimeIfModelAvailable()
+                    }),
+                lifecycle: AppStartupLifecycleOperations(
+                    installControllerObservations: { self.observeStartupControllers() },
+                    refreshPermissionStates: { self.refreshPermissionStates() },
+                    beginPermissionLaunchStabilization: {
+                        self.permissionCoordinator.beginLaunchPermissionStabilization()
+                    },
+                    schedulePermissionRefresh: { [weak self] in
+                        DispatchQueue.main.async { [weak self] in
+                            self?.refreshPermissionStates()
+                        }
+                    },
+                    applyActivationPolicy: { self.applyActivationPolicy() },
+                    syncLaunchOnLogin: { self.syncLaunchOnLogin() },
+                    startAppLifecycle: { self.appLifecycleCoordinator.start() })))
+
+        startupCoordinator.start(
+            configuration: AppStartupConfiguration(
+                audioRetentionPolicy: audioRetentionPolicy,
+                selectedModelRuntime: selectedVoiceModel?.runtime,
+                onboardingIsComplete: onboardingStore.isComplete,
+                voiceModelActiveDuration: voiceModelActiveDuration,
+                mode: mode))
+    }
+
+    private func observeStartupControllers() {
         permissionCoordinatorObservation = permissionCoordinator.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
                 self?.objectWillChange.send()
@@ -1094,16 +1128,6 @@ final class MacAppState: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 self?.objectWillChange.send()
             }
-        }
-        refreshPermissionStates()
-        permissionCoordinator.beginLaunchPermissionStabilization()
-        if !skipStartupSystemHooks {
-            DispatchQueue.main.async { [weak self] in
-                self?.refreshPermissionStates()
-            }
-            applyActivationPolicy()
-            syncLaunchOnLogin()
-            appLifecycleCoordinator.start()
         }
     }
 
