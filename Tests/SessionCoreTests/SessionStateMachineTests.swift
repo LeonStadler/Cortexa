@@ -89,6 +89,74 @@ final class SessionStateMachineTests: XCTestCase {
         XCTAssertEqual(SessionCommandPolicy.toggle(for: runningSnapshot), .ignore)
     }
 
+    func testCancelPolicyRequiresAnActiveSessionAndIdentity() {
+        let idleSnapshot = TranscriptionSessionStateMachine().snapshot()
+        XCTAssertEqual(SessionCommandPolicy.cancel(for: idleSnapshot), .notRunning)
+
+        var machine = TranscriptionSessionStateMachine()
+        let sessionID = UUID()
+        machine.handle(.startRequested(sessionID: sessionID, mode: .finalizeInsert))
+        XCTAssertEqual(
+            SessionCommandPolicy.cancel(for: machine.snapshot()),
+            .cancel(sessionID: sessionID))
+
+        let inconsistentSnapshot = SessionSnapshot(
+            sessionID: nil,
+            state: .recording,
+            mode: .finalizeInsert,
+            targetBindingID: nil,
+            committedText: "",
+            uncommittedTail: "")
+        XCTAssertEqual(
+            SessionCommandPolicy.cancel(for: inconsistentSnapshot),
+            .missingSessionID)
+    }
+
+    func testTerminationPolicyPreservesFinishAndSaveDecisions() {
+        let idleSnapshot = TranscriptionSessionStateMachine().snapshot()
+        XCTAssertEqual(
+            SessionCommandPolicy.finishBeforeTermination(for: idleSnapshot),
+            .waitForCleanup)
+        XCTAssertEqual(
+            SessionCommandPolicy.saveBeforeTermination(for: idleSnapshot),
+            .waitForCleanup)
+
+        var machine = TranscriptionSessionStateMachine()
+        let sessionID = UUID()
+        machine.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert))
+        XCTAssertEqual(
+            SessionCommandPolicy.finishBeforeTermination(for: machine.snapshot()),
+            .cancelStartingSession(sessionID: sessionID))
+        XCTAssertEqual(
+            SessionCommandPolicy.saveBeforeTermination(for: machine.snapshot()),
+            .cancelActiveSession(sessionID: sessionID))
+
+        machine.handle(.recordingStarted(sessionID: sessionID))
+        XCTAssertEqual(
+            SessionCommandPolicy.finishBeforeTermination(for: machine.snapshot()),
+            .stopActiveSession(sessionID: sessionID))
+        XCTAssertEqual(
+            SessionCommandPolicy.saveBeforeTermination(for: machine.snapshot()),
+            .cancelActiveSession(sessionID: sessionID))
+    }
+
+    func testTerminationPolicyWaitsWhenAnActiveSnapshotHasNoSessionID() {
+        let inconsistentSnapshot = SessionSnapshot(
+            sessionID: nil,
+            state: .recording,
+            mode: .streamingInsert,
+            targetBindingID: nil,
+            committedText: "",
+            uncommittedTail: "")
+
+        XCTAssertEqual(
+            SessionCommandPolicy.finishBeforeTermination(for: inconsistentSnapshot),
+            .waitForCleanup)
+        XCTAssertEqual(
+            SessionCommandPolicy.saveBeforeTermination(for: inconsistentSnapshot),
+            .waitForCleanup)
+    }
+
     func testFinalizationWorkIsAllowedOnlyDuringFinalizingAndInsertion() {
         XCTAssertTrue(SessionState.finalizing.allowsFinalizationWork)
         XCTAssertTrue(SessionState.inserting.allowsFinalizationWork)

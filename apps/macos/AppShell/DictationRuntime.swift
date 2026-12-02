@@ -1215,21 +1215,20 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func cancel() async {
-        let snapshot = withSessionLock {
-            let session = sessionState.snapshot()
-            return (
-                sessionID: session.sessionID,
-                isStarting: isStarting(state: session.state),
-                isRunning: isRunning(state: session.state))
+        let decision = withSessionLock {
+            SessionCommandPolicy.cancel(for: sessionState.snapshot())
         }
 
-        guard snapshot.isStarting || snapshot.isRunning else {
+        guard case let .cancel(sessionID) = decision else {
+            if case .missingSessionID = decision {
+                publishDebug("dictation.cancel.begin")
+                return
+            }
             publishDiagnostic(DictationRuntimeError.notRunning.localizedDescription)
             return
         }
 
         publishDebug("dictation.cancel.begin")
-        guard let sessionID = snapshot.sessionID else { return }
         guard await cancelActiveSession(sessionID: sessionID) else {
             publishDiagnostic("Der Diktatabschluss läuft bereits.")
             return
@@ -1240,44 +1239,28 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func finishDictationAndPrepareForTermination() async {
-        let snapshot = withSessionLock {
-            let session = sessionState.snapshot()
-            return (
-                isStarting: isStarting(state: session.state),
-                isRunning: isRunning(state: session.state),
-                sessionID: session.sessionID)
+        let decision = withSessionLock {
+            SessionCommandPolicy.finishBeforeTermination(for: sessionState.snapshot())
         }
-        if snapshot.isRunning {
-            if let sessionID = snapshot.sessionID {
-                await stop(sessionID: sessionID)
-            }
-        } else if snapshot.isStarting {
-            if let sessionID = snapshot.sessionID {
-                _ = await cancelActiveSession(sessionID: sessionID)
-            }
-            if let sessionID = snapshot.sessionID {
-                await sessionLifecycleCoordinator.waitForStartTask(for: sessionID)
-            }
-        }
-        await sessionCleanupGate.waitUntilInactive()
-        await waitForJournalFinish()
+        await prepareForTermination(decision: decision)
     }
 
     func saveDictationAndPrepareForTermination() async {
-        let snapshot = withSessionLock {
-            let session = sessionState.snapshot()
-            return (
-                isStarting: isStarting(state: session.state),
-                isRunning: isRunning(state: session.state),
-                sessionID: session.sessionID)
+        let decision = withSessionLock {
+            SessionCommandPolicy.saveBeforeTermination(for: sessionState.snapshot())
         }
-        if snapshot.isStarting || snapshot.isRunning {
-            if let sessionID = snapshot.sessionID {
-                _ = await cancelActiveSession(sessionID: sessionID)
-            }
-            if let sessionID = snapshot.sessionID {
-                await sessionLifecycleCoordinator.waitForStartTask(for: sessionID)
-            }
+        await prepareForTermination(decision: decision)
+    }
+
+    private func prepareForTermination(decision: SessionTerminationDecision) async {
+        switch decision {
+        case let .stopActiveSession(sessionID):
+            await stop(sessionID: sessionID)
+        case let .cancelStartingSession(sessionID), let .cancelActiveSession(sessionID):
+            _ = await cancelActiveSession(sessionID: sessionID)
+            await sessionLifecycleCoordinator.waitForStartTask(for: sessionID)
+        case .waitForCleanup:
+            break
         }
         await sessionCleanupGate.waitUntilInactive()
         await waitForJournalFinish()
