@@ -14,7 +14,7 @@ final class DictationLiveTranscriptCoordinatorTests: XCTestCase {
             stabilizer: StreamingCommitStabilizer(
                 stabilityThreshold: 1,
                 rewriteScope: .currentSentence))
-        let insertionQueue = DispatchQueue(label: "dictation.live-transcript.accepted-test")
+        let insertionQueue = DictationTextInsertionQueue(label: "dictation.live-transcript.accepted-test")
         let generation = LockedLiveTranscriptGeneration(value: 1)
         let trace = DictationLiveTranscriptTestTrace()
         let coordinator = makeCoordinator(
@@ -43,10 +43,10 @@ final class DictationLiveTranscriptCoordinatorTests: XCTestCase {
         let sessionState = makeRecordingSession(sessionID: sessionID)
         let updates = LiveTranscriptUpdateCoordinator()
         updates.configure(generation: 1, stabilizer: StreamingCommitStabilizer())
-        let insertionQueue = DispatchQueue(label: "dictation.live-transcript.stale-test")
+        let insertionQueue = DictationTextInsertionQueue(label: "dictation.live-transcript.stale-test")
         let queueEntered = DispatchSemaphore(value: 0)
         let releaseQueue = DispatchSemaphore(value: 0)
-        insertionQueue.async {
+        insertionQueue.enqueue {
             queueEntered.signal()
             _ = releaseQueue.wait(timeout: .now() + 5)
         }
@@ -78,7 +78,7 @@ final class DictationLiveTranscriptCoordinatorTests: XCTestCase {
     private func makeCoordinator(
         sessionState: SynchronizedSessionState,
         updates: LiveTranscriptUpdateCoordinator,
-        insertionQueue: DispatchQueue,
+        insertionQueue: DictationTextInsertionQueue,
         generation: LockedLiveTranscriptGeneration,
         trace: DictationLiveTranscriptTestTrace
     ) -> DictationLiveTranscriptCoordinator {
@@ -121,12 +121,10 @@ final class DictationLiveTranscriptCoordinatorTests: XCTestCase {
     }
 
     private func waitForQueuedWork(
-        on queue: DispatchQueue,
+        on queue: DictationTextInsertionQueue,
         coordinator: DictationLiveTranscriptCoordinator
     ) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            queue.async { continuation.resume() }
-        }
+        await queue.waitUntilIdle()
         await coordinator.currentSubmissionTask()?.value
     }
 }

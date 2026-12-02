@@ -14,11 +14,11 @@ struct DictationLivePatchDeliveryOperations: Sendable {
 
 /// Admits and serializes completed live-AI patches alongside ASR partial insertions.
 struct DictationLivePatchDeliveryCoordinator: Sendable {
-    private let insertionQueue: DispatchQueue
+    private let insertionQueue: DictationTextInsertionQueue
     private let operations: DictationLivePatchDeliveryOperations
 
     init(
-        insertionQueue: DispatchQueue,
+        insertionQueue: DictationTextInsertionQueue,
         operations: DictationLivePatchDeliveryOperations
     ) {
         self.insertionQueue = insertionQueue
@@ -27,7 +27,7 @@ struct DictationLivePatchDeliveryCoordinator: Sendable {
 
     func deliver(_ result: LiveInsertionResult) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            insertionQueue.async {
+            insertionQueue.enqueue {
                 defer { continuation.resume() }
 
                 guard let snapshot = operations.currentAdmissionSnapshot(),

@@ -7,7 +7,7 @@ final class DictationLivePatchDeliveryCoordinatorTests: XCTestCase {
         let trace = LivePatchDeliveryTrace()
         let result = makeResult(generation: 4, sequence: 12, text: "Aktueller Patch")
         let coordinator = makeCoordinator(
-            insertionQueue: DispatchQueue(label: "dictation.live-patch.accepted-test"),
+            insertionQueue: DictationTextInsertionQueue(label: "dictation.live-patch.accepted-test"),
             snapshot: DictationLivePatchAdmissionSnapshot(
                 generation: 4,
                 transcriptVersion: LiveInsertionVersion(generation: 4, sequence: 12),
@@ -22,7 +22,7 @@ final class DictationLivePatchDeliveryCoordinatorTests: XCTestCase {
 
     func testDeliverSkipsStaleGenerationAndTranscriptVersion() async {
         let trace = LivePatchDeliveryTrace()
-        let queue = DispatchQueue(label: "dictation.live-patch.stale-test")
+        let queue = DictationTextInsertionQueue(label: "dictation.live-patch.stale-test")
         let staleGenerationCoordinator = makeCoordinator(
             insertionQueue: queue,
             snapshot: DictationLivePatchAdmissionSnapshot(
@@ -50,7 +50,7 @@ final class DictationLivePatchDeliveryCoordinatorTests: XCTestCase {
 
     func testDeliverSkipsInactiveAndNonStreamingSessions() async {
         let trace = LivePatchDeliveryTrace()
-        let queue = DispatchQueue(label: "dictation.live-patch.session-test")
+        let queue = DictationTextInsertionQueue(label: "dictation.live-patch.session-test")
         let inactiveCoordinator = makeCoordinator(
             insertionQueue: queue,
             snapshot: DictationLivePatchAdmissionSnapshot(
@@ -78,7 +78,7 @@ final class DictationLivePatchDeliveryCoordinatorTests: XCTestCase {
     func testDeliverIgnoresEmptyPatch() async {
         let trace = LivePatchDeliveryTrace()
         let coordinator = makeCoordinator(
-            insertionQueue: DispatchQueue(label: "dictation.live-patch.empty-test"),
+            insertionQueue: DictationTextInsertionQueue(label: "dictation.live-patch.empty-test"),
             snapshot: DictationLivePatchAdmissionSnapshot(
                 generation: 2,
                 transcriptVersion: LiveInsertionVersion(generation: 2, sequence: 6),
@@ -92,11 +92,11 @@ final class DictationLivePatchDeliveryCoordinatorTests: XCTestCase {
     }
 
     func testDeliveryWaitsBehindEarlierWorkOnSharedInsertionQueue() async {
-        let insertionQueue = DispatchQueue(label: "dictation.live-patch.shared-queue-test")
+        let insertionQueue = DictationTextInsertionQueue(label: "dictation.live-patch.shared-queue-test")
         let trace = LivePatchDeliveryTrace()
         let queueEntered = expectation(description: "earlier insertion owns the queue")
         let releaseQueue = DispatchSemaphore(value: 0)
-        insertionQueue.async {
+        insertionQueue.enqueue {
             queueEntered.fulfill()
             _ = releaseQueue.wait(timeout: .now() + 2)
             trace.append("earlier insertion")
@@ -123,7 +123,7 @@ final class DictationLivePatchDeliveryCoordinatorTests: XCTestCase {
     }
 
     private func makeCoordinator(
-        insertionQueue: DispatchQueue,
+        insertionQueue: DictationTextInsertionQueue,
         snapshot: DictationLivePatchAdmissionSnapshot,
         trace: LivePatchDeliveryTrace
     ) -> DictationLivePatchDeliveryCoordinator {

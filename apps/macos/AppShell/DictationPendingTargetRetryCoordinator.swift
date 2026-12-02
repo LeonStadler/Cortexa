@@ -12,13 +12,13 @@ struct DictationPendingTargetRetryOperations {
 /// checks use its session lock, and all external delivery retries run on the serial insertion queue.
 final class DictationPendingTargetRetryCoordinator: @unchecked Sendable {
     private let pendingInsertionCoordinator = PendingStreamingInsertionCoordinator()
-    private let insertionQueue: DispatchQueue
+    private let insertionQueue: DictationTextInsertionQueue
     private let liveTextDeliveryCoordinator: LiveTextDeliveryCoordinator
     private let pollNanoseconds: UInt64
     private let operations: DictationPendingTargetRetryOperations
 
     init(
-        insertionQueue: DispatchQueue,
+        insertionQueue: DictationTextInsertionQueue,
         liveTextDeliveryCoordinator: LiveTextDeliveryCoordinator,
         pollNanoseconds: UInt64,
         operations: DictationPendingTargetRetryOperations
@@ -48,7 +48,7 @@ final class DictationPendingTargetRetryCoordinator: @unchecked Sendable {
 
     private func retryPendingInsertion(sessionID: UUID) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            insertionQueue.async { [weak self] in
+            insertionQueue.enqueue { [weak self] in
                 defer { continuation.resume() }
                 guard let self,
                       self.operations.isWaitingStreamingSessionCurrent(sessionID)

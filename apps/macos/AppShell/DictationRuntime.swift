@@ -24,8 +24,7 @@ final class DictationRuntime: @unchecked Sendable {
 
     private let processQueue: DispatchQueue
     private let adapters: DictationRuntimeAdapters
-    private let insertionQueue = DispatchQueue(label: "wispr.dictation.insert", qos: .userInitiated)
-    private let insertionQueueKey = DispatchSpecificKey<Bool>()
+    private let insertionQueue = DictationTextInsertionQueue(label: "cortexa.dictation.insert")
     private let capabilityProfiler = CapabilityProfiler()
     private let speechRuntimeConfigurationResolverStore =
         SynchronizedLazyValue<SpeechRuntimeConfigurationResolver>()
@@ -1083,7 +1082,6 @@ final class DictationRuntime: @unchecked Sendable {
         self.reprocessingOperation = reprocessingOperation
         self.microphonePermissionOperation = microphonePermissionOperation
         self.processQueue = processQueue
-        insertionQueue.setSpecific(key: insertionQueueKey, value: true)
         self.sessionJobStore = sessionJobStore
         self.audioJournalStore = audioJournalStore
         self.jobMaintenanceStore = jobMaintenanceStore
@@ -1841,12 +1839,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func waitForInsertionQueue() async {
-        guard DispatchQueue.getSpecific(key: insertionQueueKey) != true else { return }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            insertionQueue.async {
-                continuation.resume()
-            }
-        }
+        await insertionQueue.waitUntilIdle()
     }
 
     private func waitForProcessingQueue() async {

@@ -12,7 +12,7 @@ final class DictationPendingTargetRetryCoordinatorTests: XCTestCase {
         recordPendingPreview("older preview", in: delivery)
         recordPendingPreview("latest preview", in: delivery)
         let sessionProbe = RetrySessionProbe(sessionState: sessionState, delivery: delivery)
-        let insertionQueue = DispatchQueue(label: "dictation.pending-target-retry.available-test")
+        let insertionQueue = DictationTextInsertionQueue(label: "dictation.pending-target-retry.available-test")
         let target = LockedRetryTarget()
         let trace = RetryInsertionTrace()
         let completedInsertion = expectation(description: "latest preview is inserted")
@@ -42,10 +42,10 @@ final class DictationPendingTargetRetryCoordinatorTests: XCTestCase {
         let delivery = LiveTextDeliveryCoordinator(insertionService: StreamingTextInsertionService())
         recordPendingPreview("stale preview", in: delivery)
         let sessionProbe = RetrySessionProbe(sessionState: sessionState, delivery: delivery)
-        let insertionQueue = DispatchQueue(label: "dictation.pending-target-retry.stale-test")
+        let insertionQueue = DictationTextInsertionQueue(label: "dictation.pending-target-retry.stale-test")
         let queueEntered = expectation(description: "insertion queue is held")
         let releaseQueue = DispatchSemaphore(value: 0)
-        insertionQueue.async {
+        insertionQueue.enqueue {
             queueEntered.fulfill()
             _ = releaseQueue.wait(timeout: .now() + 5)
         }
@@ -85,7 +85,7 @@ final class DictationPendingTargetRetryCoordinatorTests: XCTestCase {
         let delivery = LiveTextDeliveryCoordinator(insertionService: StreamingTextInsertionService())
         recordPendingPreview("old preview", in: delivery)
         let sessionProbe = RetrySessionProbe(sessionState: sessionState, delivery: delivery)
-        let insertionQueue = DispatchQueue(label: "dictation.pending-target-retry.next-session-test")
+        let insertionQueue = DictationTextInsertionQueue(label: "dictation.pending-target-retry.next-session-test")
         let target = LockedRetryTarget()
         let trace = RetryInsertionTrace()
         let completedInsertion = expectation(description: "next session preview is inserted")
@@ -125,7 +125,7 @@ final class DictationPendingTargetRetryCoordinatorTests: XCTestCase {
         let delivery = LiveTextDeliveryCoordinator(insertionService: StreamingTextInsertionService())
         recordPendingPreview("not streaming", in: delivery)
         let sessionProbe = RetrySessionProbe(sessionState: sessionState, delivery: delivery)
-        let insertionQueue = DispatchQueue(label: "dictation.pending-target-retry.finalize-test")
+        let insertionQueue = DictationTextInsertionQueue(label: "dictation.pending-target-retry.finalize-test")
         let target = LockedRetryTarget()
         target.set(makeTarget())
         let trace = RetryInsertionTrace()
@@ -144,7 +144,7 @@ final class DictationPendingTargetRetryCoordinatorTests: XCTestCase {
     }
 
     private func makeCoordinator(
-        insertionQueue: DispatchQueue,
+        insertionQueue: DictationTextInsertionQueue,
         delivery: LiveTextDeliveryCoordinator,
         sessionProbe: RetrySessionProbe,
         target: LockedRetryTarget,
@@ -209,10 +209,8 @@ final class DictationPendingTargetRetryCoordinatorTests: XCTestCase {
             insertedLength: 0)
     }
 
-    private func waitForQueue(_ queue: DispatchQueue) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            queue.async { continuation.resume() }
-        }
+    private func waitForQueue(_ queue: DictationTextInsertionQueue) async {
+        await queue.waitUntilIdle()
     }
 }
 

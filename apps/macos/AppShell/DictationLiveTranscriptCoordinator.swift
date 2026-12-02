@@ -28,7 +28,7 @@ struct DictationLiveTranscriptOperations: Sendable {
 final class DictationLiveTranscriptCoordinator: @unchecked Sendable {
     private let sessionLock: NSLock
     private let sessionState: SynchronizedSessionState
-    private let insertionQueue: DispatchQueue
+    private let insertionQueue: DictationTextInsertionQueue
     private let transcriptUpdates: LiveTranscriptUpdateCoordinator
     private let operations: DictationLiveTranscriptOperations
     private let submissionTaskLock = NSLock()
@@ -37,7 +37,7 @@ final class DictationLiveTranscriptCoordinator: @unchecked Sendable {
     init(
         sessionLock: NSLock,
         sessionState: SynchronizedSessionState,
-        insertionQueue: DispatchQueue,
+        insertionQueue: DictationTextInsertionQueue,
         transcriptUpdates: LiveTranscriptUpdateCoordinator,
         operations: DictationLiveTranscriptOperations
     ) {
@@ -76,7 +76,7 @@ final class DictationLiveTranscriptCoordinator: @unchecked Sendable {
                 speechActivityDetected: admissionSnapshot.speechActivityDetected),
               let preparedPartial = transcriptUpdates.prepare(partial) else { return }
 
-        insertionQueue.async { [weak self] in
+        insertionQueue.enqueue { [weak self] in
             guard let self else { return }
             let request = self.synchronized { () -> LiveInsertionRequest? in
                 let current = self.sessionState.snapshot()
