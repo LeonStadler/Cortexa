@@ -39,6 +39,84 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             provenance.snapshotRevision)
     }
 
+    func testInstalledNemoRevisionReadsProvenanceForResolvedArtifact() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let modelURL = root.appendingPathComponent("parakeet.gguf")
+        try Data().write(to: modelURL)
+        let descriptor = try XCTUnwrap(
+            LocalVoiceModelCatalog.model(id: "parakeet.multilingual"))
+        let locator = SpeechModelArtifactLocator(
+            whisperModelsDirectoryProvider: {
+                XCTFail("The supplied model directory should be used.")
+                return root
+            },
+            parakeetModelURLProvider: { _ in modelURL },
+            nativeModelURLProvider: {
+                _ in
+                XCTFail("Fluid artifact lookup must not run.")
+                return root
+            })
+        let resolvedArtifact = try locator.resolveArtifact(
+            for: descriptor,
+            modelFileName: modelURL.lastPathComponent,
+            whisperModelsDirectoryURL: root)
+        let provenance = VoiceModelArtifactProvenance(
+            modelID: descriptor.id,
+            runtimeID: descriptor.runtimeID ?? "nemo-speech",
+            repository: "example/parakeet",
+            revision: "nemo-revision-4",
+            runtimeVersion: "0.1.0")
+        try VoiceModelArtifactProvenanceStore.write(
+            provenance,
+            for: modelURL,
+            isDirectory: false)
+
+        XCTAssertEqual(resolvedArtifact.artifactURL, modelURL)
+        XCTAssertEqual(
+            try locator.installedRevision(for: resolvedArtifact),
+            provenance.snapshotRevision)
+    }
+
+    func testInstalledFluidRevisionReadsProvenanceForResolvedBundle() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let modelURL = root.appendingPathComponent("phonon-2-coreml", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelURL, withIntermediateDirectories: true)
+        let descriptor = try XCTUnwrap(
+            LocalVoiceModelCatalog.model(id: "fermion.phonon2"))
+        let locator = SpeechModelArtifactLocator(
+            whisperModelsDirectoryProvider: {
+                XCTFail("The supplied model directory should be used.")
+                return root
+            },
+            parakeetModelURLProvider: {
+                _ in
+                XCTFail("NeMo artifact lookup must not run.")
+                return root
+            },
+            nativeModelURLProvider: { _ in modelURL })
+        let resolvedArtifact = try locator.resolveArtifact(
+            for: descriptor,
+            modelFileName: nil,
+            whisperModelsDirectoryURL: root)
+        let provenance = VoiceModelArtifactProvenance(
+            modelID: descriptor.id,
+            runtimeID: descriptor.runtimeID ?? "fluidAudio",
+            repository: "example/phonon-2",
+            revision: "fluid-revision-9",
+            runtimeVersion: "fluid-test-runtime")
+        try VoiceModelArtifactProvenanceStore.write(
+            provenance,
+            for: modelURL,
+            isDirectory: true)
+
+        XCTAssertEqual(resolvedArtifact.artifactURL, modelURL)
+        XCTAssertEqual(
+            try locator.installedRevision(for: resolvedArtifact),
+            provenance.snapshotRevision)
+    }
+
     func testFluidAdapterResolvesManagedModelAndNativeArtifact() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
