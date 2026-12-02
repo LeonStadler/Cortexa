@@ -4,6 +4,43 @@ import XCTest
 @testable import AppShellSupport
 
 final class AudioJournalAccessLeaseTests: XCTestCase {
+    func testJournalMetadataAccessErrorsAreNotReportedAsMissingAudio() throws {
+        let jobID = UUID()
+        let expectedError = AudioJournalArtifactStoreError.metadataLookupFailed(
+            jobID: jobID,
+            code: EACCES)
+        let artifactStore = AudioJournalArtifactStore(
+            directoryURL: FileManager.default.temporaryDirectory,
+            fileMetadataReader: { _, _ in throw expectedError })
+
+        XCTAssertThrowsError(try artifactStore.containsJournal(jobID: jobID)) { error in
+            XCTAssertEqual(error as? AudioJournalArtifactStoreError, expectedError)
+        }
+        XCTAssertThrowsError(try artifactStore.hasConfirmedAudio(jobID: jobID, sampleCount: 1)) { error in
+            XCTAssertEqual(error as? AudioJournalArtifactStoreError, expectedError)
+        }
+    }
+
+    func testNonRegularJournalIsReportedAsAnArtifactError() {
+        let jobID = UUID()
+        let artifactStore = AudioJournalArtifactStore(
+            directoryURL: FileManager.default.temporaryDirectory,
+            fileMetadataReader: { _, _ in
+                AudioJournalFileMetadata(byteCount: 4096, isRegularFile: false)
+            })
+
+        XCTAssertThrowsError(try artifactStore.containsJournal(jobID: jobID)) { error in
+            XCTAssertEqual(
+                error as? AudioJournalArtifactStoreError,
+                .journalIsNotRegularFile(jobID: jobID))
+        }
+        XCTAssertThrowsError(try artifactStore.hasConfirmedAudio(jobID: jobID, sampleCount: 1)) { error in
+            XCTAssertEqual(
+                error as? AudioJournalArtifactStoreError,
+                .journalIsNotRegularFile(jobID: jobID))
+        }
+    }
+
     func testRetentionWaitsUntilAudioJournalReadLeaseIsReleased() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("audio-journal-lease-\(UUID().uuidString)", isDirectory: true)

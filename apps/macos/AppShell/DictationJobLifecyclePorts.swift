@@ -72,8 +72,8 @@ protocol AudioJournalArtifactAccessing: Sendable {
     func ensureDirectory() throws
     func audioJournalURL(jobID: UUID) -> URL
     func temporaryFinalizationWAVURL(jobID: UUID) -> URL
-    func containsJournal(jobID: UUID) -> Bool
-    func hasConfirmedAudio(jobID: UUID, sampleCount: Int64) -> Bool
+    func containsJournal(jobID: UUID) throws -> Bool
+    func hasConfirmedAudio(jobID: UUID, sampleCount: Int64) throws -> Bool
     func acquireAudioJournalReadLease(jobID: UUID) -> AudioJournalReadLease
     func removeAudioJournal(jobID: UUID) throws
     func removeTemporaryFinalizationWAV(at url: URL) throws

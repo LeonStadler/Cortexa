@@ -1,5 +1,26 @@
+import Darwin
 import Foundation
 import SnippetCore
+
+struct AudioJournalFileMetadata: Equatable, Sendable {
+    let byteCount: Int64
+    let isRegularFile: Bool
+}
+
+enum AudioJournalArtifactStoreError: LocalizedError, Equatable {
+    case metadataLookupFailed(jobID: UUID, code: Int32)
+    case journalIsNotRegularFile(jobID: UUID)
+
+    var errorDescription: String? {
+        switch self {
+        case let .metadataLookupFailed(jobID, code):
+            let reason = String(cString: strerror(code))
+            return "Das Audiojournal für Diktat \(jobID.uuidString) konnte nicht geprüft werden: \(reason) (errno \(code))."
+        case let .journalIsNotRegularFile(jobID):
+            return "Das Audiojournal für Diktat \(jobID.uuidString) ist keine reguläre Datei."
+        }
+    }
+}
 
 private final class AudioJournalAccessGate {
     let semaphore = DispatchSemaphore(value: 1)
@@ -8,12 +29,20 @@ private final class AudioJournalAccessGate {
 
 /// Owns paths, read leases, and deletion of durable audio files.
 final class AudioJournalArtifactStore: @unchecked Sendable {
+    typealias FileMetadataReader = (UUID, URL) throws -> AudioJournalFileMetadata?
+
     private let lock = NSLock()
     private var accessGates: [UUID: AudioJournalAccessGate] = [:]
+    private let fileMetadataReader: FileMetadataReader
     let audioJournalDirectoryURL: URL
 
-    init(directoryURL: URL) {
+    convenience init(directoryURL: URL) {
+        self.init(directoryURL: directoryURL, fileMetadataReader: Self.readFileMetadata)
+    }
+
+    init(directoryURL: URL, fileMetadataReader: @escaping FileMetadataReader) {
         self.audioJournalDirectoryURL = directoryURL
+        self.fileMetadataReader = fileMetadataReader
     }
 
     func ensureDirectory() throws {
@@ -30,17 +59,26 @@ final class AudioJournalArtifactStore: @unchecked Sendable {
             isDirectory: false)
     }
 
-    func containsJournal(jobID: UUID) -> Bool {
-        FileManager.default.fileExists(atPath: audioJournalURL(jobID: jobID).path)
+    func containsJournal(jobID: UUID) throws -> Bool {
+        guard let metadata = try fileMetadataReader(jobID, audioJournalURL(jobID: jobID)) else {
+            return false
+        }
+        guard metadata.isRegularFile else {
+            throw AudioJournalArtifactStoreError.journalIsNotRegularFile(jobID: jobID)
+        }
+        return true
     }
 
-    func hasConfirmedAudio(jobID: UUID, sampleCount: Int64) -> Bool {
+    func hasConfirmedAudio(jobID: UUID, sampleCount: Int64) throws -> Bool {
         let expectedByteCount = sampleCount.multipliedReportingOverflow(by: 4)
-        guard !expectedByteCount.overflow, sampleCount > 0,
-              let attributes = try? FileManager.default.attributesOfItem(atPath: audioJournalURL(jobID: jobID).path),
-              let fileSize = attributes[.size] as? NSNumber
-        else { return false }
-        return fileSize.int64Value >= expectedByteCount.partialValue
+        guard !expectedByteCount.overflow, sampleCount > 0 else { return false }
+        guard let metadata = try fileMetadataReader(jobID, audioJournalURL(jobID: jobID)) else {
+            return false
+        }
+        guard metadata.isRegularFile else {
+            throw AudioJournalArtifactStoreError.journalIsNotRegularFile(jobID: jobID)
+        }
+        return metadata.byteCount >= expectedByteCount.partialValue
     }
 
     func acquireAudioJournalReadLease(jobID: UUID) -> AudioJournalReadLease {
@@ -114,6 +152,27 @@ final class AudioJournalArtifactStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return operation()
+    }
+
+    private static func readFileMetadata(
+        jobID: UUID,
+        fileURL: URL
+    ) throws -> AudioJournalFileMetadata? {
+        var fileStatus = Darwin.stat()
+        let result = fileURL.path.withCString { path in
+            Darwin.lstat(path, &fileStatus)
+        }
+        guard result == 0 else {
+            let code = errno
+            guard code == ENOENT else {
+                throw AudioJournalArtifactStoreError.metadataLookupFailed(jobID: jobID, code: code)
+            }
+            return nil
+        }
+
+        return AudioJournalFileMetadata(
+            byteCount: Int64(fileStatus.st_size),
+            isRegularFile: (fileStatus.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG))
     }
 
     private static func isTemporaryFinalizationWAV(_ fileName: String) -> Bool {

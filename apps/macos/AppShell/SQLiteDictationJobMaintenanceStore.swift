@@ -81,7 +81,7 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
         let repository = try repositoryProvider.openRepository()
         let activeHistoryJobIDs = try repository.activeHistoryJobIDs()
         return try repository.listRecoveryJobs().compactMap { job in
-            let hasAudioJournal = audioArtifacts.containsJournal(jobID: job.id)
+            let hasAudioJournal = try audioArtifacts.containsJournal(jobID: job.id)
             let hasActiveResult = activeHistoryJobIDs.contains(job.id)
             guard job.state != .completed || hasAudioJournal || hasActiveResult else { return nil }
             let attempts = try repository.listAttempts(jobID: job.id)
@@ -89,8 +89,14 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
             let hasActiveTranscript = attempt.configuration.pipelineVersion > 0 && hasActiveResult
             let canResumeTextProcessing = attempt.checkpointStage == DictationProcessingCheckpointStage.asrComplete.rawValue
                 && attempt.asrTranscript?.isEmpty == false
-            let audioAvailable = hasAudioJournal
-                && audioArtifacts.hasConfirmedAudio(jobID: job.id, sampleCount: attempt.checkpointOffset)
+            let audioAvailable: Bool
+            if hasAudioJournal {
+                audioAvailable = try audioArtifacts.hasConfirmedAudio(
+                    jobID: job.id,
+                    sampleCount: attempt.checkpointOffset)
+            } else {
+                audioAvailable = false
+            }
             guard job.state != .completed || audioAvailable || hasActiveTranscript || canResumeTextProcessing else {
                 return nil
             }

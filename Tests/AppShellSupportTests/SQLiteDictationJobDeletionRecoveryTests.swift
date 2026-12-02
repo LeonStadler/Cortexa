@@ -45,11 +45,11 @@ final class SQLiteDictationJobDeletionRecoveryTests: XCTestCase {
         XCTAssertNotNil(reportedFailure)
         XCTAssertNil(coordinator.activeJobIdentity)
         XCTAssertEqual(try repository.job(id: jobID).state, .deleting)
-        XCTAssertTrue(artifacts.containsJournal(jobID: jobID))
+        XCTAssertTrue(try artifacts.containsJournal(jobID: jobID))
 
         XCTAssertEqual(try store.cleanupPendingJobDeletions(), [jobID])
         XCTAssertThrowsError(try repository.job(id: jobID))
-        XCTAssertFalse(artifacts.containsJournal(jobID: jobID))
+        XCTAssertFalse(try artifacts.containsJournal(jobID: jobID))
     }
 
     func testFailedAudioRemovalLeavesRetryableJobAndPreservesUnrelatedData() throws {
@@ -87,15 +87,15 @@ final class SQLiteDictationJobDeletionRecoveryTests: XCTestCase {
 
         XCTAssertThrowsError(try store.deleteHistoryJob(id: targetJobID))
         XCTAssertEqual(try repository.job(id: targetJobID).state, .deleting)
-        XCTAssertTrue(artifacts.containsJournal(jobID: targetJobID))
+        XCTAssertTrue(try artifacts.containsJournal(jobID: targetJobID))
         XCTAssertEqual(try repository.job(id: unrelatedJobID).state, .completed)
-        XCTAssertTrue(artifacts.containsJournal(jobID: unrelatedJobID))
+        XCTAssertTrue(try artifacts.containsJournal(jobID: unrelatedJobID))
 
         XCTAssertEqual(try store.cleanupPendingJobDeletions(), [targetJobID])
         XCTAssertThrowsError(try repository.job(id: targetJobID))
-        XCTAssertFalse(artifacts.containsJournal(jobID: targetJobID))
+        XCTAssertFalse(try artifacts.containsJournal(jobID: targetJobID))
         XCTAssertEqual(try repository.job(id: unrelatedJobID).state, .completed)
-        XCTAssertTrue(artifacts.containsJournal(jobID: unrelatedJobID))
+        XCTAssertTrue(try artifacts.containsJournal(jobID: unrelatedJobID))
         XCTAssertEqual(try store.cleanupPendingJobDeletions(), [])
     }
 
@@ -167,10 +167,10 @@ private final class FailOnceOnRemovalAudioArtifacts: AudioJournalArtifactAccessi
         base.temporaryFinalizationWAVURL(jobID: jobID)
     }
 
-    func containsJournal(jobID: UUID) -> Bool { base.containsJournal(jobID: jobID) }
+    func containsJournal(jobID: UUID) throws -> Bool { try base.containsJournal(jobID: jobID) }
 
-    func hasConfirmedAudio(jobID: UUID, sampleCount: Int64) -> Bool {
-        base.hasConfirmedAudio(jobID: jobID, sampleCount: sampleCount)
+    func hasConfirmedAudio(jobID: UUID, sampleCount: Int64) throws -> Bool {
+        try base.hasConfirmedAudio(jobID: jobID, sampleCount: sampleCount)
     }
 
     func acquireAudioJournalReadLease(jobID: UUID) -> AudioJournalReadLease {

@@ -132,8 +132,14 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             : audioArtifacts.acquireAudioJournalReadLease(jobID: jobID)
         defer { audioJournalReadLease?.release() }
         try Task.checkCancellation()
-        let hasConfirmedAudio = audioJournalReadLease != nil
-            && audioArtifacts.hasConfirmedAudio(jobID: jobID, sampleCount: sourceAttempt.checkpointOffset)
+        let hasConfirmedAudio: Bool
+        if audioJournalReadLease != nil {
+            hasConfirmedAudio = try audioArtifacts.hasConfirmedAudio(
+                jobID: jobID,
+                sampleCount: sourceAttempt.checkpointOffset)
+        } else {
+            hasConfirmedAudio = false
+        }
         if !hasConfirmedAudio { audioJournalReadLease?.release() }
         let canReprocessAudio = hasConfirmedAudio
             && sourceAttempt.configuration.hasCompleteReprocessingOptions
