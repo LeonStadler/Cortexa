@@ -186,7 +186,7 @@ extension SettingsView {
                 text("Aktiver Anbieter", "Active provider"),
                 selection: Binding(
                     get: { appState.selectedRemoteProviderID ?? "" },
-                    set: { appState.selectedRemoteProviderID = $0.isEmpty ? nil : $0 }
+                    set: { appState.selectRemoteProvider(id: $0.isEmpty ? nil : $0) }
                 )
             ) {
                 ForEach(appState.remoteProviders) { provider in

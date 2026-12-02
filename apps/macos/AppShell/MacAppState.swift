@@ -419,23 +419,15 @@ final class MacAppState: ObservableObject {
         }
     }
 
-    @Published var remoteProviders: [AIRemoteProviderConfiguration] = [] {
-        didSet {
-            aiProviderController.remoteProvidersDidChange(reason: "remote-providers-updated")
-        }
-    }
-
-    @Published var selectedRemoteProviderID: String? {
-        didSet {
-            preferencesStore.save(
-                selectedRemoteProviderID, forKey: MacAppPreferencesStore.Keys.selectedRemoteProviderID)
-            aiProviderController.selectedRemoteProviderDidChange()
-        }
-    }
-
     @Published var remoteProviderAPIKeyDraft: String = ""
     @Published var selectedSettingsTab: SettingsTab = .general
 
+    var remoteProviders: [AIRemoteProviderConfiguration] {
+        aiProviderController.remoteProviders
+    }
+    var selectedRemoteProviderID: String? {
+        aiProviderController.selectedRemoteProviderID
+    }
     var snippetRules: [SnippetRule] {
         snippetController.snippetRules
     }
@@ -507,8 +499,8 @@ final class MacAppState: ObservableObject {
     private let runtimeEventBridge: DictationRuntimeEventBridging
     private let relaxDictationRequirementsForTests: Bool
     private let voiceModelInstaller = VoiceModelInstaller()
+    private var aiProviderControllerInitialSettings: AIProviderControllerInitialSettings?
     let onboardingStore: OnboardingStore
-    private var aiProcessingService = AIProcessingService()
     private let appConfiguration: MacAppConfiguration
     private var snippetControllerObservation: AnyCancellable?
     private var transcriptHistoryControllerObservation: AnyCancellable?
@@ -753,49 +745,49 @@ final class MacAppState: ObservableObject {
         },
         fileDialogPresenter: DictionaryFileDialogPresenter()
     )
-    lazy var aiProviderController = AIProviderController(
-        aiRemoteProviderSecretStore: aiRemoteProviderSecretStore,
-        dictationRuntime: dictationRuntime,
-        currentRemoteProviders: { [weak self] in
-            self?.remoteProviders ?? []
-        },
-        setRemoteProviders: { [weak self] providers in
-            self?.remoteProviders = providers
-        },
-        currentSelectedRemoteProviderID: { [weak self] in
-            self?.selectedRemoteProviderID
-        },
-        setSelectedRemoteProviderID: { [weak self] providerID in
-            self?.selectedRemoteProviderID = providerID
-        },
-        currentRemoteProviderAPIKeyDraft: { [weak self] in
-            self?.remoteProviderAPIKeyDraft ?? ""
-        },
-        setRemoteProviderAPIKeyDraft: { [weak self] apiKey in
-            self?.remoteProviderAPIKeyDraft = apiKey
-        },
-        currentSelectedAIModelID: { [weak self] in
-            self?.selectedAIModelID
-        },
-        setSelectedAIModelID: { [weak self] modelID in
-            self?.selectedAIModelID = modelID
-        },
-        currentAIProcessingEnabled: { [weak self] in
-            self?.aiProcessingEnabled ?? false
-        },
-        setAIProcessingEnabled: { [weak self] isEnabled in
-            self?.aiProcessingEnabled = isEnabled
-        },
-        persistRemoteProviders: { [weak self] in
-            self?.persistRemoteProviders()
-        },
-        appendDiagnostic: { [weak self] line in
-            self?.appendDiagnostic(line)
-        },
-        appendAudit: { [weak self] line in
-            self?.appendAudit(line)
-        }
-    )
+    lazy var aiProviderController: AIProviderController = {
+        let initialSettings = aiProviderControllerInitialSettings
+            ?? AIProviderControllerInitialSettings(remoteProviders: [], selectedRemoteProviderID: nil)
+        aiProviderControllerInitialSettings = nil
+        return AIProviderController(
+            aiRemoteProviderSecretStore: aiRemoteProviderSecretStore,
+            dictationRuntime: dictationRuntime,
+            remoteProviders: initialSettings.remoteProviders,
+            selectedRemoteProviderID: initialSettings.selectedRemoteProviderID,
+            currentRemoteProviderAPIKeyDraft: { [weak self] in
+                self?.remoteProviderAPIKeyDraft ?? ""
+            },
+            setRemoteProviderAPIKeyDraft: { [weak self] apiKey in
+                self?.remoteProviderAPIKeyDraft = apiKey
+            },
+            currentSelectedAIModelID: { [weak self] in
+                self?.selectedAIModelID
+            },
+            setSelectedAIModelID: { [weak self] modelID in
+                self?.selectedAIModelID = modelID
+            },
+            currentAIProcessingEnabled: { [weak self] in
+                self?.aiProcessingEnabled ?? false
+            },
+            setAIProcessingEnabled: { [weak self] isEnabled in
+                self?.aiProcessingEnabled = isEnabled
+            },
+            persistRemoteProviders: { [weak self] providers in
+                self?.preferencesStore.saveRemoteProviders(providers)
+            },
+            persistSelectedRemoteProviderID: { [weak self] providerID in
+                self?.preferencesStore.save(
+                    providerID,
+                    forKey: MacAppPreferencesStore.Keys.selectedRemoteProviderID)
+            },
+            appendDiagnostic: { [weak self] line in
+                self?.appendDiagnostic(line)
+            },
+            appendAudit: { [weak self] line in
+                self?.appendAudit(line)
+            }
+        )
+    }()
     lazy var speechModelController = SpeechModelController(
         voiceModelInstaller: voiceModelInstaller,
         currentSelectedLanguage: { [weak self] in
@@ -956,8 +948,9 @@ final class MacAppState: ObservableObject {
         self.muteMusicWhileDictating = preferences.muteMusicWhileDictating
         self.contextAwarenessMode = preferences.contextAwarenessMode
         self.dictionaryAutoAddEnabled = preferences.dictionaryAutoAddEnabled
-        self.remoteProviders = preferences.remoteProviders
-        self.selectedRemoteProviderID = preferences.selectedRemoteProviderID
+        self.aiProviderControllerInitialSettings = AIProviderControllerInitialSettings(
+            remoteProviders: preferences.remoteProviders,
+            selectedRemoteProviderID: preferences.selectedRemoteProviderID)
 
         self.snippetStore = SnippetStore(
             fileURL: AppShellStoragePaths.snippetStorageURL(rootDirectory: storageRootDirectory)
@@ -1344,10 +1337,6 @@ final class MacAppState: ObservableObject {
             selectedModelRuntime: selectedVoiceModel?.runtime,
             onboardingIsComplete: onboardingStore.isComplete
         )
-    }
-
-    private func persistRemoteProviders() {
-        preferencesStore.saveRemoteProviders(remoteProviders)
     }
 
     private func persistVoiceLanguageOverrides() {

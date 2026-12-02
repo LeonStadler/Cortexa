@@ -99,6 +99,10 @@ extension MacAppState {
         aiProviderController.addRemoteProvider(preset: preset)
     }
 
+    func selectRemoteProvider(id: String?) {
+        aiProviderController.selectRemoteProvider(id: id)
+    }
+
     func removeSelectedRemoteProvider() {
         aiProviderController.removeSelectedRemoteProvider()
     }

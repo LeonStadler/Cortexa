@@ -2,23 +2,27 @@ import AIProcessingCore
 import Combine
 import Foundation
 
+struct AIProviderControllerInitialSettings {
+    let remoteProviders: [AIRemoteProviderConfiguration]
+    let selectedRemoteProviderID: String?
+}
+
 @MainActor
 final class AIProviderController: ObservableObject {
+    @Published private(set) var remoteProviders: [AIRemoteProviderConfiguration]
+    @Published private(set) var selectedRemoteProviderID: String?
     @Published private(set) var aiModels: [AIModelDescriptor] = []
 
     private let aiRemoteProviderSecretStore: AIRemoteProviderSecretStoring
     private let dictationRuntime: DictationRuntimeControlling
-    private let currentRemoteProviders: () -> [AIRemoteProviderConfiguration]
-    private let setRemoteProviders: ([AIRemoteProviderConfiguration]) -> Void
-    private let currentSelectedRemoteProviderID: () -> String?
-    private let setSelectedRemoteProviderID: (String?) -> Void
     private let currentRemoteProviderAPIKeyDraft: () -> String
     private let setRemoteProviderAPIKeyDraft: (String) -> Void
     private let currentSelectedAIModelID: () -> String?
     private let setSelectedAIModelID: (String?) -> Void
     private let currentAIProcessingEnabled: () -> Bool
     private let setAIProcessingEnabled: (Bool) -> Void
-    private let persistRemoteProviders: () -> Void
+    private let persistRemoteProviders: ([AIRemoteProviderConfiguration]) -> Void
+    private let persistSelectedRemoteProviderID: (String?) -> Void
     private let appendDiagnostic: (String) -> Void
     private let appendAudit: (String) -> Void
 
@@ -28,26 +32,23 @@ final class AIProviderController: ObservableObject {
     init(
         aiRemoteProviderSecretStore: AIRemoteProviderSecretStoring,
         dictationRuntime: DictationRuntimeControlling,
-        currentRemoteProviders: @escaping () -> [AIRemoteProviderConfiguration],
-        setRemoteProviders: @escaping ([AIRemoteProviderConfiguration]) -> Void,
-        currentSelectedRemoteProviderID: @escaping () -> String?,
-        setSelectedRemoteProviderID: @escaping (String?) -> Void,
+        remoteProviders: [AIRemoteProviderConfiguration],
+        selectedRemoteProviderID: String?,
         currentRemoteProviderAPIKeyDraft: @escaping () -> String,
         setRemoteProviderAPIKeyDraft: @escaping (String) -> Void,
         currentSelectedAIModelID: @escaping () -> String?,
         setSelectedAIModelID: @escaping (String?) -> Void,
         currentAIProcessingEnabled: @escaping () -> Bool,
         setAIProcessingEnabled: @escaping (Bool) -> Void,
-        persistRemoteProviders: @escaping () -> Void,
+        persistRemoteProviders: @escaping ([AIRemoteProviderConfiguration]) -> Void,
+        persistSelectedRemoteProviderID: @escaping (String?) -> Void,
         appendDiagnostic: @escaping (String) -> Void,
         appendAudit: @escaping (String) -> Void
     ) {
+        self.remoteProviders = remoteProviders
+        self.selectedRemoteProviderID = selectedRemoteProviderID
         self.aiRemoteProviderSecretStore = aiRemoteProviderSecretStore
         self.dictationRuntime = dictationRuntime
-        self.currentRemoteProviders = currentRemoteProviders
-        self.setRemoteProviders = setRemoteProviders
-        self.currentSelectedRemoteProviderID = currentSelectedRemoteProviderID
-        self.setSelectedRemoteProviderID = setSelectedRemoteProviderID
         self.currentRemoteProviderAPIKeyDraft = currentRemoteProviderAPIKeyDraft
         self.setRemoteProviderAPIKeyDraft = setRemoteProviderAPIKeyDraft
         self.currentSelectedAIModelID = currentSelectedAIModelID
@@ -55,16 +56,14 @@ final class AIProviderController: ObservableObject {
         self.currentAIProcessingEnabled = currentAIProcessingEnabled
         self.setAIProcessingEnabled = setAIProcessingEnabled
         self.persistRemoteProviders = persistRemoteProviders
+        self.persistSelectedRemoteProviderID = persistSelectedRemoteProviderID
         self.appendDiagnostic = appendDiagnostic
         self.appendAudit = appendAudit
     }
 
-    func remoteProvidersDidChange(reason: String) {
-        persistRemoteProviders()
-        rebuildAIProcessingStack(reason: reason)
-    }
-
-    func selectedRemoteProviderDidChange() {
+    func selectRemoteProvider(id: String?) {
+        selectedRemoteProviderID = id
+        persistSelectedRemoteProviderID(id)
         setRemoteProviderAPIKeyDraft("")
     }
 
@@ -73,9 +72,9 @@ final class AIProviderController: ObservableObject {
     }
 
     func addRemoteProvider(preset: AIRemoteProviderPreset) {
-        let providers = currentRemoteProviders()
+        let providers = remoteProviders
         if let existing = providers.first(where: { $0.preset == preset }) {
-            setSelectedRemoteProviderID(existing.id)
+            selectRemoteProvider(id: existing.id)
             appendDiagnostic(
                 "Anbieter \(existing.displayName) ist bereits in der Liste — Auswahl übernommen.")
             return
@@ -89,8 +88,8 @@ final class AIProviderController: ObservableObject {
         if preset == .customOpenAICompatible {
             provider.displayName = "Custom API"
         }
-        setRemoteProviders(providers + [provider])
-        setSelectedRemoteProviderID(provider.id)
+        updateRemoteProviders(providers + [provider], reason: "remote-providers-updated")
+        selectRemoteProvider(id: provider.id)
         if provider.requiresAPIKey {
             appendDiagnostic(
                 "\(provider.displayName) wurde als API-Anbieter hinzugefügt und startet deaktiviert. Hinterlege jetzt den API-Key, speichere die Konfiguration und aktiviere den Anbieter danach bewusst."
@@ -103,20 +102,20 @@ final class AIProviderController: ObservableObject {
     }
 
     func removeSelectedRemoteProvider() {
-        guard let selectedRemoteProviderID = currentSelectedRemoteProviderID() else { return }
-        setRemoteProviders(currentRemoteProviders().filter { $0.id != selectedRemoteProviderID })
+        guard let selectedRemoteProviderID else { return }
         aiRemoteProviderSecretStore.removeAPIKey(providerID: selectedRemoteProviderID)
-        setSelectedRemoteProviderID(currentRemoteProviders().first?.id)
-        rebuildAIProcessingStack(reason: "remote-provider-removed")
+        let remainingProviders = remoteProviders.filter { $0.id != selectedRemoteProviderID }
+        updateRemoteProviders(remainingProviders, reason: "remote-provider-removed")
+        selectRemoteProvider(id: remainingProviders.first?.id)
     }
 
     func updateSelectedRemoteProvider(_ update: (inout AIRemoteProviderConfiguration) -> Void) {
-        guard let selectedRemoteProviderID = currentSelectedRemoteProviderID() else { return }
+        guard let selectedRemoteProviderID else { return }
         updateRemoteProvider(id: selectedRemoteProviderID, update)
     }
 
     func saveSelectedRemoteProviderAPIKey() {
-        guard let selectedRemoteProviderID = currentSelectedRemoteProviderID() else { return }
+        guard let selectedRemoteProviderID else { return }
         let trimmed = currentRemoteProviderAPIKeyDraft().trimmingCharacters(
             in: .whitespacesAndNewlines)
 
@@ -138,7 +137,7 @@ final class AIProviderController: ObservableObject {
     }
 
     func removeSelectedRemoteProviderAPIKey() {
-        guard let selectedRemoteProviderID = currentSelectedRemoteProviderID() else { return }
+        guard let selectedRemoteProviderID else { return }
         aiRemoteProviderSecretStore.removeAPIKey(providerID: selectedRemoteProviderID)
         setRemoteProviderAPIKeyDraft("")
         appendDiagnostic("API-Key für den gewählten Anbieter entfernt.")
@@ -167,7 +166,7 @@ final class AIProviderController: ObservableObject {
     }
 
     func refreshAllRemoteProviderModels() {
-        for provider in currentRemoteProviders() where provider.isEnabled {
+        for provider in remoteProviders where provider.isEnabled {
             refreshRemoteProviderModels(provider)
         }
     }
@@ -197,7 +196,6 @@ final class AIProviderController: ObservableObject {
                 self.updateRemoteProvider(id: providerID) { provider in
                     provider.discoveredModels = models
                 }
-                self.rebuildAIProcessingStack(reason: "remote-models-refreshed")
                 self.appendDiagnostic(
                     "Modellkatalog für \(providerName) aktualisiert: \(models.count) Modelle.")
             } catch {
@@ -247,29 +245,38 @@ final class AIProviderController: ObservableObject {
     }
 
     private var selectedRemoteProvider: AIRemoteProviderConfiguration? {
-        guard let selectedRemoteProviderID = currentSelectedRemoteProviderID() else { return nil }
-        return currentRemoteProviders().first(where: { $0.id == selectedRemoteProviderID })
+        guard let selectedRemoteProviderID else { return nil }
+        return remoteProviders.first(where: { $0.id == selectedRemoteProviderID })
     }
 
     private func updateRemoteProvider(
         id providerID: String,
         _ update: (inout AIRemoteProviderConfiguration) -> Void
     ) {
-        guard let index = currentRemoteProviders().firstIndex(where: { $0.id == providerID }) else {
+        guard let index = remoteProviders.firstIndex(where: { $0.id == providerID }) else {
             return
         }
 
-        var providers = currentRemoteProviders()
+        var providers = remoteProviders
         var provider = providers[index]
         update(&provider)
         providers[index] = provider
-        setRemoteProviders(providers)
+        updateRemoteProviders(providers, reason: "remote-providers-updated")
+    }
+
+    private func updateRemoteProviders(
+        _ providers: [AIRemoteProviderConfiguration],
+        reason: String
+    ) {
+        remoteProviders = providers
+        persistRemoteProviders(providers)
+        rebuildAIProcessingStack(reason: reason)
     }
 
     private func makeAIProviders() -> [any AITextProcessingProviding] {
         var providers: [any AITextProcessingProviding] = [AppleFoundationTextProcessor()]
 
-        for provider in currentRemoteProviders() where provider.isEnabled {
+        for provider in remoteProviders where provider.isEnabled {
             if provider.requiresAPIKey,
                 !aiRemoteProviderSecretStore.hasAPIKey(providerID: provider.id)
             {

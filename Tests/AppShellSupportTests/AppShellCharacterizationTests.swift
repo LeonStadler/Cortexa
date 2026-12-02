@@ -491,26 +491,34 @@ final class AppShellCharacterizationTests: XCTestCase {
         let provider = AIRemoteProviderConfiguration.template(for: .openAI)
         let secretStore = StubSecretStore()
         secretStore.keys[provider.id] = "stored-key"
-        let state = makeState(secretStore: secretStore)
-
-        state.remoteProviders = [provider]
-        state.selectedRemoteProviderID = provider.id
+        let secondProvider = AIRemoteProviderConfiguration.template(for: .ollama)
+        let state = makeState(
+            secretStore: secretStore,
+            remoteProviders: [provider, secondProvider],
+            selectedRemoteProviderID: provider.id)
 
         XCTAssertEqual(state.remoteProviderAPIKeyDraft, "")
         XCTAssertEqual(secretStore.loadCalls, [])
         XCTAssertEqual(secretStore.keys[provider.id], "stored-key")
 
+        state.remoteProviderAPIKeyDraft = "unsaved draft"
+        state.selectRemoteProvider(id: secondProvider.id)
+        XCTAssertEqual(state.remoteProviderAPIKeyDraft, "")
+        XCTAssertEqual(secretStore.loadCalls, [])
+
         state.updateSelectedRemoteProvider { $0.displayName = "Renamed API" }
-        XCTAssertEqual(state.remoteProviders.first?.displayName, "Renamed API")
+        XCTAssertEqual(
+            state.remoteProviders.first(where: { $0.id == secondProvider.id })?.displayName,
+            "Renamed API")
     }
 
     func testSavingSelectedRemoteProviderAPIKeyPersistsAndBlankInputKeepsIt() {
         let provider = AIRemoteProviderConfiguration.template(for: .openAI)
         let secretStore = StubSecretStore()
-        let state = makeState(secretStore: secretStore)
-
-        state.remoteProviders = [provider]
-        state.selectedRemoteProviderID = provider.id
+        let state = makeState(
+            secretStore: secretStore,
+            remoteProviders: [provider],
+            selectedRemoteProviderID: provider.id)
         state.remoteProviderAPIKeyDraft = "  fresh-key  "
         state.saveSelectedRemoteProviderAPIKey()
 
@@ -533,10 +541,10 @@ final class AppShellCharacterizationTests: XCTestCase {
         let provider = AIRemoteProviderConfiguration.template(for: .openAI)
         let secretStore = StubSecretStore()
         secretStore.keys[provider.id] = "stored-key"
-        let state = makeState(secretStore: secretStore)
-
-        state.remoteProviders = [provider]
-        state.selectedRemoteProviderID = provider.id
+        let state = makeState(
+            secretStore: secretStore,
+            remoteProviders: [provider],
+            selectedRemoteProviderID: provider.id)
         state.removeSelectedRemoteProvider()
 
         XCTAssertEqual(secretStore.removeCalls, [provider.id])
@@ -620,8 +628,7 @@ final class AppShellCharacterizationTests: XCTestCase {
 
     func testAddRemoteProviderReusesExistingPreset() {
         let existing = AIRemoteProviderConfiguration.template(for: .ollama)
-        let state = makeState()
-        state.remoteProviders = [existing]
+        let state = makeState(remoteProviders: [existing], selectedRemoteProviderID: nil)
 
         state.addRemoteProvider(preset: .ollama)
 
@@ -696,11 +703,20 @@ final class AppShellCharacterizationTests: XCTestCase {
         hotkeyManager: GlobalHotkeyRegistering = StubGlobalHotkeyManager(),
         historyStore: MemoryHistoryStore = MemoryHistoryStore(loadResult: []),
         secretStore: StubSecretStore = StubSecretStore(),
+        remoteProviders: [AIRemoteProviderConfiguration] = [],
+        selectedRemoteProviderID: String? = nil,
         runtimeEventBridge: DictationRuntimeEventBridging = DictationRuntimeEventBridge()
     ) -> MacAppState {
         let defaultsName = "AppShellSupportTests.\(UUID().uuidString)"
         let userDefaults = UserDefaults(suiteName: defaultsName)!
         userDefaults.removePersistentDomain(forName: defaultsName)
+        if !remoteProviders.isEmpty,
+           let encodedProviders = try? JSONEncoder().encode(remoteProviders) {
+            userDefaults.set(encodedProviders, forKey: MacAppPreferencesStore.Keys.remoteProviders)
+        }
+        userDefaults.set(
+            selectedRemoteProviderID,
+            forKey: MacAppPreferencesStore.Keys.selectedRemoteProviderID)
         let fileManager = FileManager.default
         let storageRootDirectory = fileManager.temporaryDirectory
             .appendingPathComponent("AppShellSupportTests", isDirectory: true)
