@@ -196,7 +196,8 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
                     }
                 },
                 publishDiagnostic: { _ in },
-                handleMicrophoneDenied: { _ in steps.append("microphone-denied") },
+                applyMicrophonePermissionDenied: { _ in false },
+                publishMicrophonePermissionDeniedStatus: { _ in },
                 requestAccessibilityPermission: { requiresDirectInsertion in
                     XCTAssertTrue(requiresDirectInsertion)
                     steps.append("request-accessibility")
@@ -336,6 +337,106 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
         ])
     }
 
+    func testDeniedMicrophoneTransitionsToErrorThenCleansUp() async {
+        let steps = LockedStartSteps()
+
+        await runStartTaskWithDeniedMicrophone(
+            steps: steps,
+            permissionTransitionAccepted: true)
+
+        XCTAssertEqual(steps.snapshot(), [
+            "wait-journal",
+            "request-microphone",
+            "finish-permission",
+            "debug-microphone",
+            "permission-transition",
+            "error-status",
+            "diagnostic",
+            "cleanup"
+        ])
+    }
+
+    func testDeniedMicrophoneSkipsEffectsWhenSessionTransitionIsRejected() async {
+        let steps = LockedStartSteps()
+
+        await runStartTaskWithDeniedMicrophone(
+            steps: steps,
+            permissionTransitionAccepted: false)
+
+        XCTAssertEqual(steps.snapshot(), [
+            "wait-journal",
+            "request-microphone",
+            "finish-permission",
+            "debug-microphone",
+            "permission-transition"
+        ])
+    }
+
+    private func runStartTaskWithDeniedMicrophone(
+        steps: LockedStartSteps,
+        permissionTransitionAccepted: Bool
+    ) async {
+        let sessionID = UUID()
+        let options = makeOptions(muteMusicWhileDictating: false)
+        let attempt = makeAttempt(sessionID: sessionID, options: options, runtimeMode: .streaming)
+        let coordinator = DictationSessionStartCoordinator(
+            operations: DictationSessionStartOperations(
+                beginDurableJob: { _ in steps.append("begin-job") },
+                ensureStartTaskActive: { _ in steps.append("ensure-active") },
+                prepareStreamingTranscription: { steps.append("prepare-asr") },
+                prepareAudioCapture: { steps.append("prepare-capture") },
+                mutePlayback: { steps.append("mute-playback") },
+                startAudioCapture: { _ in steps.append("start-capture") }))
+
+        await coordinator.runStartTask(
+            sessionID: sessionID,
+            options: options,
+            reprocessTask: nil,
+            taskOperations: DictationSessionStartTaskOperations(
+                sessionAcceptsStartTask: { _ in true },
+                waitForJournalFinish: { steps.append("wait-journal") },
+                requestMicrophonePermission: {
+                    steps.append("request-microphone")
+                    return false
+                },
+                finishPermissionInteraction: { steps.append("finish-permission") },
+                publishDebug: { message in
+                    if message.hasPrefix("permissions.microphone") {
+                        steps.append("debug-microphone")
+                    }
+                },
+                publishDiagnostic: { _ in steps.append("diagnostic") },
+                applyMicrophonePermissionDenied: { _ in
+                    steps.append("permission-transition")
+                    return permissionTransitionAccepted
+                },
+                publishMicrophonePermissionDeniedStatus: { _ in steps.append("error-status") },
+                requestAccessibilityPermission: { _ in
+                    steps.append("accessibility")
+                    return true
+                },
+                prepareSpeechSession: { _, _, _ in
+                    steps.append("prepare-speech")
+                    return attempt
+                },
+                prepareTextTarget: { _, _, _ in steps.append("prepare-target") },
+                prepareRuntimeSession: { _ in steps.append("prepare-session-context") },
+                markRecordingStarted: { _ in
+                    steps.append("recording-transition")
+                    return true
+                },
+                publishRecordingStarted: { _ in steps.append("publish-recording") },
+                finishJournal: { _ in steps.append("finish-journal") },
+                sessionIsCurrent: { _ in true },
+                stopAudioCapture: {},
+                markInterrupted: { _ in },
+                cleanupSession: { _ in
+                    steps.append("cleanup")
+                    return true
+                },
+                abortStart: { _, _ in steps.append("abort") }))
+    }
+
     private func runStartTaskUntilCancellation(
         steps: LockedStartSteps,
         sessionIsCurrent: Bool,
@@ -365,7 +466,13 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
                 finishPermissionInteraction: {},
                 publishDebug: { _ in },
                 publishDiagnostic: { message in steps.append("diagnostic:\(message)") },
-                handleMicrophoneDenied: { _ in XCTFail("Microphone must be available.") },
+                applyMicrophonePermissionDenied: { _ in
+                    XCTFail("Microphone must be available.")
+                    return false
+                },
+                publishMicrophonePermissionDeniedStatus: { _ in
+                    XCTFail("Microphone must be available.")
+                },
                 requestAccessibilityPermission: { _ in true },
                 prepareSpeechSession: { _, _, _ in
                     steps.append("prepare-speech")

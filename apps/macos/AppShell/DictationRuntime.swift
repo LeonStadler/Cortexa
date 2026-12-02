@@ -736,8 +736,13 @@ final class DictationRuntime: @unchecked Sendable {
             finishPermissionInteraction: { [weak self] in self?.publishPermissionInteractionFinished() },
             publishDebug: { [weak self] message in self?.publishDebug(message) },
             publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
-            handleMicrophoneDenied: { [weak self] sessionID in
-                await self?.handleMicrophonePermissionDenied(sessionID: sessionID)
+            applyMicrophonePermissionDenied: { [weak self] sessionID in
+                self?.handleSessionEvent(
+                    .permissionChanged(sessionID: sessionID, granted: false),
+                    forSessionID: sessionID) == .applied
+            },
+            publishMicrophonePermissionDeniedStatus: { [weak self] sessionID in
+                self?.publishStatus(.error, forSessionID: sessionID)
             },
             requestAccessibilityPermission: { [weak self] requiresDirectInsertion in
                 self?.prepareAccessibilityPermission(
@@ -1512,15 +1517,6 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func cancelActiveSession(sessionID: UUID) async -> Bool {
         await sessionLifecycleCoordinator.cancel(sessionID: sessionID)
-    }
-
-    private func handleMicrophonePermissionDenied(sessionID: UUID) async {
-        guard handleSessionEvent(
-            .permissionChanged(sessionID: sessionID, granted: false),
-            forSessionID: sessionID) == .applied else { return }
-        publishStatus(.error, forSessionID: sessionID)
-        publishDiagnostic(DictationRuntimeError.microphonePermissionDenied.localizedDescription)
-        await cleanupSession(sessionID: sessionID)
     }
 
     private func prepareAccessibilityPermission(

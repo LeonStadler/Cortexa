@@ -17,7 +17,8 @@ struct DictationSessionStartTaskOperations {
     let finishPermissionInteraction: () -> Void
     let publishDebug: (String) -> Void
     let publishDiagnostic: (String) -> Void
-    let handleMicrophoneDenied: (UUID) async -> Void
+    let applyMicrophonePermissionDenied: (UUID) -> Bool
+    let publishMicrophonePermissionDeniedStatus: (UUID) -> Void
     let requestAccessibilityPermission: (Bool) -> Bool
     let prepareSpeechSession: (DictationStartOptions, UUID, Bool) async throws -> EffectiveDictationAttempt
     let prepareTextTarget: (UUID, DictationStartOptions, Bool) throws -> Void
@@ -90,7 +91,11 @@ struct DictationSessionStartCoordinator {
         taskOperations.finishPermissionInteraction()
         taskOperations.publishDebug("permissions.microphone granted=\(microphoneGranted)")
         guard microphoneGranted else {
-            await taskOperations.handleMicrophoneDenied(sessionID)
+            guard taskOperations.applyMicrophonePermissionDenied(sessionID) else { return }
+            taskOperations.publishMicrophonePermissionDeniedStatus(sessionID)
+            taskOperations.publishDiagnostic(
+                DictationRuntimeError.microphonePermissionDenied.localizedDescription)
+            _ = await taskOperations.cleanupSession(sessionID)
             return
         }
 
