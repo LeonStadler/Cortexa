@@ -433,6 +433,50 @@ final class DictationRuntime: @unchecked Sendable {
                     }))
         }
     }
+    private let speechSessionPreparationCoordinatorStore =
+        SynchronizedLazyValue<DictationSpeechSessionPreparationCoordinator>()
+    private var speechSessionPreparationCoordinator: DictationSpeechSessionPreparationCoordinator {
+        speechSessionPreparationCoordinatorStore.value {
+            DictationSpeechSessionPreparationCoordinator(
+                configurationResolver: speechRuntimeConfigurationResolver,
+                operations: DictationSpeechSessionPreparationOperations(
+                    resolveModel: { [weak self] options, sessionID in
+                        guard let self else { throw CancellationError() }
+                        return try await self.speechEngineConfigurationCoordinator.resolveModel(
+                            for: options,
+                            sessionID: sessionID)
+                    },
+                    ensureStartTaskActive: { [weak self] sessionID in
+                        guard let self else { throw CancellationError() }
+                        try self.ensureStartTaskActive(sessionID: sessionID)
+                    },
+                    acceptResolvedMode: { [weak self] sessionID, runtimeMode in
+                        guard let self else { throw CancellationError() }
+                        let mode: SessionMode = runtimeMode == .streaming
+                            ? .streamingInsert : .finalizeInsert
+                        guard self.handleSessionEvent(
+                            .modeResolved(sessionID: sessionID, mode: mode),
+                            forSessionID: sessionID) == .applied
+                        else {
+                            throw CancellationError()
+                        }
+                    },
+                    configureEngine: { [weak self] model, runtimeMode, sessionID in
+                        guard let self else { throw CancellationError() }
+                        return try await self.configureEngine(
+                            resolvedModel: model,
+                            runtimeMode: runtimeMode,
+                            sessionID: sessionID)
+                    },
+                    makeAttempt: { [weak self] runtimeMode, sessionID, configuration in
+                        guard let self else { throw CancellationError() }
+                        return try self.makeEffectiveAttempt(
+                            runtimeMode: runtimeMode,
+                            sessionID: sessionID,
+                            speechConfiguration: configuration)
+                    }))
+        }
+    }
     private let sessionFinalizationCoordinatorStore =
         SynchronizedLazyValue<DictationSessionFinalizationCoordinator>()
     private var sessionFinalizationCoordinator: DictationSessionFinalizationCoordinator {
@@ -1172,28 +1216,12 @@ final class DictationRuntime: @unchecked Sendable {
                     self.accessibilityPermissionGranted = accessibilityGranted
                 }
 
-                let resolvedSpeechModel = try await speechEngineConfigurationCoordinator.resolveModel(
-                    for: options,
-                    sessionID: sessionID)
-                try ensureStartTaskActive(sessionID: sessionID)
-                let effectiveMode = speechRuntimeConfigurationResolver.effectiveMode(
-                    requestedMode: options.mode,
-                    model: resolvedSpeechModel.artifact.modelDescriptor,
-                    accessibilityGranted: accessibilityGranted)
-                let mode: SessionMode = effectiveMode == .streaming
-                    ? .streamingInsert : .finalizeInsert
-                guard handleSessionEvent(
-                    .modeResolved(sessionID: sessionID, mode: mode),
-                    forSessionID: sessionID) == .applied else { throw CancellationError() }
-                let speechConfiguration = try await configureEngine(
-                    resolvedModel: resolvedSpeechModel,
-                    runtimeMode: effectiveMode,
-                    sessionID: sessionID)
-                try ensureStartTaskActive(sessionID: sessionID)
-                let attempt = try makeEffectiveAttempt(
-                    runtimeMode: effectiveMode,
+                let attempt = try await speechSessionPreparationCoordinator.prepare(
+                    options: options,
                     sessionID: sessionID,
-                    speechConfiguration: speechConfiguration)
+                    accessibilityGranted: accessibilityGranted)
+                let effectiveMode = attempt.runtimeMode
+                let speechConfiguration = attempt.speechConfiguration
 
                 if accessibilityGranted {
                     var lockedTarget = try? captureFocusedTextTarget()
