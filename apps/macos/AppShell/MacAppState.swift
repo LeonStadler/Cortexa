@@ -1091,22 +1091,7 @@ final class MacAppState: ObservableObject {
             operations: AppStartupMaintenanceOperations(jobs: self.dictationJobs)
         ).perform(audioRetentionPolicy: self.audioRetentionPolicy)
         for event in startupMaintenance.events {
-            switch event {
-            case .pendingDeletionsCompleted(let count):
-                appendDiagnostic("\(count) ausstehende Diktatlöschungen wurden beim Start abgeschlossen.")
-            case .pendingDeletionCleanupFailed(let message):
-                appendDiagnostic(message)
-            case .orphanedAudioRemoved(let count):
-                appendDiagnostic("\(count) verwaiste Audioartefakte wurden beim Start entfernt.")
-            case .orphanedAudioCleanupFailed(let message):
-                appendDiagnostic("Verwaiste Audioartefakte konnten nicht bereinigt werden: \(message)")
-            case .orphanedJobsInterrupted(let count):
-                appendDiagnostic(
-                    "\(count) unterbrochene Diktate sind für eine manuelle Wiederaufnahme gesichert."
-                )
-            case .orphanedJobsCheckFailed(let message):
-                appendDiagnostic("Unterbrochene Diktate konnten nicht geprüft werden: \(message)")
-            }
+            appendDiagnostic(AppStartupMaintenanceDiagnosticMapper.message(for: event))
         }
         transcriptHistoryController.loadHistory()
         refreshRecoverableDictations()
