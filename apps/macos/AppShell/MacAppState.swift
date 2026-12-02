@@ -1170,14 +1170,12 @@ final class MacAppState: ObservableObject {
     }
 
     func sanitizeVisibleMenuBarLanguages() {
-        let allowed = Set(DictationLanguage.allCases.filter { $0 != .auto }.map(\.rawValue))
-        var filtered = visibleMenuBarLanguages.filter { allowed.contains($0) }
-        if filtered.isEmpty {
-            filtered = DictationLanguage.allCases.filter { $0 != .auto }.map(\.rawValue)
-        }
-        if filtered != visibleMenuBarLanguages {
-            visibleMenuBarLanguages = filtered
-            preferencesStore.save(filtered, forKey: MacAppPreferencesStore.Keys.visibleMenuBarLanguages)
+        let normalizedLanguages = VisibleMenuBarLanguagePolicy.normalize(visibleMenuBarLanguages)
+        if normalizedLanguages != visibleMenuBarLanguages {
+            visibleMenuBarLanguages = normalizedLanguages
+            preferencesStore.save(
+                normalizedLanguages,
+                forKey: MacAppPreferencesStore.Keys.visibleMenuBarLanguages)
         }
     }
 
