@@ -1124,29 +1124,19 @@ final class DictationRuntime: @unchecked Sendable {
         sessionID: UUID,
         speechConfiguration: SpeechEngineConfigurationResult
     ) throws -> EffectiveDictationAttempt {
-        guard speechConfiguration.resolvedModel.sessionID == sessionID else {
-            throw CancellationError()
-        }
-        let options = speechConfiguration.resolvedModel.options
-        guard let aiService = aiProcessingServiceSessionStore.service(forSessionID: sessionID) else {
-            throw DictationRuntimeError.invalidAudioPipeline
-        }
-        let aiModel = aiService.catalog().model(
-            id: options.aiProcessing.selectedModelID)
-        let modelRevision: String?
-        do {
-            modelRevision = try speechModelArtifactLocator.installedRevision(
-                for: speechConfiguration.resolvedModel.artifact)
-        } catch {
-            publishDiagnostic(
-                "ASR model provenance could not be read; this attempt will record an unknown model revision: \(error.localizedDescription)")
-            modelRevision = nil
-        }
-        return EffectiveDictationAttemptFactory().make(
+        try EffectiveDictationAttemptResolver(
+            aiServiceProvider: { [aiProcessingServiceSessionStore] in
+                aiProcessingServiceSessionStore.service(forSessionID: $0)
+            },
+            modelRevisionProvider: { [speechModelArtifactLocator] in
+                try speechModelArtifactLocator.installedRevision(for: $0)
+            },
+            publishDiagnostic: { [weak self] in self?.publishDiagnostic($0) })
+        .resolve(
             runtimeMode: runtimeMode,
-            speechConfiguration: speechConfiguration,
-            modelRevision: modelRevision,
-            aiModel: aiModel)
+            sessionID: sessionID,
+            speechConfiguration: speechConfiguration
+        )
     }
 
     private func updateDurableState(

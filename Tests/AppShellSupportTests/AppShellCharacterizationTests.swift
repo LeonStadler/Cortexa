@@ -59,6 +59,21 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertTrue(state.diagnosticsText.contains("1 unterbrochene Diktate sind für eine manuelle Wiederaufnahme gesichert."))
     }
 
+    func testDiagnosticsControllerPublicationInvalidatesMacAppStateObservers() async {
+        let state = makeState()
+        XCTAssertFalse(state.diagnosticsText.isEmpty)
+
+        let diagnosticsUpdate = expectation(description: "MacAppState forwards diagnostics publication")
+        diagnosticsUpdate.assertForOverFulfill = false
+        let observation = state.objectWillChange.sink { _ in diagnosticsUpdate.fulfill() }
+
+        state.appendDiagnostic("forwarded diagnostic")
+
+        await fulfillment(of: [diagnosticsUpdate], timeout: 1)
+        XCTAssertTrue(state.diagnosticsText.contains("forwarded diagnostic"))
+        withExtendedLifetime(observation) {}
+    }
+
     func testVoiceSelectionMutationInvalidatesPendingPromptRevision() {
         let state = makeState()
         let mutations: [(String, () -> Void)] = [

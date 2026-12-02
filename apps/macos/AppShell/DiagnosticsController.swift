@@ -1,9 +1,13 @@
 import AppKit
+import Combine
 import Foundation
 import UniformTypeIdentifiers
 
 @MainActor
-final class DiagnosticsController {
+final class DiagnosticsController: ObservableObject {
+    @Published private(set) var diagnosticsText = "Initializing ASR runtime..."
+    @Published private(set) var debugLogText = ""
+
     private let auditLogger: AuditLogging
     private let debugLogger: AuditLogging
     private let currentRecordingStatus: () -> String
@@ -11,11 +15,6 @@ final class DiagnosticsController {
     private let currentCapabilitySummary: () -> String
     private let currentUpdaterStatusText: () -> String
     private let currentDebugModeEnabled: () -> Bool
-    private let currentDiagnosticsText: () -> String
-    private let currentDebugLogText: () -> String
-    private let setDiagnosticsText: (String) -> Void
-    private let setDebugLogText: (String) -> Void
-
     private var diagnosticLines: [String] = []
     private var debugLines: [String] = []
 
@@ -26,11 +25,7 @@ final class DiagnosticsController {
         currentPermissionSummary: @escaping () -> String,
         currentCapabilitySummary: @escaping () -> String,
         currentUpdaterStatusText: @escaping () -> String,
-        currentDebugModeEnabled: @escaping () -> Bool,
-        currentDiagnosticsText: @escaping () -> String,
-        currentDebugLogText: @escaping () -> String,
-        setDiagnosticsText: @escaping (String) -> Void,
-        setDebugLogText: @escaping (String) -> Void
+        currentDebugModeEnabled: @escaping () -> Bool
     ) {
         self.auditLogger = auditLogger
         self.debugLogger = debugLogger
@@ -39,10 +34,6 @@ final class DiagnosticsController {
         self.currentCapabilitySummary = currentCapabilitySummary
         self.currentUpdaterStatusText = currentUpdaterStatusText
         self.currentDebugModeEnabled = currentDebugModeEnabled
-        self.currentDiagnosticsText = currentDiagnosticsText
-        self.currentDebugLogText = currentDebugLogText
-        self.setDiagnosticsText = setDiagnosticsText
-        self.setDebugLogText = setDebugLogText
     }
 
     func appendDiagnostic(_ line: String) {
@@ -51,7 +42,7 @@ final class DiagnosticsController {
         if diagnosticLines.count > 200 {
             diagnosticLines = Array(diagnosticLines.suffix(200))
         }
-        setDiagnosticsText(diagnosticLines.joined(separator: "\n"))
+        diagnosticsText = diagnosticLines.joined(separator: "\n")
         appendAudit("diag \(line)")
     }
 
@@ -64,7 +55,7 @@ final class DiagnosticsController {
         if debugLines.count > 400 {
             debugLines = Array(debugLines.suffix(400))
         }
-        setDebugLogText(debugLines.joined(separator: "\n"))
+        debugLogText = debugLines.joined(separator: "\n")
         debugLogger.append(line)
         appendAudit("debug \(line)")
     }
@@ -90,10 +81,10 @@ final class DiagnosticsController {
             "Updater: \(currentUpdaterStatusText())",
             "Technical logging: \(currentDebugModeEnabled() ? "enabled" : "disabled")",
             "",
-            currentDiagnosticsText(),
+            diagnosticsText,
             "",
             "Technical Diagnostic Log",
-            currentDebugLogText().isEmpty ? "No technical diagnostic events captured." : currentDebugLogText(),
+            debugLogText.isEmpty ? "No technical diagnostic events captured." : debugLogText,
         ].joined(separator: "\n")
 
         do {
@@ -126,10 +117,10 @@ final class DiagnosticsController {
     func diagnosticsAndDebugCombinedForClipboard() -> String {
         [
             "=== Diagnostics ===",
-            currentDiagnosticsText(),
+            diagnosticsText,
             "",
             "=== Technical log ===",
-            currentDebugLogText().isEmpty ? "(empty)" : currentDebugLogText(),
+            debugLogText.isEmpty ? "(empty)" : debugLogText,
         ].joined(separator: "\n")
     }
 

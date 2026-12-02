@@ -470,8 +470,8 @@ final class MacAppState: ObservableObject {
     }
 
     @Published var recordingStatus: DictationRuntimeStatus = .idle
-    @Published var diagnosticsText: String = "Initializing ASR runtime..."
-    @Published var debugLogText: String = ""
+    var diagnosticsText: String { diagnosticsController.diagnosticsText }
+    var debugLogText: String { diagnosticsController.debugLogText }
     @Published var capabilitySummary: String = ""
     @Published var lastTranscript: String = ""
     var microphonePermissionStatus: PermissionStatus {
@@ -512,6 +512,7 @@ final class MacAppState: ObservableObject {
     private var recoverableDictationsCoordinatorObservation: AnyCancellable?
     private var aiProviderControllerObservation: AnyCancellable?
     private var speechModelControllerObservation: AnyCancellable?
+    private var diagnosticsControllerObservation: AnyCancellable?
 
     private lazy var permissionCoordinator = PermissionCoordinator(
         permissionController: permissionController,
@@ -722,18 +723,6 @@ final class MacAppState: ObservableObject {
         },
         currentDebugModeEnabled: { [weak self] in
             self?.debugModeEnabled ?? false
-        },
-        currentDiagnosticsText: { [weak self] in
-            self?.diagnosticsText ?? ""
-        },
-        currentDebugLogText: { [weak self] in
-            self?.debugLogText ?? ""
-        },
-        setDiagnosticsText: { [weak self] value in
-            self?.diagnosticsText = value
-        },
-        setDebugLogText: { [weak self] value in
-            self?.debugLogText = value
         }
     )
     private lazy var snippetController = SnippetController(
@@ -1012,6 +1001,12 @@ final class MacAppState: ObservableObject {
         sanitizeAIProcessingSelections()
         sanitizeSpeechModelSelections()
         sanitizeVisibleMenuBarLanguages()
+
+        diagnosticsControllerObservation = diagnosticsController.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.objectWillChange.send()
+            }
+        }
 
         transcriptHistoryControllerObservation = transcriptHistoryController.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
