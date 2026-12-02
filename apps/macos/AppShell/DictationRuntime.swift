@@ -175,6 +175,16 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
     private let sessionJobStore: any DictationSessionJobStoring
+    private let sessionJobOperationsStore =
+        SynchronizedLazyValue<DictationRuntimeSessionJobOperations>()
+    private var sessionJobOperations: DictationRuntimeSessionJobOperations {
+        sessionJobOperationsStore.value {
+            DictationRuntimeSessionJobOperations(
+                store: sessionJobStore,
+                publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
+                publishDebug: { [weak self] message in self?.publishDebug(message) })
+        }
+    }
     private let audioJournalStore: any DictationAudioJournalControlling
     let jobMaintenanceStore: any DictationJobMaintenanceStoring
     private let jobMaintenanceCoordinatorLock = NSLock()
@@ -1109,14 +1119,13 @@ final class DictationRuntime: @unchecked Sendable {
             }
         }
         defer { durableJobStartGate.finish(sessionID: attempt.sessionID) }
-        let jobID = try sessionJobStore.begin(
+        _ = try sessionJobOperations.begin(
             configuration: attempt.configurationSnapshot,
             runtimeMode: attempt.runtimeMode,
             sessionID: attempt.sessionID,
             onFailure: { [weak self] error, jobID, sessionID in
                 self?.handleAudioJournalFailure(error, jobID: jobID, sessionID: sessionID)
             })
-        publishDebug("journal.started job=\(jobID.uuidString)")
     }
 
     private func makeEffectiveAttempt(
@@ -1146,7 +1155,7 @@ final class DictationRuntime: @unchecked Sendable {
         checkpointStage: String? = nil,
         failureMessage: String?
     ) throws {
-        try sessionJobStore.transition(
+        try sessionJobOperations.transition(
             sessionID: sessionID,
             jobState: jobState,
             attemptState: attemptState,
@@ -1155,9 +1164,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func persistFinalResult(_ transcript: String, sessionID: UUID) throws -> UUID? {
-        try sessionJobStore.persistFinalResult(transcript, sessionID: sessionID) { [weak self] error in
-            self?.publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
-        }
+        try sessionJobOperations.persistFinalResult(transcript, sessionID: sessionID)
     }
 
     func cleanupOrphanedAudioArtifacts() throws -> Int {
@@ -1201,9 +1208,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func discardDurableJob(sessionID: UUID) throws {
-        try sessionJobStore.discardActiveJob(sessionID: sessionID) { [weak self] error in
-            self?.publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
-        }
+        try sessionJobOperations.discardActiveJob(sessionID: sessionID)
     }
 
     private func handleAudioJournalFailure(
