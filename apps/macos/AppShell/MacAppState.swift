@@ -14,7 +14,8 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class MacAppState: ObservableObject {
-    private(set) var voiceSelectionRevision: UInt64 = 0
+    private var voiceSelectionRevisionTracker = VoiceSelectionRevisionTracker()
+    var voiceSelectionRevision: UInt64 { voiceSelectionRevisionTracker.current }
 
     @Published var streamingEnabled: Bool {
         didSet {
@@ -24,7 +25,7 @@ final class MacAppState: ObservableObject {
 
     @Published var selectedLanguage: DictationLanguage {
         didSet {
-            if oldValue != selectedLanguage { voiceSelectionRevision &+= 1 }
+            voiceSelectionRevisionTracker.recordChange(from: oldValue, to: selectedLanguage)
             preferencesStore.save(selectedLanguage.rawValue, forKey: MacAppPreferencesStore.Keys.selectedLanguage)
             sanitizeSpeechModelSelections()
         }
@@ -63,7 +64,7 @@ final class MacAppState: ObservableObject {
 
     @Published var selectedVoiceProviderID: String {
         didSet {
-            if oldValue != selectedVoiceProviderID { voiceSelectionRevision &+= 1 }
+            voiceSelectionRevisionTracker.recordChange(from: oldValue, to: selectedVoiceProviderID)
             preferencesStore.save(
                 selectedVoiceProviderID, forKey: MacAppPreferencesStore.Keys.selectedVoiceProviderID)
             sanitizeSpeechModelSelections()
@@ -72,7 +73,7 @@ final class MacAppState: ObservableObject {
 
     @Published var selectedVoiceModelID: String {
         didSet {
-            if oldValue != selectedVoiceModelID { voiceSelectionRevision &+= 1 }
+            voiceSelectionRevisionTracker.recordChange(from: oldValue, to: selectedVoiceModelID)
             preferencesStore.save(selectedVoiceModelID, forKey: MacAppPreferencesStore.Keys.selectedVoiceModelID)
             sanitizeSpeechModelSelections()
         }
@@ -80,7 +81,7 @@ final class MacAppState: ObservableObject {
 
     @Published var voiceLanguageOverrides: [VoiceLanguageOverride] {
         didSet {
-            if oldValue != voiceLanguageOverrides { voiceSelectionRevision &+= 1 }
+            voiceSelectionRevisionTracker.recordChange(from: oldValue, to: voiceLanguageOverrides)
             persistVoiceLanguageOverrides()
         }
     }
@@ -1162,6 +1163,10 @@ final class MacAppState: ObservableObject {
 
     private func sanitizeSpeechModelSelections() {
         speechModelController.sanitizeSpeechModelSelections()
+    }
+
+    func isVoiceSelectionRevisionCurrent(_ revision: UInt64) -> Bool {
+        voiceSelectionRevisionTracker.isCurrent(revision)
     }
 
     func sanitizeVisibleMenuBarLanguages() {

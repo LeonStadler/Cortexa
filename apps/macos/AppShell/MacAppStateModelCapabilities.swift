@@ -106,7 +106,7 @@ extension MacAppState {
         let alternatives = languages.contains(selectedLanguage)
             ? suggestedModelsPreservingCurrentCapabilities(from: model, language: suggestedLanguage)
             : []
-        guard voiceSelectionRevision == revision else { return }
+        guard isVoiceSelectionRevisionCurrent(revision) else { return }
         let presenter = VoiceModelCapabilityPromptPresenter()
         let response = presenter.presentModelSelection(VoiceModelSelectionPromptRequest(
             selectedModel: promptOption(for: model, language: suggestedLanguage),
@@ -116,7 +116,7 @@ extension MacAppState {
             conflicts: conflicts,
             alternatives: alternatives.map { promptOption(for: $0, language: suggestedLanguage) },
             language: capabilityAppLanguage))
-        guard voiceSelectionRevision == revision else { return }
+        guard isVoiceSelectionRevisionCurrent(revision) else { return }
         let chosenModel: VoiceModelDescriptor
         let language: DictationLanguage
         let shouldAutoResolve: Bool
@@ -151,7 +151,7 @@ extension MacAppState {
     ) {
         guard isVoiceModelInstalled(model) else {
             speechModelController.installVoiceModelForCapability(model) { [weak self] in
-                guard let self, self.voiceSelectionRevision == revision else { return }
+                guard let self, self.isVoiceSelectionRevisionCurrent(revision) else { return }
                 self.saveAutoResolveChoice(shouldAutoResolve)
                 self.applyVoiceModelSelection(model, language: language)
             }
@@ -215,7 +215,7 @@ extension MacAppState {
                         language: choice.requiredLanguage(current: selectedLanguage)))
             },
             language: capabilityAppLanguage))
-        guard voiceSelectionRevision == revision else { return }
+        guard isVoiceSelectionRevisionCurrent(revision) else { return }
         let selectedModelID: String
         let shouldAutoResolve: Bool
         switch response {
@@ -249,7 +249,7 @@ extension MacAppState {
         guard isVoiceModelInstalled(model) else {
             speechModelController.installVoiceModelForCapability(model) { [weak self] in
                 guard let self,
-                    self.voiceSelectionRevision == revision,
+                    self.isVoiceSelectionRevisionCurrent(revision),
                     self.activeVoiceModel?.id == sourceID else { return }
                 self.saveAutoResolveChoice(shouldAutoResolve)
                 self.applyVoiceCapability(choice, model: model)

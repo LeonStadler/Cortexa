@@ -1,6 +1,7 @@
 #if canImport(XCTest)
 import AVFoundation
 import AIProcessingCore
+import ASRCore
 import Foundation
 import XCTest
 @testable import AppShellSupport
@@ -49,6 +50,43 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertTrue(state.diagnosticsText.contains("pending deletion cleanup failed"))
         XCTAssertTrue(state.diagnosticsText.contains("2 verwaiste Audioartefakte wurden beim Start entfernt."))
         XCTAssertTrue(state.diagnosticsText.contains("1 unterbrochene Diktate sind für eine manuelle Wiederaufnahme gesichert."))
+    }
+
+    func testVoiceSelectionMutationInvalidatesPendingPromptRevision() {
+        let state = makeState()
+        let mutations: [(String, () -> Void)] = [
+            ("language", { state.selectedLanguage = .english }),
+            ("provider", { state.selectedVoiceProviderID = "changed-provider" }),
+            ("model", { state.selectedVoiceModelID = "changed-model" }),
+            ("overrides", {
+                state.voiceLanguageOverrides = [
+                    VoiceLanguageOverride(languageCode: "en", modelID: "changed-model")
+                ]
+            })
+        ]
+
+        for (selection, mutate) in mutations {
+            let revision = state.voiceSelectionRevision
+            XCTAssertTrue(state.isVoiceSelectionRevisionCurrent(revision), "\(selection) begins current")
+
+            mutate()
+
+            XCTAssertFalse(
+                state.isVoiceSelectionRevisionCurrent(revision),
+                "\(selection) changes invalidate an in-flight prompt response")
+        }
+    }
+
+    func testReassigningTheSameVoiceSelectionDoesNotInvalidatePendingPromptRevision() {
+        let state = makeState()
+        let revision = state.voiceSelectionRevision
+
+        state.selectedLanguage = state.selectedLanguage
+        state.selectedVoiceProviderID = state.selectedVoiceProviderID
+        state.selectedVoiceModelID = state.selectedVoiceModelID
+        state.voiceLanguageOverrides = state.voiceLanguageOverrides
+
+        XCTAssertTrue(state.isVoiceSelectionRevisionCurrent(revision))
     }
 
     func testRecoveryProjectionAndReprocessingUseSeparatePorts() async {
