@@ -1,8 +1,11 @@
 import AIProcessingCore
+import Combine
 import Foundation
 
 @MainActor
-final class AIProviderController {
+final class AIProviderController: ObservableObject {
+    @Published private(set) var aiModels: [AIModelDescriptor] = []
+
     private let aiRemoteProviderSecretStore: AIRemoteProviderSecretStoring
     private let dictationRuntime: DictationRuntimeControlling
     private let currentRemoteProviders: () -> [AIRemoteProviderConfiguration]
@@ -15,7 +18,6 @@ final class AIProviderController {
     private let setSelectedAIModelID: (String?) -> Void
     private let currentAIProcessingEnabled: () -> Bool
     private let setAIProcessingEnabled: (Bool) -> Void
-    private let setAIModels: ([AIModelDescriptor]) -> Void
     private let persistRemoteProviders: () -> Void
     private let appendDiagnostic: (String) -> Void
     private let appendAudit: (String) -> Void
@@ -36,7 +38,6 @@ final class AIProviderController {
         setSelectedAIModelID: @escaping (String?) -> Void,
         currentAIProcessingEnabled: @escaping () -> Bool,
         setAIProcessingEnabled: @escaping (Bool) -> Void,
-        setAIModels: @escaping ([AIModelDescriptor]) -> Void,
         persistRemoteProviders: @escaping () -> Void,
         appendDiagnostic: @escaping (String) -> Void,
         appendAudit: @escaping (String) -> Void
@@ -53,7 +54,6 @@ final class AIProviderController {
         self.setSelectedAIModelID = setSelectedAIModelID
         self.currentAIProcessingEnabled = currentAIProcessingEnabled
         self.setAIProcessingEnabled = setAIProcessingEnabled
-        self.setAIModels = setAIModels
         self.persistRemoteProviders = persistRemoteProviders
         self.appendDiagnostic = appendDiagnostic
         self.appendAudit = appendAudit
@@ -213,7 +213,7 @@ final class AIProviderController {
         aiProcessingService = AIProcessingService(providers: makeAIProviders())
         dictationRuntime.setAIProcessingService(aiProcessingService)
         let catalog = aiProcessingService.catalog()
-        setAIModels(catalog.allModels)
+        aiModels = catalog.allModels
         let fallbackModelID =
             catalog.availableModels.first?.id
             ?? catalog.allModels.first?.id

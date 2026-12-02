@@ -204,6 +204,20 @@ final class AppShellCharacterizationTests: XCTestCase {
         withExtendedLifetime(operationObservation) {}
     }
 
+    func testAIModelProjectionForwardsControllerPublication() async {
+        let state = makeState()
+        let controller = state.aiProviderController
+        let catalogUpdate = expectation(description: "MacAppState forwards AI model catalog publication")
+        catalogUpdate.assertForOverFulfill = false
+        let observation = state.objectWillChange.sink { _ in catalogUpdate.fulfill() }
+
+        controller.rebuildAIProcessingStack(reason: "characterization")
+
+        XCTAssertEqual(state.aiModels.map(\.id), controller.aiModels.map(\.id))
+        await fulfillment(of: [catalogUpdate], timeout: 1)
+        withExtendedLifetime(observation) {}
+    }
+
     func testDefaultRuntimeCompositionUsesDistinctJobPersistenceAdapter() {
         let storageRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("runtime-composition-\(UUID().uuidString)", isDirectory: true)

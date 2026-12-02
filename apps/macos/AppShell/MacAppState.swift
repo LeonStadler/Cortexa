@@ -449,7 +449,9 @@ final class MacAppState: ObservableObject {
     var reprocessingDictationID: UUID? {
         recoverableDictationsCoordinator.reprocessingDictationID
     }
-    @Published private(set) var aiModels: [AIModelDescriptor] = []
+    var aiModels: [AIModelDescriptor] {
+        aiProviderController.aiModels
+    }
     var voiceProviders: [VoiceProviderDescriptor] {
         speechModelController.voiceProviders
     }
@@ -502,6 +504,7 @@ final class MacAppState: ObservableObject {
     private let appConfiguration: MacAppConfiguration
     private var permissionCoordinatorObservation: AnyCancellable?
     private var recoverableDictationsCoordinatorObservation: AnyCancellable?
+    private var aiProviderControllerObservation: AnyCancellable?
     private var speechModelControllerObservation: AnyCancellable?
 
     private lazy var permissionCoordinator = PermissionCoordinator(
@@ -783,9 +786,6 @@ final class MacAppState: ObservableObject {
         },
         setAIProcessingEnabled: { [weak self] isEnabled in
             self?.aiProcessingEnabled = isEnabled
-        },
-        setAIModels: { [weak self] models in
-            self?.aiModels = models
         },
         persistRemoteProviders: { [weak self] in
             self?.persistRemoteProviders()
@@ -1101,6 +1101,11 @@ final class MacAppState: ObservableObject {
                     self?.objectWillChange.send()
                 }
             }
+        aiProviderControllerObservation = aiProviderController.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.objectWillChange.send()
+            }
+        }
         speechModelControllerObservation = speechModelController.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
                 self?.objectWillChange.send()

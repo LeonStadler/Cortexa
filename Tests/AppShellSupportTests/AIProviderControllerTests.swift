@@ -84,9 +84,9 @@ final class AIProviderControllerTests: XCTestCase {
 
         controller.selectedAIModelDidChange()
 
-        XCTAssertFalse(state.aiModels.isEmpty)
+        XCTAssertFalse(controller.aiModels.isEmpty)
         XCTAssertNotEqual(state.selectedAIModelID, "missing-model")
-        XCTAssertTrue(state.aiModels.contains(where: { $0.id == state.selectedAIModelID }))
+        XCTAssertTrue(controller.aiModels.contains(where: { $0.id == state.selectedAIModelID }))
     }
 
     func testSelectedAIModelRefreshKeepsExistingSelectionWhenItIsStillAvailable() {
@@ -101,7 +101,7 @@ final class AIProviderControllerTests: XCTestCase {
         controller.selectedAIModelDidChange()
 
         XCTAssertEqual(state.selectedAIModelID, initialSelection)
-        XCTAssertTrue(state.aiModels.contains(where: { $0.id == state.selectedAIModelID }))
+        XCTAssertTrue(controller.aiModels.contains(where: { $0.id == state.selectedAIModelID }))
     }
 
     func testRemoteProviderCatalogStillRequiresAStoredKeyWithoutLoadingItsValue() {
@@ -115,13 +115,13 @@ final class AIProviderControllerTests: XCTestCase {
 
         controller.selectedAIModelDidChange()
 
-        XCTAssertFalse(state.aiModels.contains(where: { $0.providerID == provider.id }))
+        XCTAssertFalse(controller.aiModels.contains(where: { $0.providerID == provider.id }))
         XCTAssertTrue(secretStore.loadCalls.isEmpty)
 
         secretStore.keys[provider.id] = "stored-key"
         controller.selectedAIModelDidChange()
 
-        XCTAssertTrue(state.aiModels.contains(where: { $0.providerID == provider.id }))
+        XCTAssertTrue(controller.aiModels.contains(where: { $0.providerID == provider.id }))
         XCTAssertTrue(secretStore.loadCalls.isEmpty)
     }
 
@@ -143,7 +143,6 @@ final class AIProviderControllerTests: XCTestCase {
             setSelectedAIModelID: { state.selectedAIModelID = $0 },
             currentAIProcessingEnabled: { state.aiProcessingEnabled },
             setAIProcessingEnabled: { state.aiProcessingEnabled = $0 },
-            setAIModels: { state.aiModels = $0 },
             persistRemoteProviders: { state.persistCallCount += 1 },
             appendDiagnostic: { state.diagnostics.append($0) },
             appendAudit: { state.auditLines.append($0) }
@@ -157,7 +156,6 @@ private final class AIProviderControllerState {
     var remoteProviderAPIKeyDraft = ""
     var selectedAIModelID: String?
     var aiProcessingEnabled = false
-    var aiModels: [AIModelDescriptor] = []
     var persistCallCount = 0
     var diagnostics: [String] = []
     var auditLines: [String] = []
