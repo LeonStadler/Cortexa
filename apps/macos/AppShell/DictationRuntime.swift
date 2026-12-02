@@ -462,6 +462,29 @@ final class DictationRuntime: @unchecked Sendable {
                     }))
         }
     }
+    private let dictationLivePatchDeliveryCoordinatorStore =
+        SynchronizedLazyValue<DictationLivePatchDeliveryCoordinator>()
+    private var dictationLivePatchDeliveryCoordinator: DictationLivePatchDeliveryCoordinator {
+        dictationLivePatchDeliveryCoordinatorStore.value {
+            DictationLivePatchDeliveryCoordinator(
+                insertionQueue: insertionQueue,
+                operations: DictationLivePatchDeliveryOperations(
+                    currentAdmissionSnapshot: { [weak self] in
+                        guard let self else { return nil }
+                        return self.withSessionLock {
+                            let session = self.sessionState.snapshot()
+                            return DictationLivePatchAdmissionSnapshot(
+                                generation: self.liveInsertionGeneration,
+                                transcriptVersion: self.liveTranscriptUpdateCoordinator.currentVersion,
+                                isRunning: self.isRunning(state: session.state),
+                                isStreaming: self.runningMode(session.mode) == .streaming)
+                        }
+                    },
+                    insertPatch: { [weak self] patch in
+                        self?.insertLivePatch(patch)
+                    }))
+        }
+    }
     private let textProcessor = DictationTextProcessor()
     private let reprocessingCoordinatorStore = SynchronizedLazyValue<DictationReprocessingCoordinator>()
     private var reprocessingCoordinator: DictationReprocessingCoordinator {
@@ -1794,27 +1817,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func enqueueLivePatchInsertion(_ result: LiveInsertionResult) async {
-        await withCheckedContinuation { continuation in
-            insertionQueue.async { [weak self] in
-                guard let self else {
-                    continuation.resume()
-                    return
-                }
-                let shouldInsert = self.withSessionLock {
-                    let session = self.sessionState.snapshot()
-                    return self.liveInsertionGeneration == result.generation
-                        && self.liveTranscriptUpdateCoordinator.currentVersion?.accepts(result) == true
-                        && self.isRunning(state: session.state)
-                        && self.runningMode(session.mode) == .streaming
-                }
-                guard shouldInsert else {
-                    continuation.resume()
-                    return
-                }
-                self.insertLivePatch(result.text)
-                continuation.resume()
-            }
-        }
+        await dictationLivePatchDeliveryCoordinator.deliver(result)
     }
 
     private func insertLivePatch(_ patchText: String) {
