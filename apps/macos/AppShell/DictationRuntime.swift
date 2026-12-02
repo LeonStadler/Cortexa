@@ -770,8 +770,23 @@ final class DictationRuntime: @unchecked Sendable {
             finishJournal: { [weak self] sessionID in
                 self?.finishJournalAndClearSession(sessionID: sessionID)
             },
-            handleCancellation: { [weak self] sessionID in
-                await self?.handleStartCancellation(sessionID: sessionID)
+            sessionIsCurrent: { [weak self] sessionID in
+                self?.sessionState.snapshot().sessionID == sessionID
+            },
+            stopAudioCapture: { [weak self] in
+                guard let self else { throw CancellationError() }
+                try self.stopAudioCapture()
+            },
+            markInterrupted: { [weak self] sessionID in
+                guard let self else { throw CancellationError() }
+                try self.updateDurableState(
+                    sessionID: sessionID,
+                    jobState: .interrupted,
+                    attemptState: .interrupted,
+                    failureMessage: nil)
+            },
+            cleanupSession: { [weak self] sessionID in
+                await self?.cleanupSession(sessionID: sessionID) ?? false
             },
             abortStart: { [weak self] sessionID, reason in
                 await self?.abortSession(reason: reason, requiredActiveSession: sessionID)
@@ -1588,30 +1603,6 @@ final class DictationRuntime: @unchecked Sendable {
             ? ", translated to English" : ""
         publishDiagnostic(
             "Recording (\(modeText), \(attempt.options.language.displayName)\(translationText))")
-    }
-
-    private func handleStartCancellation(sessionID: UUID) async {
-        guard sessionState.snapshot().sessionID == sessionID else {
-            finishJournalAndClearSession(sessionID: sessionID)
-            return
-        }
-        do {
-            try stopAudioCapture()
-        } catch {
-            publishDiagnostic(
-                "Audioaufnahme konnte beim Abbruch nicht vollständig abgeschlossen werden: \(error.localizedDescription)")
-        }
-        do {
-            try updateDurableState(
-                sessionID: sessionID,
-                jobState: .interrupted,
-                attemptState: .interrupted,
-                failureMessage: nil)
-        } catch {
-            publishDiagnostic("Abbruchstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
-        }
-        await cleanupSession(sessionID: sessionID)
-        finishJournalAndClearSession(sessionID: sessionID)
     }
 
     func start(options: DictationStartOptions) async {

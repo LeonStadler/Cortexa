@@ -25,7 +25,10 @@ struct DictationSessionStartTaskOperations {
     let markRecordingStarted: (UUID) -> Bool
     let publishRecordingStarted: (EffectiveDictationAttempt) -> Void
     let finishJournal: (UUID) -> Void
-    let handleCancellation: (UUID) async -> Void
+    let sessionIsCurrent: (UUID) -> Bool
+    let stopAudioCapture: () throws -> Void
+    let markInterrupted: (UUID) throws -> Void
+    let cleanupSession: (UUID) async -> Bool
     let abortStart: (UUID, String) async -> Void
 }
 
@@ -112,7 +115,7 @@ struct DictationSessionStartCoordinator {
             guard taskOperations.markRecordingStarted(sessionID) else { throw CancellationError() }
             taskOperations.publishRecordingStarted(attempt)
         } catch is CancellationError {
-            await taskOperations.handleCancellation(sessionID)
+            await handleCancellation(sessionID, taskOperations: taskOperations)
         } catch {
             await taskOperations.abortStart(
                 sessionID,
@@ -125,5 +128,30 @@ struct DictationSessionStartCoordinator {
         taskOperations: DictationSessionStartTaskOperations
     ) -> Bool {
         !Task.isCancelled && taskOperations.sessionAcceptsStartTask(sessionID)
+    }
+
+    private func handleCancellation(
+        _ sessionID: UUID,
+        taskOperations: DictationSessionStartTaskOperations
+    ) async {
+        guard taskOperations.sessionIsCurrent(sessionID) else {
+            taskOperations.finishJournal(sessionID)
+            return
+        }
+
+        do {
+            try taskOperations.stopAudioCapture()
+        } catch {
+            taskOperations.publishDiagnostic(
+                "Audioaufnahme konnte beim Abbruch nicht vollständig abgeschlossen werden: \(error.localizedDescription)")
+        }
+        do {
+            try taskOperations.markInterrupted(sessionID)
+        } catch {
+            taskOperations.publishDiagnostic(
+                "Abbruchstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
+        }
+        _ = await taskOperations.cleanupSession(sessionID)
+        taskOperations.finishJournal(sessionID)
     }
 }

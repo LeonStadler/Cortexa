@@ -227,7 +227,10 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
                     steps.append("publish-recording")
                 },
                 finishJournal: { _ in steps.append("finish-journal") },
-                handleCancellation: { _ in steps.append("cancel") },
+                sessionIsCurrent: { _ in true },
+                stopAudioCapture: {},
+                markInterrupted: { _ in },
+                cleanupSession: { _ in true },
                 abortStart: { _, _ in steps.append("abort") }))
 
         XCTAssertEqual(steps.snapshot(), [
@@ -257,6 +260,130 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
             "recording-transition",
             "publish-recording"
         ])
+    }
+
+    func testStartCancellationStopsAudioPersistsInterruptionCleansAndFinishesJournalInOrder() async {
+        let steps = LockedStartSteps()
+
+        await runStartTaskUntilCancellation(
+            steps: steps,
+            sessionIsCurrent: true,
+            stopAudioCapture: { steps.append("stop-audio") },
+            markInterrupted: { _ in steps.append("mark-interrupted") },
+            cleanupSession: { _ in
+                steps.append("cleanup")
+                return true
+            })
+
+        XCTAssertEqual(steps.snapshot().suffix(6), [
+            "prepare-speech",
+            "check-current",
+            "stop-audio",
+            "mark-interrupted",
+            "cleanup",
+            "finish-journal"
+        ])
+    }
+
+    func testStaleStartCancellationOnlyFinishesItsJournal() async {
+        let steps = LockedStartSteps()
+
+        await runStartTaskUntilCancellation(
+            steps: steps,
+            sessionIsCurrent: false,
+            stopAudioCapture: { steps.append("stop-audio") },
+            markInterrupted: { _ in steps.append("mark-interrupted") },
+            cleanupSession: { _ in
+                steps.append("cleanup")
+                return true
+            })
+
+        XCTAssertEqual(steps.snapshot().suffix(3), [
+            "prepare-speech",
+            "check-current",
+            "finish-journal"
+        ])
+    }
+
+    func testStartCancellationContinuesCleanupAfterCaptureAndPersistenceErrors() async {
+        let steps = LockedStartSteps()
+
+        await runStartTaskUntilCancellation(
+            steps: steps,
+            sessionIsCurrent: true,
+            stopAudioCapture: {
+                steps.append("stop-audio")
+                throw StartCancellationTestFailure.capture
+            },
+            markInterrupted: { _ in
+                steps.append("mark-interrupted")
+                throw StartCancellationTestFailure.persistence
+            },
+            cleanupSession: { _ in
+                steps.append("cleanup")
+                return false
+            })
+
+        XCTAssertEqual(steps.snapshot().suffix(8), [
+            "prepare-speech",
+            "check-current",
+            "stop-audio",
+            "diagnostic:Audioaufnahme konnte beim Abbruch nicht vollständig abgeschlossen werden: capture-error",
+            "mark-interrupted",
+            "diagnostic:Abbruchstatus konnte nicht gespeichert werden: persistence-error",
+            "cleanup",
+            "finish-journal"
+        ])
+    }
+
+    private func runStartTaskUntilCancellation(
+        steps: LockedStartSteps,
+        sessionIsCurrent: Bool,
+        stopAudioCapture: @escaping () throws -> Void,
+        markInterrupted: @escaping (UUID) throws -> Void,
+        cleanupSession: @escaping (UUID) async -> Bool
+    ) async {
+        let sessionID = UUID()
+        let options = makeOptions(muteMusicWhileDictating: false)
+        let coordinator = DictationSessionStartCoordinator(
+            operations: DictationSessionStartOperations(
+                beginDurableJob: { _ in },
+                ensureStartTaskActive: { _ in },
+                prepareStreamingTranscription: {},
+                prepareAudioCapture: {},
+                mutePlayback: {},
+                startAudioCapture: { _ in }))
+
+        await coordinator.runStartTask(
+            sessionID: sessionID,
+            options: options,
+            reprocessTask: nil,
+            taskOperations: DictationSessionStartTaskOperations(
+                sessionAcceptsStartTask: { _ in true },
+                waitForJournalFinish: {},
+                requestMicrophonePermission: { true },
+                finishPermissionInteraction: {},
+                publishDebug: { _ in },
+                publishDiagnostic: { message in steps.append("diagnostic:\(message)") },
+                handleMicrophoneDenied: { _ in XCTFail("Microphone must be available.") },
+                requestAccessibilityPermission: { _ in true },
+                prepareSpeechSession: { _, _, _ in
+                    steps.append("prepare-speech")
+                    throw CancellationError()
+                },
+                prepareTextTarget: { _, _, _ in },
+                prepareRuntimeSession: { _ in },
+                markRecordingStarted: { _ in XCTFail("Cancelled preparation cannot record."); return false },
+                publishRecordingStarted: { _ in XCTFail("Cancelled preparation cannot publish recording.") },
+                finishJournal: { _ in steps.append("finish-journal") },
+                sessionIsCurrent: { _ in
+                    steps.append("check-current")
+                    return sessionIsCurrent
+                },
+                stopAudioCapture: stopAudioCapture,
+                markInterrupted: markInterrupted,
+                cleanupSession: cleanupSession,
+                abortStart: { _, _ in XCTFail("Cancellation must not use failure abort.") }))
     }
 
     private func makeOptions(muteMusicWhileDictating: Bool) -> DictationStartOptions {
@@ -345,6 +472,18 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
                 didPrepareEngine: true),
             modelRevision: nil,
             aiModel: nil)
+    }
+}
+
+private enum StartCancellationTestFailure: LocalizedError {
+    case capture
+    case persistence
+
+    var errorDescription: String? {
+        switch self {
+        case .capture: "capture-error"
+        case .persistence: "persistence-error"
+        }
     }
 }
 
