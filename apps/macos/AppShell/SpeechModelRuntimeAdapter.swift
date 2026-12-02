@@ -1,17 +1,25 @@
 import ASRCore
 import Foundation
 
-/// A resolved model artifact and configuration, ready for shared engine preparation.
-struct SpeechEnginePreparation {
-    let resolution: SpeechRuntimeConfigurationResolution
-    let modelURL: URL
+/// Mode-independent model identity and exact artifact selected by a runtime adapter.
+struct SpeechModelRuntimeResolution {
+    let sessionID: UUID
+    let options: DictationStartOptions
+    let artifact: SpeechModelArtifactResolution
+    let configurationPolicy: SpeechRuntimeConfigurationPolicy
     let usesManagedRuntime: Bool
     let onPreparation: () -> Void
 }
 
+/// Same authoritative model facts whether engine configuration loaded or reused the engine.
+struct SpeechEngineConfigurationResult {
+    let resolvedModel: SpeechModelRuntimeResolution
+    let asrConfiguration: ASRConfig
+    let didPrepareEngine: Bool
+}
+
 struct SpeechModelRuntimeAdapterRequest {
     let options: DictationStartOptions
-    let runtimeMode: DictationMode
     let sessionID: UUID
     let requestedModel: VoiceModelDescriptor?
 }
@@ -21,7 +29,7 @@ struct SpeechModelRuntimeAdapterRequest {
 protocol SpeechModelRuntimeAdapting {
     func resolve(
         _ request: SpeechModelRuntimeAdapterRequest
-    ) async throws -> SpeechEnginePreparation
+    ) async throws -> SpeechModelRuntimeResolution
 }
 
 protocol WhisperCLIRuntimePreparing {
@@ -32,7 +40,7 @@ protocol WhisperCLIRuntimePreparing {
 protocol InstalledNemoSpeechModelRuntimeAdapting: SpeechModelRuntimeAdapting {
     func resolveIfInstalled(
         _ request: SpeechModelRuntimeAdapterRequest
-    ) throws -> SpeechEnginePreparation?
+    ) throws -> SpeechModelRuntimeResolution?
 }
 
 /// Explicit runtime registry. Every runtime case is deliberately mapped so newly added cases
@@ -43,6 +51,7 @@ struct SpeechModelRuntimeAdapterRegistry {
     private let fluid: any SpeechModelRuntimeAdapting
     private let nemo: any InstalledNemoSpeechModelRuntimeAdapting
     private let whisperCLI: any SpeechModelRuntimeAdapting & WhisperCLIRuntimePreparing
+    private let configurationResolver: SpeechRuntimeConfigurationResolver
 
     init(
         configurationResolver: SpeechRuntimeConfigurationResolver,
@@ -53,6 +62,7 @@ struct SpeechModelRuntimeAdapterRegistry {
         publishDiagnostic: @escaping @Sendable (String) -> Void,
         publishDebug: @escaping @Sendable (String) -> Void
     ) {
+        self.configurationResolver = configurationResolver
         fluid = FluidSpeechModelRuntimeAdapter(
             configurationResolver: configurationResolver,
             artifactLocator: artifactLocator,
@@ -60,7 +70,7 @@ struct SpeechModelRuntimeAdapterRegistry {
             publishDiagnostic: publishDiagnostic)
         nemo = InstalledNemoSpeechModelRuntimeAdapter(
             configurationResolver: configurationResolver,
-            installedModelURLProvider: installedNemoModelURLProvider)
+            artifactLocator: artifactLocator)
         whisperCLI = WhisperCLISpeechModelRuntimeAdapter(
             configurationResolver: configurationResolver,
             artifactLocator: artifactLocator,
@@ -72,7 +82,7 @@ struct SpeechModelRuntimeAdapterRegistry {
 
     func resolve(
         _ request: SpeechModelRuntimeAdapterRequest
-    ) async throws -> SpeechEnginePreparation {
+    ) async throws -> SpeechModelRuntimeResolution {
         switch request.requestedModel?.runtime {
         case .fluidAudio:
             return try await fluid.resolve(request)
@@ -84,6 +94,19 @@ struct SpeechModelRuntimeAdapterRegistry {
         case .whisperCpp, .unsupported, .unregistered, nil:
             return try await whisperCLI.resolve(request)
         }
+    }
+
+    func configure(
+        resolvedModel: SpeechModelRuntimeResolution,
+        runtimeMode: DictationMode
+    ) -> SpeechRuntimeConfigurationResolution {
+        configurationResolver.configure(
+            selection: SpeechRuntimeModelSelection(
+                modelDescriptor: resolvedModel.artifact.modelDescriptor,
+                modelFileName: resolvedModel.artifact.modelFileName),
+                options: resolvedModel.options,
+            runtimeMode: runtimeMode,
+            policy: resolvedModel.configurationPolicy)
     }
 
     func prepareInstalledRuntime() async throws -> InstalledWhisperRuntime {
@@ -99,17 +122,18 @@ private struct FluidSpeechModelRuntimeAdapter: SpeechModelRuntimeAdapting {
 
     func resolve(
         _ request: SpeechModelRuntimeAdapterRequest
-    ) async throws -> SpeechEnginePreparation {
-        let resolution = try configurationResolver.resolveManagedModel(
+    ) async throws -> SpeechModelRuntimeResolution {
+        let selection = try configurationResolver.resolveManagedModel(
             options: request.options,
-            runtimeMode: request.runtimeMode,
             expectedRuntime: .fluidAudio)
-        let modelURL = try artifactLocator.resolve(
-            for: resolution.modelDescriptor,
-            modelFileName: resolution.modelFileName)
-        return SpeechEnginePreparation(
-            resolution: resolution,
-            modelURL: modelURL,
+        let artifact = try artifactLocator.resolveArtifact(
+            for: selection.modelDescriptor,
+            modelFileName: selection.modelFileName)
+        return SpeechModelRuntimeResolution(
+            sessionID: request.sessionID,
+            options: request.options,
+            artifact: artifact,
+            configurationPolicy: .managed,
             usesManagedRuntime: true,
             onPreparation: { [publishStatus, publishDiagnostic] in
                 publishStatus(.preparingSpeechModel, request.sessionID)
@@ -121,11 +145,11 @@ private struct FluidSpeechModelRuntimeAdapter: SpeechModelRuntimeAdapting {
 
 private struct InstalledNemoSpeechModelRuntimeAdapter: InstalledNemoSpeechModelRuntimeAdapting {
     let configurationResolver: SpeechRuntimeConfigurationResolver
-    let installedModelURLProvider: SpeechModelRuntimeAdapterRegistry.InstalledNemoModelURLProvider
+    let artifactLocator: SpeechModelArtifactLocator
 
     func resolve(
         _ request: SpeechModelRuntimeAdapterRequest
-    ) async throws -> SpeechEnginePreparation {
+    ) async throws -> SpeechModelRuntimeResolution {
         guard let preparation = try resolveIfInstalled(request) else {
             throw ASREngineError.modelNotLoaded
         }
@@ -134,19 +158,31 @@ private struct InstalledNemoSpeechModelRuntimeAdapter: InstalledNemoSpeechModelR
 
     func resolveIfInstalled(
         _ request: SpeechModelRuntimeAdapterRequest
-    ) throws -> SpeechEnginePreparation? {
-        guard let fileName = request.requestedModel?.localFileName,
-              let modelURL = installedModelURLProvider(fileName),
-              FileManager.default.fileExists(atPath: modelURL.path) else {
+    ) throws -> SpeechModelRuntimeResolution? {
+        guard let requestedModel = request.requestedModel,
+              let fileName = requestedModel.localFileName else {
             return nil
         }
-        let resolution = try configurationResolver.resolveManagedModel(
+        guard let requestedArtifact = try? artifactLocator.resolveArtifact(
+            for: requestedModel,
+            modelFileName: fileName) else {
+            return nil
+        }
+        guard FileManager.default.fileExists(atPath: requestedArtifact.artifactURL.path) else {
+            return nil
+        }
+        let selection = try configurationResolver.resolveManagedModel(
             options: request.options,
-            runtimeMode: request.runtimeMode,
             expectedRuntime: .nemoSpeech)
-        return SpeechEnginePreparation(
-            resolution: resolution,
-            modelURL: modelURL,
+        let artifact = SpeechModelArtifactResolution(
+            modelDescriptor: selection.modelDescriptor,
+            modelFileName: selection.modelFileName,
+            artifactURL: requestedArtifact.artifactURL)
+        return SpeechModelRuntimeResolution(
+            sessionID: request.sessionID,
+            options: request.options,
+            artifact: artifact,
+            configurationPolicy: .managed,
             usesManagedRuntime: true,
             onPreparation: {})
     }
@@ -169,7 +205,7 @@ private struct WhisperCLISpeechModelRuntimeAdapter: SpeechModelRuntimeAdapting, 
 
     func resolve(
         _ request: SpeechModelRuntimeAdapterRequest
-    ) async throws -> SpeechEnginePreparation {
+    ) async throws -> SpeechModelRuntimeResolution {
         let runtime = try await prepareInstalledRuntime()
 
         var availableModelFiles = try installedWhisperModelFileNames(
@@ -179,18 +215,19 @@ private struct WhisperCLISpeechModelRuntimeAdapter: SpeechModelRuntimeAdapting, 
             FileManager.default.fileExists(atPath: parakeetModel.path) {
             availableModelFiles.insert(parakeetModel.lastPathComponent)
         }
-        let resolution = try configurationResolver.resolve(
+        let selection = try configurationResolver.resolve(
             options: request.options,
-            runtimeMode: request.runtimeMode,
             runtime: runtime,
             availableModelFiles: availableModelFiles)
-        let modelURL = try artifactLocator.resolve(
-            for: resolution.modelDescriptor,
-            modelFileName: resolution.modelFileName,
+        let artifact = try artifactLocator.resolveArtifact(
+            for: selection.modelDescriptor,
+            modelFileName: selection.modelFileName,
             whisperModelsDirectoryURL: runtime.modelsDirectoryURL)
-        return SpeechEnginePreparation(
-            resolution: resolution,
-            modelURL: modelURL,
+        return SpeechModelRuntimeResolution(
+            sessionID: request.sessionID,
+            options: request.options,
+            artifact: artifact,
+            configurationPolicy: .whisperCLI,
             usesManagedRuntime: false,
             onPreparation: {})
     }

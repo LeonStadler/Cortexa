@@ -12,6 +12,13 @@ enum SpeechModelArtifactLocatorError: LocalizedError {
     }
 }
 
+/// The catalog descriptor and exact artifact URL selected for an ASR model request.
+struct SpeechModelArtifactResolution: Equatable {
+    let modelDescriptor: VoiceModelDescriptor
+    let modelFileName: String
+    let artifactURL: URL
+}
+
 struct SpeechModelArtifactLocator {
     typealias WhisperModelsDirectoryProvider = () throws -> URL
     typealias ManagedModelURLProvider = (String) throws -> URL
@@ -46,14 +53,36 @@ struct SpeechModelArtifactLocator {
     }
 
     func resolve(for descriptor: VoiceModelDescriptor, modelFileName: String?) throws -> URL {
-        try resolve(
+        try resolveArtifact(
             for: descriptor,
-            modelFileName: modelFileName,
+            modelFileName: modelFileName).artifactURL
+    }
+
+    func resolveArtifact(
+        for descriptor: VoiceModelDescriptor,
+        modelFileName: String?
+    ) throws -> SpeechModelArtifactResolution {
+        let resolvedFileName = try requiredModelFileName(
+            for: descriptor,
+            modelFileName: modelFileName)
+        let artifactURL = try resolve(
+            for: descriptor,
+            modelFileName: resolvedFileName,
             whisperModelsDirectoryURLProvider: whisperModelsDirectoryProvider)
+        return SpeechModelArtifactResolution(
+            modelDescriptor: descriptor,
+            modelFileName: resolvedFileName,
+            artifactURL: artifactURL)
     }
 
     func installedRevision(for descriptor: VoiceModelDescriptor) throws -> String? {
-        let artifactURL = try resolve(for: descriptor)
+        try installedRevision(for: resolveArtifact(
+            for: descriptor,
+            modelFileName: descriptor.localFileName))
+    }
+
+    func installedRevision(for artifact: SpeechModelArtifactResolution) throws -> String? {
+        let descriptor = artifact.modelDescriptor
         let isDirectory: Bool
         switch descriptor.runtime {
         case .fluidAudio:
@@ -66,7 +95,7 @@ struct SpeechModelArtifactLocator {
         return try VoiceModelArtifactProvenanceStore.read(
             for: descriptor.id,
             runtimeID: descriptor.runtimeID ?? runtimeIdentifier(for: descriptor.runtime),
-            artifactURL: artifactURL,
+            artifactURL: artifact.artifactURL,
             isDirectory: isDirectory)?.snapshotRevision
     }
 
@@ -75,10 +104,49 @@ struct SpeechModelArtifactLocator {
         modelFileName: String?,
         whisperModelsDirectoryURL: URL
     ) throws -> URL {
-        try resolve(
+        try resolveArtifact(
             for: descriptor,
             modelFileName: modelFileName,
+            whisperModelsDirectoryURL: whisperModelsDirectoryURL).artifactURL
+    }
+
+    func resolveArtifact(
+        for descriptor: VoiceModelDescriptor,
+        modelFileName: String?,
+        whisperModelsDirectoryURL: URL
+    ) throws -> SpeechModelArtifactResolution {
+        let resolvedFileName = try requiredModelFileName(
+            for: descriptor,
+            modelFileName: modelFileName)
+        let artifactURL = try resolve(
+            for: descriptor,
+            modelFileName: resolvedFileName,
             whisperModelsDirectoryURLProvider: { whisperModelsDirectoryURL })
+        return SpeechModelArtifactResolution(
+            modelDescriptor: descriptor,
+            modelFileName: resolvedFileName,
+            artifactURL: artifactURL)
+    }
+
+    private func requiredModelFileName(
+        for descriptor: VoiceModelDescriptor,
+        modelFileName: String?
+    ) throws -> String {
+        switch descriptor.runtime {
+        case .fluidAudio:
+            return modelFileName ?? descriptor.id
+        case .whisperCpp, .nemoSpeech:
+            guard let modelFileName, !modelFileName.isEmpty else {
+                throw SpeechModelArtifactLocatorError.missingModelFileName(modelID: descriptor.id)
+            }
+            return modelFileName
+        case .unsupported(let runtimeID):
+            throw ASREngineError.backendUnavailable(
+                "Das Speech-Runtime \(runtimeID) für Modell \(descriptor.id) wird nicht unterstützt.")
+        case .unregistered:
+            throw ASREngineError.backendUnavailable(
+                "Für Speech-Modell \(descriptor.id) ist keine lokale Runtime registriert.")
+        }
     }
 
     private func resolve(

@@ -2,10 +2,22 @@ import ASRCore
 import CapabilityCore
 import SessionCore
 
-struct SpeechRuntimeConfigurationResolution {
+struct SpeechRuntimeModelSelection: Equatable {
     let modelDescriptor: VoiceModelDescriptor
     let modelFileName: String
+}
+
+enum SpeechRuntimeConfigurationPolicy {
+    case managed
+    case whisperCLI
+}
+
+struct SpeechRuntimeConfigurationResolution {
+    let modelSelection: SpeechRuntimeModelSelection
     let asrConfiguration: ASRConfig
+
+    var modelDescriptor: VoiceModelDescriptor { modelSelection.modelDescriptor }
+    var modelFileName: String { modelSelection.modelFileName }
 }
 
 struct SpeechRuntimeConfigurationResolver {
@@ -13,6 +25,17 @@ struct SpeechRuntimeConfigurationResolver {
 
     init(capabilityProfiler: CapabilityProfiler) {
         self.capabilityProfiler = capabilityProfiler
+    }
+
+    func effectiveMode(
+        requestedMode: DictationMode,
+        model: VoiceModelDescriptor,
+        accessibilityGranted: Bool
+    ) -> DictationMode {
+        guard accessibilityGranted, model.supportsLiveTranscription else {
+            return .finalize
+        }
+        return requestedMode
     }
 
     func bootstrapConfiguration(modelID: String, threadCount: Int) -> ASRConfig {
@@ -29,15 +52,70 @@ struct SpeechRuntimeConfigurationResolver {
 
     func resolve(
         options: DictationStartOptions,
-        runtimeMode: DictationMode,
         runtime: InstalledWhisperRuntime,
         availableModelFiles: Set<String>
-    ) throws -> SpeechRuntimeConfigurationResolution {
+    ) throws -> SpeechRuntimeModelSelection {
         let modelDescriptor = selectedVoiceModelDescriptor(
             for: options,
             runtime: runtime,
             availableModelFiles: availableModelFiles)
         let modelFileName = modelDescriptor.localFileName ?? runtime.defaultModelFileName
+        return SpeechRuntimeModelSelection(
+            modelDescriptor: modelDescriptor,
+            modelFileName: modelFileName)
+    }
+
+    func resolveManagedModel(
+        options: DictationStartOptions,
+        expectedRuntime: VoiceModelRuntime
+    ) throws -> SpeechRuntimeModelSelection {
+        guard let descriptor = LocalVoiceModelCatalog.model(
+            id: options.selectedVoiceModelID,
+            includeParakeet: true),
+            descriptor.runtime == expectedRuntime,
+            let modelFileName = descriptor.localFileName
+        else {
+            throw ASREngineError.modelNotLoaded
+        }
+        guard model(descriptor, supports: options.language) else {
+            throw ASREngineError.backendUnavailable(
+                "Choose a supported language or explicitly select another installed model.")
+        }
+        return SpeechRuntimeModelSelection(
+            modelDescriptor: descriptor,
+            modelFileName: modelFileName)
+    }
+
+    func configure(
+        selection: SpeechRuntimeModelSelection,
+        options: DictationStartOptions,
+        runtimeMode: DictationMode,
+        policy: SpeechRuntimeConfigurationPolicy
+    ) -> SpeechRuntimeConfigurationResolution {
+        let asrConfiguration: ASRConfig
+        switch policy {
+        case .managed:
+            asrConfiguration = managedConfiguration(
+                selection: selection,
+                options: options,
+                runtimeMode: runtimeMode)
+        case .whisperCLI:
+            asrConfiguration = whisperCLIConfiguration(
+                selection: selection,
+                options: options,
+                runtimeMode: runtimeMode)
+        }
+        return SpeechRuntimeConfigurationResolution(
+            modelSelection: selection,
+            asrConfiguration: asrConfiguration)
+    }
+
+    private func whisperCLIConfiguration(
+        selection: SpeechRuntimeModelSelection,
+        options: DictationStartOptions,
+        runtimeMode: DictationMode
+    ) -> ASRConfig {
+        let modelDescriptor = selection.modelDescriptor
         let enginePreset = selectEnginePreset(
             options: options,
             runtimeMode: runtimeMode)
@@ -59,30 +137,15 @@ struct SpeechRuntimeConfigurationResolver {
             threadCount: enginePreset.threadCount,
             beamSize: enginePreset.beamSize,
             chunkMilliseconds: enginePreset.chunkMilliseconds)
-        return SpeechRuntimeConfigurationResolution(
-            modelDescriptor: modelDescriptor,
-            modelFileName: modelFileName,
-            asrConfiguration: asrConfiguration)
+        return asrConfiguration
     }
 
-    func resolveManagedModel(
+    private func managedConfiguration(
+        selection: SpeechRuntimeModelSelection,
         options: DictationStartOptions,
-        runtimeMode: DictationMode,
-        expectedRuntime: VoiceModelRuntime
-    ) throws -> SpeechRuntimeConfigurationResolution {
-        guard let descriptor = LocalVoiceModelCatalog.model(
-            id: options.selectedVoiceModelID,
-            includeParakeet: true),
-            descriptor.runtime == expectedRuntime,
-            let modelFileName = descriptor.localFileName
-        else {
-            throw ASREngineError.modelNotLoaded
-        }
-        guard model(descriptor, supports: options.language) else {
-            throw ASREngineError.backendUnavailable(
-                "Choose a supported language or explicitly select another installed model.")
-        }
-
+        runtimeMode: DictationMode
+    ) -> ASRConfig {
+        let descriptor = selection.modelDescriptor
         let effectiveOptions = SpeechRuntimeOptionProjection.resolve(
             for: descriptor,
             translationOutput: options.translationOutput,
@@ -93,10 +156,7 @@ struct SpeechRuntimeConfigurationResolver {
             translationMode: effectiveOptions.translationMode,
             modelID: descriptor.id,
             latencyProfile: runtimeMode == .streaming ? .streaming : .quality)
-        return SpeechRuntimeConfigurationResolution(
-            modelDescriptor: descriptor,
-            modelFileName: modelFileName,
-            asrConfiguration: configuration)
+        return configuration
     }
 
     func makeStreamingCommitStabilizer(

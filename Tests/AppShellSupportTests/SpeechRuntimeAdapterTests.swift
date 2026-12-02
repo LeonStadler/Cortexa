@@ -7,7 +7,39 @@ import XCTest
 @testable import AppShellSupport
 
 final class SpeechRuntimeAdapterTests: XCTestCase {
-    func testFluidAdapterResolvesManagedConfigurationAndNativeArtifact() async throws {
+    func testInstalledRevisionReadsTheAlreadyResolvedArtifactURL() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let modelURL = root.appendingPathComponent("ggml-base.bin")
+        try Data().write(to: modelURL)
+        let descriptor = try XCTUnwrap(
+            LocalVoiceModelCatalog.model(id: LocalVoiceModelCatalog.defaultModelID))
+        let locator = SpeechModelArtifactLocator(
+            whisperModelsDirectoryProvider: { XCTFail("The supplied model directory should be used."); return root },
+            parakeetModelURLProvider: { _ in XCTFail("NeMo artifact lookup must not run."); return modelURL },
+            nativeModelURLProvider: { _ in XCTFail("Fluid artifact lookup must not run."); return modelURL })
+        let resolvedArtifact = try locator.resolveArtifact(
+            for: descriptor,
+            modelFileName: modelURL.lastPathComponent,
+            whisperModelsDirectoryURL: root)
+        let provenance = VoiceModelArtifactProvenance(
+            modelID: descriptor.id,
+            runtimeID: descriptor.runtimeID ?? "whisper.cpp",
+            repository: "example/model",
+            revision: "resolved-revision",
+            runtimeVersion: nil)
+        try VoiceModelArtifactProvenanceStore.write(
+            provenance,
+            for: modelURL,
+            isDirectory: false)
+
+        XCTAssertEqual(resolvedArtifact.artifactURL, modelURL)
+        XCTAssertEqual(
+            try locator.installedRevision(for: resolvedArtifact),
+            provenance.snapshotRevision)
+    }
+
+    func testFluidAdapterResolvesManagedModelAndNativeArtifact() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let nativeModelURL = root.appendingPathComponent("fluid-model.mlmodelc")
@@ -19,13 +51,11 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
 
         let preparation = try await registry.resolve(request(
             options: makeOptions(modelID: "fermion.phonon2"),
-            runtimeMode: .streaming,
             requestedModelID: "fermion.phonon2"))
 
-        XCTAssertEqual(preparation.resolution.modelDescriptor.runtime, .fluidAudio)
-        XCTAssertEqual(preparation.resolution.asrConfiguration.modelID, "fermion.phonon2")
-        XCTAssertEqual(preparation.resolution.asrConfiguration.languageHint, "en")
-        XCTAssertEqual(preparation.modelURL, nativeModelURL)
+        XCTAssertEqual(preparation.artifact.modelDescriptor.runtime, .fluidAudio)
+        XCTAssertEqual(preparation.artifact.modelDescriptor.id, "fermion.phonon2")
+        XCTAssertEqual(preparation.artifact.artifactURL, nativeModelURL)
         XCTAssertTrue(preparation.usesManagedRuntime)
     }
 
@@ -42,13 +72,11 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
 
         let preparation = try await registry.resolve(request(
             options: makeOptions(modelID: "parakeet.multilingual"),
-            runtimeMode: .finalize,
             requestedModelID: "parakeet.multilingual"))
 
-        XCTAssertEqual(preparation.resolution.modelDescriptor.runtime, .nemoSpeech)
-        XCTAssertEqual(preparation.resolution.asrConfiguration.modelID, "parakeet.multilingual")
-        XCTAssertEqual(preparation.resolution.asrConfiguration.languageHint, "en")
-        XCTAssertEqual(preparation.modelURL, nemoModelURL)
+        XCTAssertEqual(preparation.artifact.modelDescriptor.runtime, .nemoSpeech)
+        XCTAssertEqual(preparation.artifact.modelDescriptor.id, "parakeet.multilingual")
+        XCTAssertEqual(preparation.artifact.artifactURL, nemoModelURL)
         XCTAssertTrue(preparation.usesManagedRuntime)
     }
 
@@ -67,13 +95,11 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
 
         let preparation = try await registry.resolve(request(
             options: makeOptions(modelID: "parakeet.multilingual"),
-            runtimeMode: .streaming,
             requestedModelID: "parakeet.multilingual"))
 
-        XCTAssertEqual(preparation.resolution.modelDescriptor.id, LocalVoiceModelCatalog.defaultModelID)
-        XCTAssertEqual(preparation.resolution.modelDescriptor.runtime, .whisperCpp)
-        XCTAssertEqual(preparation.resolution.asrConfiguration.modelID, LocalVoiceModelCatalog.defaultModelID)
-        XCTAssertEqual(preparation.modelURL, modelsDirectoryURL.appendingPathComponent("ggml-base.bin"))
+        XCTAssertEqual(preparation.artifact.modelDescriptor.id, LocalVoiceModelCatalog.defaultModelID)
+        XCTAssertEqual(preparation.artifact.modelDescriptor.runtime, .whisperCpp)
+        XCTAssertEqual(preparation.artifact.artifactURL, modelsDirectoryURL.appendingPathComponent("ggml-base.bin"))
         XCTAssertFalse(preparation.usesManagedRuntime)
     }
 
@@ -91,13 +117,11 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
 
         let preparation = try await registry.resolve(request(
             options: makeOptions(modelID: LocalVoiceModelCatalog.defaultModelID),
-            runtimeMode: .streaming,
             requestedModelID: LocalVoiceModelCatalog.defaultModelID))
 
-        XCTAssertEqual(preparation.resolution.modelDescriptor.id, LocalVoiceModelCatalog.defaultModelID)
-        XCTAssertEqual(preparation.resolution.modelDescriptor.runtime, .whisperCpp)
-        XCTAssertEqual(preparation.resolution.asrConfiguration.languageHint, "en")
-        XCTAssertEqual(preparation.modelURL, modelsDirectoryURL.appendingPathComponent("ggml-base.bin"))
+        XCTAssertEqual(preparation.artifact.modelDescriptor.id, LocalVoiceModelCatalog.defaultModelID)
+        XCTAssertEqual(preparation.artifact.modelDescriptor.runtime, .whisperCpp)
+        XCTAssertEqual(preparation.artifact.artifactURL, modelsDirectoryURL.appendingPathComponent("ggml-base.bin"))
         XCTAssertFalse(preparation.usesManagedRuntime)
     }
 
@@ -139,13 +163,12 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
         for selectedModel in [unsupportedModel, unregisteredModel] {
             let preparation = try await registry.resolve(SpeechModelRuntimeAdapterRequest(
                 options: makeOptions(modelID: selectedModel.id),
-                runtimeMode: .streaming,
                 sessionID: UUID(),
                 requestedModel: selectedModel))
 
-            XCTAssertEqual(preparation.resolution.modelDescriptor.id, LocalVoiceModelCatalog.defaultModelID)
-            XCTAssertEqual(preparation.resolution.modelDescriptor.runtime, .whisperCpp)
-            XCTAssertEqual(preparation.modelURL, modelsDirectoryURL.appendingPathComponent("ggml-base.bin"))
+            XCTAssertEqual(preparation.artifact.modelDescriptor.id, LocalVoiceModelCatalog.defaultModelID)
+            XCTAssertEqual(preparation.artifact.modelDescriptor.runtime, .whisperCpp)
+            XCTAssertEqual(preparation.artifact.artifactURL, modelsDirectoryURL.appendingPathComponent("ggml-base.bin"))
             XCTAssertFalse(preparation.usesManagedRuntime)
         }
     }
@@ -175,12 +198,10 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
 
     private func request(
         options: DictationStartOptions,
-        runtimeMode: DictationMode,
         requestedModelID: String
     ) -> SpeechModelRuntimeAdapterRequest {
         SpeechModelRuntimeAdapterRequest(
             options: options,
-            runtimeMode: runtimeMode,
             sessionID: UUID(),
             requestedModel: LocalVoiceModelCatalog.model(
                 id: requestedModelID,

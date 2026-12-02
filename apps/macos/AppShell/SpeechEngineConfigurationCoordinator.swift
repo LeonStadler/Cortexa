@@ -99,39 +99,72 @@ struct SpeechEngineConfigurationCoordinator {
         try runtimeController.unloadToDefault()
     }
 
-    func configure(
+    /// Resolves the selected or fallback model and its exact artifact without choosing an ASR mode.
+    func resolveModel(
         for options: DictationStartOptions,
-        runtimeMode: DictationMode,
         sessionID: UUID
-    ) async throws {
+    ) async throws -> SpeechModelRuntimeResolution {
         await cancelPreparationAndWait()
         try Task.checkCancellation()
 
         let requestedModel = LocalVoiceModelCatalog.model(
             id: options.selectedVoiceModelID,
             includeParakeet: true)
-        let preparation = try await runtimeAdapterRegistry.resolve(
+        let resolvedModel = try await runtimeAdapterRegistry.resolve(
             SpeechModelRuntimeAdapterRequest(
                 options: options,
-                runtimeMode: runtimeMode,
                 sessionID: sessionID,
                 requestedModel: requestedModel))
+        try Task.checkCancellation()
+        try ensureStartTaskActive(sessionID)
+        return resolvedModel
+    }
+
+    /// Applies a caller-supplied final mode to an already-resolved model and prepares or reuses it.
+    func configure(
+        resolvedModel: SpeechModelRuntimeResolution,
+        runtimeMode: DictationMode,
+        sessionID: UUID
+    ) async throws -> SpeechEngineConfigurationResult {
+        guard resolvedModel.sessionID == sessionID else {
+            throw CancellationError()
+        }
+        await cancelPreparationAndWait()
+        try Task.checkCancellation()
+        try ensureStartTaskActive(sessionID)
+        let configurationResolution = runtimeAdapterRegistry.configure(
+            resolvedModel: resolvedModel,
+            runtimeMode: runtimeMode)
 
         let didPrepare = try await prepareSpeechEngine(
-            descriptor: preparation.resolution.modelDescriptor,
-            modelURL: preparation.modelURL,
-            configuration: preparation.resolution.asrConfiguration,
+            descriptor: resolvedModel.artifact.modelDescriptor,
+            modelURL: resolvedModel.artifact.artifactURL,
+            configuration: configurationResolution.asrConfiguration,
             sessionID: sessionID,
-            onPreparation: preparation.onPreparation)
+            onPreparation: resolvedModel.onPreparation)
+        try Task.checkCancellation()
+        try ensureStartTaskActive(sessionID)
         guard didPrepare else {
-            if !preparation.usesManagedRuntime {
-                publishDebug("engine.configure.reuse model=\(preparation.modelURL.lastPathComponent)")
+            if !resolvedModel.usesManagedRuntime {
+                publishDebug("engine.configure.reuse model=\(resolvedModel.artifact.artifactURL.lastPathComponent)")
             }
-            return
+            return SpeechEngineConfigurationResult(
+                resolvedModel: resolvedModel,
+                asrConfiguration: configurationResolution.asrConfiguration,
+                didPrepareEngine: false)
         }
-        guard !preparation.usesManagedRuntime else { return }
+        guard !resolvedModel.usesManagedRuntime else {
+            return SpeechEngineConfigurationResult(
+                resolvedModel: resolvedModel,
+                asrConfiguration: configurationResolution.asrConfiguration,
+                didPrepareEngine: true)
+        }
         publishDebug(
-            "engine.configure.loaded model=\(preparation.modelURL.lastPathComponent) latency=\(preparation.resolution.asrConfiguration.latencyProfile.rawValue) threads=\(preparation.resolution.asrConfiguration.threadCount) beam=\(preparation.resolution.asrConfiguration.beamSize) chunkMs=\(preparation.resolution.asrConfiguration.chunkMilliseconds)")
+            "engine.configure.loaded model=\(resolvedModel.artifact.artifactURL.lastPathComponent) latency=\(configurationResolution.asrConfiguration.latencyProfile.rawValue) threads=\(configurationResolution.asrConfiguration.threadCount) beam=\(configurationResolution.asrConfiguration.beamSize) chunkMs=\(configurationResolution.asrConfiguration.chunkMilliseconds)")
+        return SpeechEngineConfigurationResult(
+            resolvedModel: resolvedModel,
+            asrConfiguration: configurationResolution.asrConfiguration,
+            didPrepareEngine: true)
     }
 
     private func prepareSpeechEngine(

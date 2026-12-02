@@ -2,7 +2,7 @@ import Foundation
 
 /// Fixed post-preflight start operations for one accepted dictation session.
 struct DictationSessionStartOperations {
-    let beginDurableJob: (UUID, DictationStartOptions, DictationMode) throws -> Void
+    let beginDurableJob: (EffectiveDictationAttempt) throws -> Void
     let ensureStartTaskActive: (UUID) throws -> Void
     let prepareStreamingTranscription: () throws -> Void
     let prepareAudioCapture: () async -> Void
@@ -18,20 +18,16 @@ struct DictationSessionStartCoordinator {
         self.operations = operations
     }
 
-    func start(
-        sessionID: UUID,
-        options: DictationStartOptions,
-        runtimeMode: DictationMode
-    ) async throws {
-        try operations.beginDurableJob(sessionID, options, runtimeMode)
-        try operations.ensureStartTaskActive(sessionID)
+    func start(attempt: EffectiveDictationAttempt) async throws {
+        try operations.beginDurableJob(attempt)
+        try operations.ensureStartTaskActive(attempt.sessionID)
         try operations.prepareStreamingTranscription()
-        try operations.ensureStartTaskActive(sessionID)
+        try operations.ensureStartTaskActive(attempt.sessionID)
         await operations.prepareAudioCapture()
-        if options.muteMusicWhileDictating {
+        if attempt.options.muteMusicWhileDictating {
             operations.mutePlayback()
         }
-        try operations.startAudioCapture(sessionID)
-        try operations.ensureStartTaskActive(sessionID)
+        try operations.startAudioCapture(attempt.sessionID)
+        try operations.ensureStartTaskActive(attempt.sessionID)
     }
 }

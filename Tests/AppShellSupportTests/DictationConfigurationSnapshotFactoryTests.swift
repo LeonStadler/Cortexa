@@ -107,6 +107,76 @@ final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
         XCTAssertFalse(snapshot.translationEnabled)
     }
 
+    func testEffectiveAttemptSnapshotUsesResolvedFallbackModelAndConfiguration() throws {
+        let sessionID = UUID()
+        let options = DictationStartOptions(
+            mode: .streaming,
+            language: .english,
+            translationOutput: .original,
+            performance: .balanced,
+            selectedVoiceProviderID: "requested-provider",
+            selectedVoiceModelID: "unavailable-requested-model",
+            liveRewriteScope: .currentSentence,
+            snippetRules: [],
+            finalResultDeliveryMode: .insert,
+            clipboardFallbackWhenNoTarget: false,
+            simulateKeypresses: false,
+            restoreClipboardAfterPaste: true,
+            autoSendAfterPaste: false,
+            muteMusicWhileDictating: false,
+            asrInitialPrompt: nil,
+            dictionaryTerms: [],
+            liveContextText: "private-live-context",
+            finalContextText: "private-final-context",
+            aiProcessing: AIProcessingConfiguration(enabled: false, selectedModelID: nil),
+            audioProcessing: AudioProcessingConfiguration(
+                inputLevelCompensationEnabled: false,
+                silenceRemovalEnabled: false,
+                dynamicNormalizationEnabled: false,
+                noiseSuppressionLevel: 0),
+            soundFeedback: SoundFeedbackConfiguration(enabled: false, volume: 0))
+        let resolvedModel = voiceModel(id: "whisper.base", providerID: "whisper-cpp")
+        let resolution = SpeechModelRuntimeResolution(
+            sessionID: sessionID,
+            options: options,
+            artifact: SpeechModelArtifactResolution(
+                modelDescriptor: resolvedModel,
+                modelFileName: "ggml-base.bin",
+                artifactURL: URL(fileURLWithPath: "/models/ggml-base.bin")),
+            configurationPolicy: .whisperCLI,
+            usesManagedRuntime: false,
+            onPreparation: {})
+        let engineConfiguration = SpeechEngineConfigurationResult(
+            resolvedModel: resolution,
+            asrConfiguration: ASRConfig(
+                languageHint: "en",
+                initialPrompt: nil,
+                translationMode: .toEnglish,
+                modelID: "whisper.base",
+                latencyProfile: .quality,
+                threadCount: 6,
+                beamSize: 4,
+                chunkMilliseconds: 720),
+            didPrepareEngine: true)
+
+        let attempt = EffectiveDictationAttemptFactory().make(
+            runtimeMode: .finalize,
+            speechConfiguration: engineConfiguration,
+            modelRevision: "fallback-revision-3",
+            aiModel: nil)
+
+        XCTAssertEqual(attempt.sessionID, sessionID)
+        XCTAssertEqual(attempt.configurationSnapshot.modelProviderID, "whisper-cpp")
+        XCTAssertEqual(attempt.configurationSnapshot.modelID, "whisper.base")
+        XCTAssertEqual(attempt.configurationSnapshot.modelRevision, "fallback-revision-3")
+        XCTAssertTrue(attempt.configurationSnapshot.translationEnabled)
+        let serializedSnapshot = String(
+            data: try JSONEncoder().encode(attempt.configurationSnapshot),
+            encoding: .utf8)
+        XCTAssertFalse(serializedSnapshot?.contains("private-live-context") ?? true)
+        XCTAssertFalse(serializedSnapshot?.contains("private-final-context") ?? true)
+    }
+
     private func makeInput(
         voiceModel: VoiceModelDescriptor?,
         modelRevision: String? = "revision-1",

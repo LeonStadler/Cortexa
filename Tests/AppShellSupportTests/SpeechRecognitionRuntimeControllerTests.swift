@@ -199,18 +199,164 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
             publishDiagnostic: { _ in },
             publishDebug: { _ in })
 
-        try await coordinator.configure(
-            for: makeFluidOptions(),
+        let options = makeFluidOptions()
+        let sessionID = UUID()
+        let resolvedModel = try await coordinator.resolveModel(for: options, sessionID: sessionID)
+        do {
+            _ = try await coordinator.configure(
+                resolvedModel: resolvedModel,
+                runtimeMode: .streaming,
+                sessionID: UUID())
+            XCTFail("A resolved model must not configure a different session.")
+        } catch is CancellationError {
+            XCTAssertEqual(fluidEngine.prepareCount, 0)
+        }
+        let first = try await coordinator.configure(
+            resolvedModel: resolvedModel,
             runtimeMode: .streaming,
-            sessionID: UUID())
-        try await coordinator.configure(
-            for: makeFluidOptions(),
+            sessionID: sessionID)
+        let reused = try await coordinator.configure(
+            resolvedModel: resolvedModel,
             runtimeMode: .streaming,
-            sessionID: UUID())
+            sessionID: sessionID)
 
         XCTAssertEqual(coordinator.snapshot().loadedConfig?.modelID, "fermion.phonon2")
         XCTAssertEqual(coordinator.snapshot().loadedModelPath, modelURL)
         XCTAssertEqual(fluidEngine.prepareCount, 1)
+        XCTAssertTrue(first.didPrepareEngine)
+        XCTAssertFalse(reused.didPrepareEngine)
+        XCTAssertEqual(first.resolvedModel.artifact, resolvedModel.artifact)
+        XCTAssertEqual(reused.resolvedModel.artifact, resolvedModel.artifact)
+        XCTAssertEqual(first.asrConfiguration.modelID, "fermion.phonon2")
+        XCTAssertEqual(reused.asrConfiguration.modelID, "fermion.phonon2")
+    }
+
+    func testFallbackResolutionStaysAuthoritativeAcrossPrepareReuseAndFinalMode() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("speech-fallback-resolution-\(UUID().uuidString)", isDirectory: true)
+        let modelsDirectory = root.appendingPathComponent("models", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let defaultModelURL = modelsDirectory.appendingPathComponent("ggml-base.bin")
+        try Data().write(to: defaultModelURL)
+        let runtime = InstalledWhisperRuntime(
+            rootDirectoryURL: root,
+            cliURL: root.appendingPathComponent("whisper-cli"),
+            modelsDirectoryURL: modelsDirectory,
+            availableModelFileNames: [defaultModelURL.lastPathComponent],
+            defaultModelFileName: defaultModelURL.lastPathComponent,
+            manifest: nil)
+        let engine = RuntimeControllerTestEngine()
+        let controller = SpeechRecognitionRuntimeController(
+            initialEngine: engine,
+            initialRuntime: .whisperCpp,
+            engineFactory: { _ in engine })
+        let coordinator = SpeechEngineConfigurationCoordinator(
+            runtimeController: controller,
+            configurationResolver: SpeechRuntimeConfigurationResolver(
+                capabilityProfiler: CapabilityProfiler()),
+            artifactLocator: SpeechModelArtifactLocator(
+                whisperModelsDirectoryProvider: { modelsDirectory },
+                parakeetModelURLProvider: { _ in root.appendingPathComponent("missing-nemo.gguf") },
+                nativeModelURLProvider: { _ in root.appendingPathComponent("unused-fluid") }),
+            bundledRuntimeCoordinator: BundledWhisperCLIRuntimeCoordinator(
+                prepareOperation: { runtime }),
+            sessionIsCurrent: { _ in true },
+            ensureStartTaskActive: { _ in },
+            eventHandlerProvider: { { _ in } },
+            publishStatus: { _, _ in },
+            publishDiagnostic: { _ in },
+            publishDebug: { _ in })
+        let options = makeWhisperFallbackOptions()
+        let sessionID = UUID()
+        let resolvedModel = try await coordinator.resolveModel(for: options, sessionID: sessionID)
+
+        let streaming = try await coordinator.configure(
+            resolvedModel: resolvedModel,
+            runtimeMode: .streaming,
+            sessionID: sessionID)
+        let finalization = try await coordinator.configure(
+            resolvedModel: resolvedModel,
+            runtimeMode: .finalize,
+            sessionID: sessionID)
+        let reusedFinalization = try await coordinator.configure(
+            resolvedModel: resolvedModel,
+            runtimeMode: .finalize,
+            sessionID: sessionID)
+
+        XCTAssertEqual(resolvedModel.artifact.modelDescriptor.id, LocalVoiceModelCatalog.defaultModelID)
+        XCTAssertEqual(resolvedModel.artifact.artifactURL, defaultModelURL)
+        XCTAssertTrue(streaming.didPrepareEngine)
+        XCTAssertTrue(finalization.didPrepareEngine)
+        XCTAssertFalse(reusedFinalization.didPrepareEngine)
+        XCTAssertEqual(streaming.asrConfiguration.latencyProfile, .streaming)
+        XCTAssertEqual(finalization.asrConfiguration.latencyProfile, .quality)
+        XCTAssertEqual(streaming.resolvedModel.artifact, resolvedModel.artifact)
+        XCTAssertEqual(finalization.resolvedModel.artifact, resolvedModel.artifact)
+        XCTAssertEqual(reusedFinalization.resolvedModel.artifact, resolvedModel.artifact)
+        XCTAssertEqual(engine.prepareCount, 2)
+    }
+
+    func testConfigureRejectsExpiredSessionBeforeReusingLoadedEngine() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("speech-expired-resolution-\(UUID().uuidString)", isDirectory: true)
+        let modelsDirectory = root.appendingPathComponent("models", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let modelURL = modelsDirectory.appendingPathComponent("ggml-base.bin")
+        try Data().write(to: modelURL)
+        let sessionValidity = LockedRuntimeSessionValidity()
+        let runtime = InstalledWhisperRuntime(
+            rootDirectoryURL: root,
+            cliURL: root.appendingPathComponent("whisper-cli"),
+            modelsDirectoryURL: modelsDirectory,
+            availableModelFileNames: [modelURL.lastPathComponent],
+            defaultModelFileName: modelURL.lastPathComponent,
+            manifest: nil)
+        let engine = RuntimeControllerTestEngine()
+        let coordinator = SpeechEngineConfigurationCoordinator(
+            runtimeController: SpeechRecognitionRuntimeController(
+                initialEngine: engine,
+                initialRuntime: .whisperCpp,
+                engineFactory: { _ in engine }),
+            configurationResolver: SpeechRuntimeConfigurationResolver(
+                capabilityProfiler: CapabilityProfiler()),
+            artifactLocator: SpeechModelArtifactLocator(
+                whisperModelsDirectoryProvider: { modelsDirectory },
+                parakeetModelURLProvider: { _ in root.appendingPathComponent("missing-nemo.gguf") },
+                nativeModelURLProvider: { _ in root.appendingPathComponent("unused-fluid") }),
+            bundledRuntimeCoordinator: BundledWhisperCLIRuntimeCoordinator(
+                prepareOperation: { runtime }),
+            sessionIsCurrent: { _ in sessionValidity.isValid },
+            ensureStartTaskActive: { _ in
+                guard sessionValidity.isValid else { throw CancellationError() }
+            },
+            eventHandlerProvider: { { _ in } },
+            publishStatus: { _, _ in },
+            publishDiagnostic: { _ in },
+            publishDebug: { _ in })
+
+        let sessionID = UUID()
+        let resolvedModel = try await coordinator.resolveModel(
+            for: makeWhisperFallbackOptions(),
+            sessionID: sessionID)
+        let initialConfiguration = try await coordinator.configure(
+            resolvedModel: resolvedModel,
+            runtimeMode: .streaming,
+            sessionID: sessionID)
+        XCTAssertTrue(initialConfiguration.didPrepareEngine)
+        XCTAssertEqual(engine.prepareCount, 1)
+
+        sessionValidity.invalidate()
+        do {
+            _ = try await coordinator.configure(
+                resolvedModel: resolvedModel,
+                runtimeMode: .streaming,
+                sessionID: sessionID)
+            XCTFail("Configuration should fail after its start task expires.")
+        } catch is CancellationError {
+            XCTAssertEqual(engine.prepareCount, 1)
+        }
     }
 
     private func makeFluidOptions() -> DictationStartOptions {
@@ -221,6 +367,35 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
             performance: .balanced,
             selectedVoiceProviderID: VoiceProviderID.fermionPhonon.rawValue,
             selectedVoiceModelID: "fermion.phonon2",
+            liveRewriteScope: .currentSentence,
+            snippetRules: [],
+            finalResultDeliveryMode: .insert,
+            clipboardFallbackWhenNoTarget: false,
+            simulateKeypresses: false,
+            restoreClipboardAfterPaste: true,
+            autoSendAfterPaste: false,
+            muteMusicWhileDictating: false,
+            asrInitialPrompt: nil,
+            dictionaryTerms: [],
+            liveContextText: nil,
+            finalContextText: nil,
+            aiProcessing: AIProcessingConfiguration(enabled: false, selectedModelID: nil),
+            audioProcessing: AudioProcessingConfiguration(
+                inputLevelCompensationEnabled: false,
+                silenceRemovalEnabled: false,
+                dynamicNormalizationEnabled: false,
+                noiseSuppressionLevel: 0),
+            soundFeedback: SoundFeedbackConfiguration(enabled: false, volume: 0))
+    }
+
+    private func makeWhisperFallbackOptions() -> DictationStartOptions {
+        DictationStartOptions(
+            mode: .streaming,
+            language: .english,
+            translationOutput: .original,
+            performance: .fast,
+            selectedVoiceProviderID: VoiceProviderID.whisperCpp.rawValue,
+            selectedVoiceModelID: "whisper.ultra",
             liveRewriteScope: .currentSentence,
             snippetRules: [],
             finalResultDeliveryMode: .insert,
@@ -326,6 +501,23 @@ private final class LockedRuntimeEvents: @unchecked Sendable {
     func append(_ event: SpeechRecognitionRuntimeEvent) {
         lock.lock()
         storedValues.append(event)
+        lock.unlock()
+    }
+}
+
+private final class LockedRuntimeSessionValidity: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedIsValid = true
+
+    var isValid: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedIsValid
+    }
+
+    func invalidate() {
+        lock.lock()
+        storedIsValid = false
         lock.unlock()
     }
 }

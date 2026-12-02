@@ -17,16 +17,20 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
             performance: .fast)
         let result = try resolver.resolve(
             options: options,
-            runtimeMode: .streaming,
             runtime: makeRuntime(defaultModelFileName: "ggml-base.bin"),
             availableModelFiles: ["ggml-base-q5_1.bin"])
+        let configuration = resolver.configure(
+            selection: result,
+            options: options,
+            runtimeMode: .streaming,
+            policy: .whisperCLI)
 
         XCTAssertEqual(result.modelDescriptor.id, "whisper.nano")
         XCTAssertEqual(result.modelFileName, "ggml-base-q5_1.bin")
-        XCTAssertEqual(result.asrConfiguration.modelID, "whisper.nano")
-        XCTAssertEqual(result.asrConfiguration.languageHint, "de")
-        XCTAssertEqual(result.asrConfiguration.translationMode, .original)
-        XCTAssertEqual(result.asrConfiguration.latencyProfile, .streaming)
+        XCTAssertEqual(configuration.asrConfiguration.modelID, "whisper.nano")
+        XCTAssertEqual(configuration.asrConfiguration.languageHint, "de")
+        XCTAssertEqual(configuration.asrConfiguration.translationMode, .original)
+        XCTAssertEqual(configuration.asrConfiguration.latencyProfile, .streaming)
         XCTAssertEqual(result.modelDescriptor.runtime, .whisperCpp)
     }
 
@@ -39,16 +43,20 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
         let parakeetFile = "parakeet-tdt-0.6b-v3.q8_0.gguf"
         let result = try resolver.resolve(
             options: options,
-            runtimeMode: .finalize,
             runtime: makeRuntime(defaultModelFileName: "missing-default.bin"),
             availableModelFiles: [parakeetFile])
+        let configuration = resolver.configure(
+            selection: result,
+            options: options,
+            runtimeMode: .finalize,
+            policy: .whisperCLI)
 
         XCTAssertEqual(result.modelDescriptor.id, "parakeet.multilingual")
         XCTAssertEqual(result.modelFileName, parakeetFile)
-        XCTAssertEqual(result.asrConfiguration.modelID, "parakeet.multilingual")
+        XCTAssertEqual(configuration.asrConfiguration.modelID, "parakeet.multilingual")
         XCTAssertEqual(result.modelDescriptor.runtime, .nemoSpeech)
-        XCTAssertEqual(result.asrConfiguration.translationMode, .original)
-        XCTAssertEqual(result.asrConfiguration.latencyProfile, .quality)
+        XCTAssertEqual(configuration.asrConfiguration.translationMode, .original)
+        XCTAssertEqual(configuration.asrConfiguration.latencyProfile, .quality)
     }
 
     func testNonTranslatingModelIgnoresEnglishTranslationRequest() throws {
@@ -59,14 +67,18 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
             performance: .accurate)
         let result = try resolver.resolve(
             options: options,
-            runtimeMode: .finalize,
             runtime: makeRuntime(defaultModelFileName: "ggml-base.bin"),
             availableModelFiles: ["ggml-base.en-q5_1.bin"])
+        let configuration = resolver.configure(
+            selection: result,
+            options: options,
+            runtimeMode: .finalize,
+            policy: .whisperCLI)
 
         XCTAssertEqual(result.modelDescriptor.id, "whisper.nano.en")
-        XCTAssertEqual(result.asrConfiguration.translationMode, .original)
-        XCTAssertEqual(result.asrConfiguration.languageHint, "en")
-        XCTAssertEqual(result.asrConfiguration.initialPrompt, "test prompt")
+        XCTAssertEqual(configuration.asrConfiguration.translationMode, .original)
+        XCTAssertEqual(configuration.asrConfiguration.languageHint, "en")
+        XCTAssertEqual(configuration.asrConfiguration.initialPrompt, "test prompt")
     }
 
     func testFluidAudioConfigurationUsesCatalogIdentityAndModeSpecificLatency() throws {
@@ -77,24 +89,32 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
             performance: .accurate)
         let streaming = try resolver.resolveManagedModel(
             options: streamingOptions,
-            runtimeMode: .streaming,
             expectedRuntime: .fluidAudio)
+        let streamingConfiguration = resolver.configure(
+            selection: streaming,
+            options: streamingOptions,
+            runtimeMode: .streaming,
+            policy: .managed)
 
         XCTAssertEqual(streaming.modelDescriptor.runtime, .fluidAudio)
         XCTAssertEqual(streaming.modelFileName, streaming.modelDescriptor.localFileName)
-        XCTAssertEqual(streaming.asrConfiguration.modelID, "moondream.parakeet-redux")
-        XCTAssertEqual(streaming.asrConfiguration.languageHint, "de")
-        XCTAssertNil(streaming.asrConfiguration.initialPrompt)
-        XCTAssertEqual(streaming.asrConfiguration.translationMode, .original)
-        XCTAssertEqual(streaming.asrConfiguration.latencyProfile, .streaming)
+        XCTAssertEqual(streamingConfiguration.asrConfiguration.modelID, "moondream.parakeet-redux")
+        XCTAssertEqual(streamingConfiguration.asrConfiguration.languageHint, "de")
+        XCTAssertNil(streamingConfiguration.asrConfiguration.initialPrompt)
+        XCTAssertEqual(streamingConfiguration.asrConfiguration.translationMode, .original)
+        XCTAssertEqual(streamingConfiguration.asrConfiguration.latencyProfile, .streaming)
 
         let finalization = try resolver.resolveManagedModel(
             options: streamingOptions,
-            runtimeMode: .finalize,
             expectedRuntime: .fluidAudio)
+        let finalizationConfiguration = resolver.configure(
+            selection: finalization,
+            options: streamingOptions,
+            runtimeMode: .finalize,
+            policy: .managed)
 
-        XCTAssertEqual(finalization.asrConfiguration.latencyProfile, .quality)
-        XCTAssertEqual(finalization.asrConfiguration.modelID, streaming.asrConfiguration.modelID)
+        XCTAssertEqual(finalizationConfiguration.asrConfiguration.latencyProfile, .quality)
+        XCTAssertEqual(finalizationConfiguration.asrConfiguration.modelID, streaming.modelDescriptor.id)
     }
 
     func testFluidAudioConfigurationRejectsUnsupportedLanguage() {
@@ -107,7 +127,6 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
         XCTAssertThrowsError(
             try resolver.resolveManagedModel(
                 options: options,
-                runtimeMode: .streaming,
                 expectedRuntime: .fluidAudio)) { error in
                 guard let asrError = error as? ASREngineError,
                       case .backendUnavailable(let reason) = asrError else {
@@ -129,15 +148,19 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
 
         let resolution = try resolver.resolveManagedModel(
             options: options,
-            runtimeMode: .finalize,
             expectedRuntime: .nemoSpeech)
+        let configuration = resolver.configure(
+            selection: resolution,
+            options: options,
+            runtimeMode: .finalize,
+            policy: .managed)
 
         XCTAssertEqual(resolution.modelDescriptor.runtime, .nemoSpeech)
         XCTAssertEqual(resolution.modelFileName, "parakeet-tdt-0.6b-v3.q8_0.gguf")
-        XCTAssertEqual(resolution.asrConfiguration.modelID, "parakeet.multilingual")
-        XCTAssertEqual(resolution.asrConfiguration.translationMode, .original)
-        XCTAssertEqual(resolution.asrConfiguration.latencyProfile, .quality)
-        XCTAssertNil(resolution.asrConfiguration.initialPrompt)
+        XCTAssertEqual(configuration.asrConfiguration.modelID, "parakeet.multilingual")
+        XCTAssertEqual(configuration.asrConfiguration.translationMode, .original)
+        XCTAssertEqual(configuration.asrConfiguration.latencyProfile, .quality)
+        XCTAssertNil(configuration.asrConfiguration.initialPrompt)
     }
 
     func testEveryCatalogModelProjectsOnlyItsSupportedASROptions() {
@@ -174,6 +197,31 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
         XCTAssertFalse(SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: .nemoSpeech))
         XCTAssertTrue(SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: .unregistered))
         XCTAssertTrue(SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: nil))
+    }
+
+    func testEffectiveModeUsesResolvedModelLiveTranscriptionCapability() throws {
+        let liveModel = try XCTUnwrap(LocalVoiceModelCatalog.model(id: "whisper.nano"))
+        let finalizeOnlyModel = try XCTUnwrap(
+            LocalVoiceModelCatalog.model(id: "parakeet.multilingual", includeParakeet: true))
+
+        XCTAssertEqual(
+            resolver.effectiveMode(
+                requestedMode: .streaming,
+                model: liveModel,
+                accessibilityGranted: true),
+            .streaming)
+        XCTAssertEqual(
+            resolver.effectiveMode(
+                requestedMode: .streaming,
+                model: finalizeOnlyModel,
+                accessibilityGranted: true),
+            .finalize)
+        XCTAssertEqual(
+            resolver.effectiveMode(
+                requestedMode: .streaming,
+                model: liveModel,
+                accessibilityGranted: false),
+            .finalize)
     }
 
     private func makeRuntime(defaultModelFileName: String) -> InstalledWhisperRuntime {

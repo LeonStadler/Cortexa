@@ -80,7 +80,7 @@ final class DictationRuntime: @unchecked Sendable {
             liveDeliveryCoordinator: liveTextDeliveryCoordinator,
             currentOptions: { [weak self] in
                 guard let self else { return nil }
-                return self.withSessionLock { self.currentOptions }
+                return self.withSessionLock { self.activeAttempt?.options }
             },
             setWaitingForInsertionTarget: { [weak self] value in
                 guard let self else { return }
@@ -159,7 +159,7 @@ final class DictationRuntime: @unchecked Sendable {
         audioConfigurationProvider: { [weak self] in
             guard let self else { return AudioProcessingConfiguration() }
             return self.withSessionLock {
-                self.currentOptions?.audioProcessing ?? AudioProcessingConfiguration()
+                self.activeAttempt?.options.audioProcessing ?? AudioProcessingConfiguration()
             }
         },
         engineProvider: { [weak self] in
@@ -286,7 +286,7 @@ final class DictationRuntime: @unchecked Sendable {
             },
             currentSoundFeedback: { [weak self] in
                 guard let self else { return nil }
-                return self.withSessionLock { self.currentOptions?.soundFeedback }
+                return self.withSessionLock { self.activeAttempt?.options.soundFeedback }
             },
             markFailed: { [weak self] sessionID, reason in
                 _ = self?.handleSessionEvent(
@@ -342,11 +342,11 @@ final class DictationRuntime: @unchecked Sendable {
         transcriptionService: JournalFinalTranscriptionService(),
         asrConfigurationProvider: { [weak self] in
             guard let self else { return nil }
-            return self.withSessionLock { self.loadedConfig }
+            return self.withSessionLock { self.activeAttempt?.speechConfiguration.asrConfiguration }
         },
         languageFallbackProvider: { [weak self] in
             guard let self else { return "auto" }
-            return self.withSessionLock { self.currentOptions?.language.rawValue ?? "auto" }
+            return self.withSessionLock { self.activeAttempt?.options.language.rawValue ?? "auto" }
         },
         sessionValidator: { [weak self] sessionID in
             guard let self else { throw CancellationError() }
@@ -360,9 +360,9 @@ final class DictationRuntime: @unchecked Sendable {
         textPipeline: FinalTextPipeline())
     private lazy var sessionStartCoordinator = DictationSessionStartCoordinator(
         operations: DictationSessionStartOperations(
-            beginDurableJob: { [weak self] sessionID, options, runtimeMode in
+            beginDurableJob: { [weak self] attempt in
                 guard let self else { throw CancellationError() }
-                try self.beginDurableJob(options: options, runtimeMode: runtimeMode, sessionID: sessionID)
+                try self.beginDurableJob(attempt: attempt)
             },
             ensureStartTaskActive: { [weak self] sessionID in
                 guard let self else { throw CancellationError() }
@@ -408,7 +408,7 @@ final class DictationRuntime: @unchecked Sendable {
             makeFinalTextRequest: { [weak self] sessionID in
                 guard let self else { throw CancellationError() }
                 return try self.withSessionLock { () throws -> DictationFinalTextRequest in
-                    guard let options = self.currentOptions,
+                    guard let options = self.activeAttempt?.options,
                           let service = self.aiProcessingServiceSessionStore.service(forSessionID: sessionID) else {
                         throw DictationRuntimeError.invalidAudioPipeline
                     }
@@ -469,7 +469,7 @@ final class DictationRuntime: @unchecked Sendable {
                 guard let self else { return nil }
                 return self.withSessionLock {
                     guard self.sessionState.snapshot().sessionID == sessionID else { return nil }
-                    return self.currentOptions?.soundFeedback
+                    return self.activeAttempt?.options.soundFeedback
                 }
             },
             playStoppedSound: { [weak self] settings in
@@ -484,7 +484,7 @@ final class DictationRuntime: @unchecked Sendable {
                     guard self.sessionState.snapshot().sessionID == sessionID else {
                         return .finalize
                     }
-                    return self.currentOptions?.mode ?? .finalize
+                    return self.activeAttempt?.runtimeMode ?? .finalize
                 }
             },
             publishFinalTranscript: { [weak self] event in self?.publishFinalTranscript(event) },
@@ -518,7 +518,7 @@ final class DictationRuntime: @unchecked Sendable {
                     return DictationStopRecoveryCandidate(
                         mode: self.runningMode(session.mode),
                         text: self.liveTextDeliveryCoordinator.state.latestPreview,
-                        languageCode: self.currentOptions?.language.rawValue ?? "auto")
+                        languageCode: self.activeAttempt?.options.language.rawValue ?? "auto")
                 }
             },
             activeJobID: { [weak self] sessionID in
@@ -538,10 +538,7 @@ final class DictationRuntime: @unchecked Sendable {
                 await self?.abortSession(reason: reason, requiredActiveSession: sessionID)
             }))
     private var snippetMatcher: DefaultSnippetMatcher?
-    private var loadedConfig: ASRConfig? {
-        speechEngineConfigurationCoordinator.snapshot().loadedConfig
-    }
-    private var currentOptions: DictationStartOptions?
+    private var activeAttempt: EffectiveDictationAttempt?
     private var voiceModelActiveDuration: VoiceModelActiveDuration = .oneMinute
     private let pendingStreamingInsertionCoordinator = PendingStreamingInsertionCoordinator()
     private let liveAIResilienceCoordinator = LiveAIResilienceCoordinator()
@@ -564,10 +561,10 @@ final class DictationRuntime: @unchecked Sendable {
                 return LiveTextProcessingInput(
                     locale: self.runningLocale,
                     aiService: service,
-                    configuration: self.currentOptions?.aiProcessing
+                    configuration: self.activeAttempt?.options.aiProcessing
                         ?? AIProcessingConfiguration(enabled: false, selectedModelID: nil),
-                    context: self.currentOptions?.liveContextText,
-                    dictionaryTerms: self.currentOptions?.dictionaryTerms ?? [])
+                    context: self.activeAttempt?.options.liveContextText,
+                    dictionaryTerms: self.activeAttempt?.options.dictionaryTerms ?? [])
             }
         },
         onMissingInput: { [weak self] in
@@ -669,22 +666,23 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func beginDurableJob(
-        options: DictationStartOptions,
-        runtimeMode: DictationMode,
-        sessionID: UUID
+        attempt: EffectiveDictationAttempt
     ) throws {
-        guard withSessionLock({ sessionState.snapshot().sessionID == sessionID }) else {
+        guard withSessionLock({ sessionState.snapshot().sessionID == attempt.sessionID }) else {
             throw DictationRuntimeError.invalidAudioPipeline
         }
-        let configuration = try makeConfigurationSnapshot(options: options, sessionID: sessionID)
         let jobID = try withSessionLock {
-            guard sessionState.snapshot().sessionID == sessionID,
+            let session = sessionState.snapshot()
+            let expectedMode: SessionMode = attempt.runtimeMode == .streaming
+                ? .streamingInsert : .finalizeInsert
+            guard session.sessionID == attempt.sessionID,
+                  session.mode == expectedMode,
                   !sessionCleanupGate.isActive,
                   !abortInProgress else { throw CancellationError() }
             return try sessionJobStore.begin(
-                configuration: configuration,
-                runtimeMode: runtimeMode,
-                sessionID: sessionID,
+                configuration: attempt.configurationSnapshot,
+                runtimeMode: attempt.runtimeMode,
+                sessionID: attempt.sessionID,
                 onFailure: { [weak self] error, jobID, sessionID in
                     self?.handleAudioJournalFailure(error, jobID: jobID, sessionID: sessionID)
                 })
@@ -692,16 +690,15 @@ final class DictationRuntime: @unchecked Sendable {
         publishDebug("journal.started job=\(jobID.uuidString)")
     }
 
-    private func makeConfigurationSnapshot(
-        options: DictationStartOptions,
-        sessionID: UUID
-    ) throws -> DictationConfigurationSnapshot {
-        guard let config = withSessionLock({ loadedConfig }) else {
-            throw ASREngineError.modelNotLoaded
+    private func makeEffectiveAttempt(
+        runtimeMode: DictationMode,
+        sessionID: UUID,
+        speechConfiguration: SpeechEngineConfigurationResult
+    ) throws -> EffectiveDictationAttempt {
+        guard speechConfiguration.resolvedModel.sessionID == sessionID else {
+            throw CancellationError()
         }
-        let descriptor = LocalVoiceModelCatalog.model(
-            id: options.selectedVoiceModelID,
-            includeParakeet: true)
+        let options = speechConfiguration.resolvedModel.options
         guard let aiService = aiProcessingServiceSessionStore.service(forSessionID: sessionID) else {
             throw DictationRuntimeError.invalidAudioPipeline
         }
@@ -709,28 +706,18 @@ final class DictationRuntime: @unchecked Sendable {
             id: options.aiProcessing.selectedModelID)
         let modelRevision: String?
         do {
-            modelRevision = try descriptor.flatMap {
-                try speechModelArtifactLocator.installedRevision(for: $0)
-            }
+            modelRevision = try speechModelArtifactLocator.installedRevision(
+                for: speechConfiguration.resolvedModel.artifact)
         } catch {
             publishDiagnostic(
                 "ASR model provenance could not be read; this attempt will record an unknown model revision: \(error.localizedDescription)")
             modelRevision = nil
         }
-        return DictationConfigurationSnapshotFactory().make(
-            from: DictationConfigurationSnapshotInput(
-                selectedVoiceProviderID: options.selectedVoiceProviderID,
-                selectedVoiceModelID: options.selectedVoiceModelID,
-                voiceModel: descriptor,
-                modelRevision: modelRevision,
-                languageCode: options.language.rawValue,
-                asrConfig: config,
-                audioProcessing: options.audioProcessing,
-                snippetRules: options.snippetRules,
-                dictionaryTerms: options.dictionaryTerms,
-                aiProcessing: options.aiProcessing,
-                aiModel: aiModel,
-                asrPrompt: options.asrInitialPrompt))
+        return EffectiveDictationAttemptFactory().make(
+            runtimeMode: runtimeMode,
+            speechConfiguration: speechConfiguration,
+            modelRevision: modelRevision,
+            aiModel: aiModel)
     }
 
     private func updateDurableState(
@@ -1117,21 +1104,28 @@ final class DictationRuntime: @unchecked Sendable {
                     self.accessibilityPermissionGranted = accessibilityGranted
                 }
 
-                let modelRequiresOfflineTranscription =
-                    options.selectedVoiceProviderID == VoiceProviderID.nvidiaParakeet.rawValue
-                let requestedMode: DictationMode = modelRequiresOfflineTranscription
-                    ? .finalize : options.mode
-                let effectiveMode: DictationMode = accessibilityGranted ? requestedMode : .finalize
+                let resolvedSpeechModel = try await speechEngineConfigurationCoordinator.resolveModel(
+                    for: options,
+                    sessionID: sessionID)
+                try ensureStartTaskActive(sessionID: sessionID)
+                let effectiveMode = speechRuntimeConfigurationResolver.effectiveMode(
+                    requestedMode: options.mode,
+                    model: resolvedSpeechModel.artifact.modelDescriptor,
+                    accessibilityGranted: accessibilityGranted)
                 let mode: SessionMode = effectiveMode == .streaming
                     ? .streamingInsert : .finalizeInsert
                 guard handleSessionEvent(
                     .modeResolved(sessionID: sessionID, mode: mode),
                     forSessionID: sessionID) == .applied else { throw CancellationError() }
-                try await configureEngine(
-                    for: options,
+                let speechConfiguration = try await configureEngine(
+                    resolvedModel: resolvedSpeechModel,
                     runtimeMode: effectiveMode,
                     sessionID: sessionID)
                 try ensureStartTaskActive(sessionID: sessionID)
+                let attempt = try makeEffectiveAttempt(
+                    runtimeMode: effectiveMode,
+                    sessionID: sessionID,
+                    speechConfiguration: speechConfiguration)
 
                 if accessibilityGranted {
                     var lockedTarget = try? captureFocusedTextTarget()
@@ -1179,7 +1173,7 @@ final class DictationRuntime: @unchecked Sendable {
                 withSessionLock {
                     guard self.sessionState.snapshot().sessionID == sessionID else { return }
                     self.runningLocale = options.language.locale
-                    self.currentOptions = options
+                    self.activeAttempt = attempt
                     self.mediaPlaybackService.resetPausedPlayers()
                     self.audioProcessingCoordinator.reset()
                     self.liveTranscriptUpdateCoordinator.configure(
@@ -1191,9 +1185,7 @@ final class DictationRuntime: @unchecked Sendable {
 
                 try ensureStartTaskActive(sessionID: sessionID)
                 try await sessionStartCoordinator.start(
-                    sessionID: sessionID,
-                    options: options,
-                    runtimeMode: effectiveMode)
+                    attempt: attempt)
                 publishDebug(
                     "dictation.start.ready effectiveMode=\(effectiveMode == .streaming ? "streaming" : "finalize")"
                 )
@@ -1207,8 +1199,8 @@ final class DictationRuntime: @unchecked Sendable {
                 publishStatus(.recording, forSessionID: sessionID)
                 playSoundFeedback(.started, settings: options.soundFeedback)
                 let modeText = effectiveMode == .streaming ? "Streaming Insert" : "Finalize Insert"
-                let translationText =
-                    options.translationOutput == .english ? ", translated to English" : ""
+                let translationText = speechConfiguration.asrConfiguration.translationMode == .toEnglish
+                    ? ", translated to English" : ""
                 publishDiagnostic(
                     "Recording (\(modeText), \(options.language.displayName)\(translationText))")
             } catch is CancellationError {
@@ -1556,14 +1548,14 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func configureEngine(
-        for options: DictationStartOptions,
+        resolvedModel: SpeechModelRuntimeResolution,
         runtimeMode: DictationMode,
         sessionID: UUID
     )
-        async throws
+        async throws -> SpeechEngineConfigurationResult
     {
         try await speechEngineConfigurationCoordinator.configure(
-            for: options,
+            resolvedModel: resolvedModel,
             runtimeMode: runtimeMode,
             sessionID: sessionID)
     }
@@ -1618,7 +1610,7 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func currentAIProcessingConfiguration() -> AIProcessingConfiguration {
         withSessionLock {
-            currentOptions?.aiProcessing
+            activeAttempt?.options.aiProcessing
                 ?? AIProcessingConfiguration(enabled: false, selectedModelID: nil)
         }
     }
@@ -1657,7 +1649,7 @@ final class DictationRuntime: @unchecked Sendable {
     private func insertLivePatch(_ patchText: String) {
         guard !patchText.isEmpty else { return }
         let maximumMutableCharacterCount = withSessionLock {
-            currentOptions?.liveRewriteScope.maximumMutableCharacterCount ?? 72
+            activeAttempt?.options.liveRewriteScope.maximumMutableCharacterCount ?? 72
         }
         liveTextDeliveryCoordinator.insertLivePatch(
             patchText,
@@ -1757,7 +1749,7 @@ final class DictationRuntime: @unchecked Sendable {
         let generationToInvalidate = withSessionLock { () -> UInt64? in
             guard sessionState.snapshot().sessionID == sessionID else { return nil }
             self.sessionState.reset()
-            self.currentOptions = nil
+            self.activeAttempt = nil
             self.liveTextDeliveryCoordinator.reset()
             self.snippetMatcher = nil
             self.liveInsertionGeneration += 1
