@@ -34,7 +34,7 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
         XCTAssertEqual(result.modelDescriptor.runtime, .whisperCpp)
     }
 
-    func testMissingRequestedAndDefaultModelsFallBackToInstalledCatalogModel() throws {
+    func testInstalledFallbackCapabilitiesSelectFinalizeAndPersistEffectiveModel() throws {
         let options = makeOptions(
             selectedModelID: "whisper.ultra",
             language: .german,
@@ -45,18 +45,47 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
             options: options,
             runtime: makeRuntime(defaultModelFileName: "missing-default.bin"),
             availableModelFiles: [parakeetFile])
+        let effectiveMode = resolver.effectiveMode(
+            requestedMode: options.mode,
+            model: result.modelDescriptor,
+            accessibilityGranted: true)
         let configuration = resolver.configure(
             selection: result,
             options: options,
-            runtimeMode: .finalize,
+            runtimeMode: effectiveMode,
             policy: .whisperCLI)
+        let sessionID = UUID()
+        let resolvedModel = SpeechModelRuntimeResolution(
+            sessionID: sessionID,
+            options: options,
+            artifact: SpeechModelArtifactResolution(
+                modelDescriptor: result.modelDescriptor,
+                modelFileName: result.modelFileName,
+                artifactURL: URL(fileURLWithPath: "/models/\(parakeetFile)")),
+            configurationPolicy: .whisperCLI,
+            usesManagedRuntime: false,
+            onPreparation: {})
+        let effectiveAttempt = EffectiveDictationAttemptFactory().make(
+            runtimeMode: effectiveMode,
+            speechConfiguration: SpeechEngineConfigurationResult(
+                resolvedModel: resolvedModel,
+                asrConfiguration: configuration.asrConfiguration,
+                didPrepareEngine: true),
+            modelRevision: "parakeet-revision-1",
+            aiModel: nil)
 
         XCTAssertEqual(result.modelDescriptor.id, "parakeet.multilingual")
         XCTAssertEqual(result.modelFileName, parakeetFile)
+        XCTAssertFalse(result.modelDescriptor.supportsLiveTranscription)
+        XCTAssertEqual(effectiveMode, .finalize)
         XCTAssertEqual(configuration.asrConfiguration.modelID, "parakeet.multilingual")
         XCTAssertEqual(result.modelDescriptor.runtime, .nemoSpeech)
         XCTAssertEqual(configuration.asrConfiguration.translationMode, .original)
         XCTAssertEqual(configuration.asrConfiguration.latencyProfile, .quality)
+        XCTAssertEqual(effectiveAttempt.runtimeMode, .finalize)
+        XCTAssertEqual(effectiveAttempt.configurationSnapshot.modelProviderID, result.modelDescriptor.providerID)
+        XCTAssertEqual(effectiveAttempt.configurationSnapshot.modelID, "parakeet.multilingual")
+        XCTAssertEqual(effectiveAttempt.configurationSnapshot.modelRevision, "parakeet-revision-1")
     }
 
     func testNonTranslatingModelIgnoresEnglishTranslationRequest() throws {
