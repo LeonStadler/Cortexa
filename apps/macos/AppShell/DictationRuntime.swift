@@ -453,7 +453,7 @@ final class DictationRuntime: @unchecked Sendable {
                     self?.publishDiagnostic(message)
                 },
                 publishProcessingOutcome: { [weak self] outcome in
-                    self?.emitProcessingDiagnosticIfNeeded(outcome, stage: .final)
+                    self?.processingOutcomeReporter.report(outcome, stage: .final)
                 },
                 injectedOperation: reprocessingOperation,
                 audioTranscriptionOperation: nil)
@@ -807,7 +807,7 @@ final class DictationRuntime: @unchecked Sendable {
                         self?.playSoundFeedback(.stopped, settings: settings)
                     },
                     emitProcessingDiagnostic: { [weak self] outcome in
-                        self?.emitProcessingDiagnosticIfNeeded(outcome, stage: .final)
+                        self?.processingOutcomeReporter.report(outcome, stage: .final)
                     },
                     finalEventMode: { [weak self] sessionID in
                         guard let self else { return .finalize }
@@ -892,6 +892,18 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
     private let liveAIResilienceCoordinator = LiveAIResilienceCoordinator()
+    private let processingOutcomeReporterStore =
+        SynchronizedLazyValue<DictationProcessingOutcomeReporter>()
+    private var processingOutcomeReporter: DictationProcessingOutcomeReporter {
+        processingOutcomeReporterStore.value {
+            DictationProcessingOutcomeReporter(
+                liveAIResilienceCoordinator: liveAIResilienceCoordinator,
+                now: { Date() },
+                publishDiagnostic: { [weak self] message in
+                    self?.publishDiagnostic(message)
+                })
+        }
+    }
     private let liveTextProcessingUseCaseStore = SynchronizedLazyValue<DictationLiveTextUseCase>()
     private var liveTextProcessingUseCase: DictationLiveTextUseCase {
         liveTextProcessingUseCaseStore.value {
@@ -924,7 +936,7 @@ final class DictationRuntime: @unchecked Sendable {
                     self?.publishDiagnostic("AI-Verarbeitungssnapshot für die aktive Session fehlt.")
                 },
                 onOutcome: { [weak self] outcome in
-                    self?.emitProcessingDiagnosticIfNeeded(outcome, stage: .live)
+                    self?.processingOutcomeReporter.report(outcome, stage: .live)
                 })
         }
     }
@@ -1842,28 +1854,6 @@ final class DictationRuntime: @unchecked Sendable {
     private func notifyLiveCoordinatorOfInvalidation(before generation: UInt64) {
         let coordinator = liveCoordinator()
         Task { await coordinator.invalidate(before: generation) }
-    }
-
-    private func emitProcessingDiagnosticIfNeeded(
-        _ outcome: AIProcessingOutcome, stage: AIProcessingStage
-    ) {
-        switch outcome {
-        case .processed where stage == .final:
-            if let message = outcome.diagnosticMessage {
-                publishDiagnostic(message)
-            }
-        case .failedFallback:
-            if let message = outcome.diagnosticMessage {
-                if stage == .live {
-                    let shouldEmit = liveAIResilienceCoordinator
-                        .shouldEmitLiveFailureDiagnostic(message: message, at: Date())
-                    guard shouldEmit else { return }
-                }
-                publishDiagnostic(message)
-            }
-        default:
-            break
-        }
     }
 
     @discardableResult
