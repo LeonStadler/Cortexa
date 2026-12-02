@@ -78,12 +78,38 @@ struct VoiceModelCapabilityPolicy {
         performanceProfile: DictationPerformance
     ) -> [VoiceModelCapabilityChoice] {
         var choices: [VoiceModelCapabilityChoice] = [.language(proposedLanguage)]
-        if translationOutput == .english { choices.append(.translation(.english)) }
-        if streamingEnabled { choices.append(.liveText) }
-        if performanceProfile != .auto { choices.append(.quality(performanceProfile)) }
+        choices.append(contentsOf: activeChoices(
+            translationOutput: translationOutput,
+            streamingEnabled: streamingEnabled,
+            performanceProfile: performanceProfile))
         return choices.filter {
             !supports($0, model: model, currentLanguage: proposedLanguage)
         }
+    }
+
+    func suggestedModelsPreservingActiveCapabilities(
+        currentModel: VoiceModelDescriptor,
+        currentLanguage: DictationLanguage,
+        translationOutput: TranslationOutputMode,
+        streamingEnabled: Bool,
+        performanceProfile: DictationPerformance,
+        catalog: [VoiceModelDescriptor],
+        selectableInstalledModelIDs: Set<String>,
+        installedFiles: Set<String>
+    ) -> [VoiceModelDescriptor] {
+        let suggestions = suggestedModels(
+            preserving: activeChoices(
+                translationOutput: translationOutput,
+                streamingEnabled: streamingEnabled,
+                performanceProfile: performanceProfile),
+            currentModel: currentModel,
+            currentLanguage: currentLanguage,
+            catalog: catalog,
+            installedFiles: installedFiles)
+        let installedSuggestions = suggestions.filter {
+            selectableInstalledModelIDs.contains($0.id)
+        }
+        return installedSuggestions.isEmpty ? suggestions : installedSuggestions
     }
 
     func suggestedModel(
@@ -183,5 +209,17 @@ struct VoiceModelCapabilityPolicy {
         let distance = abs(model.speedScore - current.speedScore)
             + abs(model.accuracyScore - current.accuracyScore)
         return [installedRank, preferredRank, providerRank, distance, index]
+    }
+
+    private func activeChoices(
+        translationOutput: TranslationOutputMode,
+        streamingEnabled: Bool,
+        performanceProfile: DictationPerformance
+    ) -> [VoiceModelCapabilityChoice] {
+        var choices: [VoiceModelCapabilityChoice] = []
+        if translationOutput == .english { choices.append(.translation(.english)) }
+        if streamingEnabled { choices.append(.liveText) }
+        if performanceProfile != .auto { choices.append(.quality(performanceProfile)) }
+        return choices
     }
 }

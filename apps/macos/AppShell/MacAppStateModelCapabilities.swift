@@ -300,25 +300,23 @@ extension MacAppState {
         from selectedModel: VoiceModelDescriptor,
         language: DictationLanguage
     ) -> [VoiceModelDescriptor] {
-        var choices: [VoiceModelCapabilityChoice] = []
-        if translationOutputMode == .english { choices.append(.translation(.english)) }
-        if streamingEnabled { choices.append(.liveText) }
-        if performanceProfile != .auto { choices.append(.quality(performanceProfile)) }
-
         let policy = VoiceModelCapabilityPolicy()
         let catalog = voiceModels.filter { model in
             !isVoiceModelInstalled(model)
                 || voiceProviders.contains { $0.id == model.providerID && $0.isAvailable }
         }
-        let suggestions = policy.suggestedModels(
-            preserving: choices,
+        let selectableInstalledModelIDs = Set(
+            catalog.filter(isVoiceModelInstalled).map(\.id))
+        return policy.suggestedModelsPreservingActiveCapabilities(
             currentModel: selectedModel,
             currentLanguage: language,
+            translationOutput: translationOutputMode,
+            streamingEnabled: streamingEnabled,
+            performanceProfile: performanceProfile,
             catalog: catalog,
+            selectableInstalledModelIDs: selectableInstalledModelIDs,
             installedFiles: installedVoiceModelFileNames
         )
-        let installed = suggestions.filter(isVoiceModelInstalled)
-        return installed.isEmpty ? suggestions : installed
     }
 
     private func saveAutoResolveChoice(_ shouldAutoResolve: Bool) {

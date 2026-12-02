@@ -163,6 +163,77 @@ final class VoiceModelCapabilityPolicyTests: XCTestCase {
         XCTAssertEqual(choices, [.translation(.english)])
     }
 
+    func testActiveCapabilitySuggestionsKeepModelsWhenOptionalFeaturesAreDisabled() {
+        let standard = model("whisper.standard")
+        let parakeet = model("parakeet.multilingual")
+
+        let suggestions = policy.suggestedModelsPreservingActiveCapabilities(
+            currentModel: standard,
+            currentLanguage: .auto,
+            translationOutput: .original,
+            streamingEnabled: false,
+            performanceProfile: .auto,
+            catalog: [standard, parakeet],
+            selectableInstalledModelIDs: [],
+            installedFiles: [])
+
+        XCTAssertEqual(suggestions.map(\.id), [parakeet.id])
+    }
+
+    func testActiveCapabilitySuggestionsPreferInstalledModelsWhenAvailable() {
+        let current = model("whisper.nano.en")
+        let installed = model("whisper.standard")
+        let downloadable = model("whisper.nano")
+
+        let suggestions = policy.suggestedModelsPreservingActiveCapabilities(
+            currentModel: current,
+            currentLanguage: .english,
+            translationOutput: .original,
+            streamingEnabled: false,
+            performanceProfile: .auto,
+            catalog: [current, downloadable, installed],
+            selectableInstalledModelIDs: [installed.id],
+            installedFiles: [installed.localFileName!])
+
+        XCTAssertEqual(suggestions.map(\.id), [installed.id])
+    }
+
+    func testActiveCapabilitySuggestionsKeepDownloadableModelsWhenNoneAreInstalled() {
+        let current = model("whisper.nano.en")
+        let standard = model("whisper.standard")
+        let multilingualNano = model("whisper.nano")
+
+        let suggestions = policy.suggestedModelsPreservingActiveCapabilities(
+            currentModel: current,
+            currentLanguage: .english,
+            translationOutput: .original,
+            streamingEnabled: false,
+            performanceProfile: .auto,
+            catalog: [current, standard, multilingualNano],
+            selectableInstalledModelIDs: [],
+            installedFiles: [])
+
+        XCTAssertEqual(Set(suggestions.map(\.id)), Set([standard.id, multilingualNano.id]))
+    }
+
+    func testActiveCapabilitySuggestionsDoNotPreferBusyFilesAsInstalledModels() {
+        let current = model("whisper.nano.en")
+        let standard = model("whisper.standard")
+        let multilingualNano = model("whisper.nano")
+
+        let suggestions = policy.suggestedModelsPreservingActiveCapabilities(
+            currentModel: current,
+            currentLanguage: .english,
+            translationOutput: .original,
+            streamingEnabled: false,
+            performanceProfile: .auto,
+            catalog: [current, standard, multilingualNano],
+            selectableInstalledModelIDs: [],
+            installedFiles: [standard.localFileName!])
+
+        XCTAssertEqual(Set(suggestions.map(\.id)), Set([standard.id, multilingualNano.id]))
+    }
+
     func testSupportedLanguagesFollowDescriptorCapabilities() {
         let parakeet = model("parakeet.multilingual")
 
