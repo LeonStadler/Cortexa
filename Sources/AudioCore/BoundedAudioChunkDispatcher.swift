@@ -59,19 +59,19 @@ public final class BoundedAudioChunkDispatcher: @unchecked Sendable {
     public typealias ChunkHandler = @Sendable (AudioChunk) -> Void
     public typealias OverflowHandler = @Sendable () -> Void
 
-    private let processingQueue: DispatchQueue
+    private let processingQueue: AudioProcessingQueue
     private let maximumBufferedFrames: Int
     private var sampleBudget: PCMJournalSampleBudget?
     private let lock = NSLock()
     private var pendingFrames = 0
     private var isAccepting = true
 
-    public convenience init(processingQueue: DispatchQueue, maximumBufferedFrames: Int) {
+    public convenience init(processingQueue: AudioProcessingQueue, maximumBufferedFrames: Int) {
         self.init(processingQueue: processingQueue, maximumBufferedFrames: maximumBufferedFrames, sampleBudget: nil)
     }
 
     public init(
-        processingQueue: DispatchQueue,
+        processingQueue: AudioProcessingQueue,
         maximumBufferedFrames: Int,
         sampleBudget: PCMJournalSampleBudget?
     ) {
@@ -107,7 +107,7 @@ public final class BoundedAudioChunkDispatcher: @unchecked Sendable {
         pendingFrames += chunk.frameCount
         lock.unlock()
 
-        processingQueue.async { [self] in
+        processingQueue.enqueue { [self] in
             handle(chunk)
             complete(frameCount: chunk.frameCount)
         }
@@ -116,17 +116,13 @@ public final class BoundedAudioChunkDispatcher: @unchecked Sendable {
 
     /// Waits for queued audio to finish. Call only after submissions have stopped.
     public func drain() {
-        processingQueue.sync {}
+        processingQueue.drain()
     }
 
     /// Asynchronously waits for all chunks submitted before this call to finish.
     /// Call only after submissions have stopped.
     public func drainAsync() async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            processingQueue.async {
-                continuation.resume()
-            }
-        }
+        await processingQueue.waitUntilIdle()
     }
 
     /// Reopens an overloaded dispatcher after the owning capture session has fully stopped.

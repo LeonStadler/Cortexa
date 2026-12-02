@@ -12,7 +12,7 @@ public final class AudioCaptureSessionCoordinator: @unchecked Sendable {
     private let dispatcher: BoundedAudioChunkDispatcher
     private let initialSampleBudget: PCMJournalSampleBudget?
 
-    public convenience init(capture: AudioCapture, processingQueue: DispatchQueue, maximumBufferedFrames: Int) {
+    public convenience init(capture: AudioCapture, processingQueue: AudioProcessingQueue, maximumBufferedFrames: Int) {
         self.init(
             capture: capture,
             processingQueue: processingQueue,
@@ -22,7 +22,7 @@ public final class AudioCaptureSessionCoordinator: @unchecked Sendable {
 
     public init(
         capture: AudioCapture,
-        processingQueue: DispatchQueue,
+        processingQueue: AudioProcessingQueue,
         maximumBufferedFrames: Int,
         sampleBudget: PCMJournalSampleBudget?
     ) {

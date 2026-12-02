@@ -236,7 +236,7 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
             requestAccessibilityPermission: { _ in true },
             copyTranscriptToClipboard: copyTranscriptToClipboard)
         return DictationRuntime(
-            processQueue: infrastructure.processQueue,
+            audioProcessingQueue: infrastructure.audioProcessingQueue,
             sessionJobStore: sessionJobStore,
             audioJournalStore: infrastructure.durableJobCoordinator,
             jobMaintenanceStore: infrastructure.maintenanceStore,

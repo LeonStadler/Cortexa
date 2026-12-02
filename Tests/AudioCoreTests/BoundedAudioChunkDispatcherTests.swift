@@ -5,7 +5,9 @@ import XCTest
 
 final class BoundedAudioChunkDispatcherTests: XCTestCase {
     func testProcessesChunksInOrderAndDrainWaitsForCompletion() {
-        let queue = DispatchQueue(label: "BoundedAudioChunkDispatcherTests.order")
+        let queue = AudioProcessingQueue(
+            label: "BoundedAudioChunkDispatcherTests.order",
+            qos: .userInitiated)
         let dispatcher = BoundedAudioChunkDispatcher(
             processingQueue: queue,
             maximumBufferedFrames: 8)
@@ -34,7 +36,9 @@ final class BoundedAudioChunkDispatcherTests: XCTestCase {
     }
 
     func testRejectsChunkWithInconsistentFrameCount() {
-        let queue = DispatchQueue(label: "BoundedAudioChunkDispatcherTests.invalid")
+        let queue = AudioProcessingQueue(
+            label: "BoundedAudioChunkDispatcherTests.invalid",
+            qos: .userInitiated)
         let dispatcher = BoundedAudioChunkDispatcher(
             processingQueue: queue,
             maximumBufferedFrames: 8)
@@ -50,7 +54,9 @@ final class BoundedAudioChunkDispatcherTests: XCTestCase {
     }
 
     func testOverflowStopsFurtherSubmissionsUntilResetAndSignalsOnce() {
-        let queue = DispatchQueue(label: "BoundedAudioChunkDispatcherTests.overflow")
+        let queue = AudioProcessingQueue(
+            label: "BoundedAudioChunkDispatcherTests.overflow",
+            qos: .userInitiated)
         let dispatcher = BoundedAudioChunkDispatcher(
             processingQueue: queue,
             maximumBufferedFrames: 2)

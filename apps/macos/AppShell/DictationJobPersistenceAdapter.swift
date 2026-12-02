@@ -1,3 +1,4 @@
+import AudioCore
 import Foundation
 
 final class DictationJobPersistenceAdapter: DictationJobPersistenceControlling {
@@ -70,7 +71,7 @@ struct DictationRuntimeComposition {
 }
 
 struct DictationRuntimeInfrastructure {
-    let processQueue: DispatchQueue
+    let audioProcessingQueue: AudioProcessingQueue
     let maintenanceStore: any DictationJobMaintenanceStoring
     let durableJobCoordinator: DurableDictationJobCoordinator
     let audioJournalArtifactStore: any AudioJournalArtifactAccessing
@@ -78,7 +79,9 @@ struct DictationRuntimeInfrastructure {
 
 enum DictationRuntimeFactory {
     static func makeInfrastructure(storageRootDirectory: URL?) -> DictationRuntimeInfrastructure {
-        let processQueue = DispatchQueue(label: "wispr.dictation.process", qos: .userInitiated)
+        let audioProcessingQueue = AudioProcessingQueue(
+            label: "cortexa.dictation.audio-processing",
+            qos: .userInitiated)
         let repositoryProvider = SQLiteDictationJobRepositoryProvider(
             databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: storageRootDirectory))
         let audioJournalArtifactStore = AudioJournalArtifactStore(
@@ -92,9 +95,9 @@ enum DictationRuntimeFactory {
             repositoryProvider: repositoryProvider,
             maintenanceStore: maintenanceStore,
             audioJournalArtifactStore: audioJournalArtifactStore,
-            processQueue: processQueue)
+            audioProcessingQueue: audioProcessingQueue)
         return DictationRuntimeInfrastructure(
-            processQueue: processQueue,
+            audioProcessingQueue: audioProcessingQueue,
             maintenanceStore: maintenanceStore,
             durableJobCoordinator: durableJobCoordinator,
             audioJournalArtifactStore: audioJournalArtifactStore)
@@ -103,7 +106,7 @@ enum DictationRuntimeFactory {
     static func make(storageRootDirectory: URL?) -> DictationRuntimeComposition {
         let infrastructure = makeInfrastructure(storageRootDirectory: storageRootDirectory)
         let runtime = DictationRuntime(
-            processQueue: infrastructure.processQueue,
+            audioProcessingQueue: infrastructure.audioProcessingQueue,
             sessionJobStore: infrastructure.durableJobCoordinator,
             audioJournalStore: infrastructure.durableJobCoordinator,
             jobMaintenanceStore: infrastructure.maintenanceStore,

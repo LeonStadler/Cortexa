@@ -41,7 +41,9 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
             repositoryProvider: repositoryProvider,
             maintenanceStore: maintenanceStore,
             audioJournalArtifactStore: audioArtifacts,
-            processQueue: DispatchQueue(label: "cortexa.test.reprocess-deleting-job"))
+            audioProcessingQueue: AudioProcessingQueue(
+                label: "cortexa.test.reprocess-deleting-job",
+                qos: .userInitiated))
         let coordinator = DictationReprocessingCoordinator(
             jobStore: jobStore,
             audioArtifacts: jobStore.audioJournalArtifactStore,
@@ -116,7 +118,9 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
             repositoryProvider: repositoryProvider,
             maintenanceStore: maintenanceStore,
             audioJournalArtifactStore: audioArtifacts,
-            processQueue: DispatchQueue(label: "cortexa.test.reprocess-legacy-snapshot"))
+            audioProcessingQueue: AudioProcessingQueue(
+                label: "cortexa.test.reprocess-legacy-snapshot",
+                qos: .userInitiated))
         let coordinator = DictationReprocessingCoordinator(
             jobStore: jobStore,
             audioArtifacts: jobStore.audioJournalArtifactStore,
@@ -212,7 +216,9 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
             repositoryProvider: repositoryProvider,
             maintenanceStore: maintenanceStore,
             audioJournalArtifactStore: audioArtifacts,
-            processQueue: DispatchQueue(label: "cortexa.test.reprocess-checkpoint"))
+            audioProcessingQueue: AudioProcessingQueue(
+                label: "cortexa.test.reprocess-checkpoint",
+                qos: .userInitiated))
         let coordinator = DictationReprocessingCoordinator(
             jobStore: jobStore,
             audioArtifacts: jobStore.audioJournalArtifactStore,

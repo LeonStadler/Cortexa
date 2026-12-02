@@ -16,12 +16,14 @@ final class PCMJournalRecordingStoreTests: XCTestCase {
         let checkpointCounter = JournalCheckpointCounter()
         let budget = PCMJournalSampleBudget(maximumSamples: 16_000)
         let capture = BudgetTestCapture()
-        let processQueue = DispatchQueue(label: "pcm-journal-budget-process")
+        let audioProcessingQueue = AudioProcessingQueue(
+            label: "pcm-journal-budget-process",
+            qos: .userInitiated)
         let captureCoordinator = AudioCaptureSessionCoordinator(
             capture: capture,
-            processingQueue: processQueue,
+            processingQueue: audioProcessingQueue,
             maximumBufferedFrames: 32_000)
-        let store = PCMJournalRecordingStore(processQueue: processQueue)
+        let store = PCMJournalRecordingStore(audioProcessingQueue: audioProcessingQueue)
         let jobID = UUID()
         let sessionID = UUID()
         try store.start(
@@ -73,8 +75,10 @@ final class PCMJournalRecordingStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let journalURL = root.appendingPathComponent("recording.pcm")
-        let processQueue = DispatchQueue(label: "pcm-journal-recording-store-test")
-        let store = PCMJournalRecordingStore(processQueue: processQueue)
+        let audioProcessingQueue = AudioProcessingQueue(
+            label: "pcm-journal-recording-store-test",
+            qos: .userInitiated)
+        let store = PCMJournalRecordingStore(audioProcessingQueue: audioProcessingQueue)
         let jobID = UUID()
         let attemptID = UUID()
         let sessionID = UUID()

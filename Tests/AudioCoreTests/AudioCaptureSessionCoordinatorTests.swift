@@ -5,7 +5,9 @@ import XCTest
 
 final class AudioCaptureSessionCoordinatorTests: XCTestCase {
     func testStopDrainsCaptureTailAfterCaptureReturns() throws {
-        let queue = DispatchQueue(label: "AudioCaptureSessionCoordinatorTests.drain")
+        let queue = AudioProcessingQueue(
+            label: "AudioCaptureSessionCoordinatorTests.drain",
+            qos: .userInitiated)
         let capture = RecordingAudioCapture()
         let coordinator = AudioCaptureSessionCoordinator(
             capture: capture,
@@ -29,7 +31,9 @@ final class AudioCaptureSessionCoordinatorTests: XCTestCase {
     }
 
     func testAsyncStopAndDrainWaitsForCaptureTail() async throws {
-        let queue = DispatchQueue(label: "AudioCaptureSessionCoordinatorTests.async-drain")
+        let queue = AudioProcessingQueue(
+            label: "AudioCaptureSessionCoordinatorTests.async-drain",
+            qos: .userInitiated)
         let capture = RecordingAudioCapture()
         let coordinator = AudioCaptureSessionCoordinator(
             capture: capture,
@@ -56,7 +60,9 @@ final class AudioCaptureSessionCoordinatorTests: XCTestCase {
         let capture = RecordingAudioCapture()
         let coordinator = AudioCaptureSessionCoordinator(
             capture: capture,
-            processingQueue: DispatchQueue(label: "AudioCaptureSessionCoordinatorTests.invalid"),
+            processingQueue: AudioProcessingQueue(
+                label: "AudioCaptureSessionCoordinatorTests.invalid",
+                qos: .userInitiated),
             maximumBufferedFrames: 8)
         let invalidChunkCount = LockedEventCounter()
         let processedChunkCount = LockedEventCounter()
@@ -75,7 +81,9 @@ final class AudioCaptureSessionCoordinatorTests: XCTestCase {
     }
 
     func testBackpressureOverflowUsesDedicatedFailureHandler() throws {
-        let queue = DispatchQueue(label: "AudioCaptureSessionCoordinatorTests.overflow")
+        let queue = AudioProcessingQueue(
+            label: "AudioCaptureSessionCoordinatorTests.overflow",
+            qos: .userInitiated)
         let capture = RecordingAudioCapture()
         let coordinator = AudioCaptureSessionCoordinator(
             capture: capture,
@@ -91,7 +99,7 @@ final class AudioCaptureSessionCoordinatorTests: XCTestCase {
             onOverflow: { overflowCount.increment() },
             onInvalidChunk: { XCTFail("Both test chunks are valid.") },
             onInterruption: { _ in XCTFail("No interruption was requested.") })
-        queue.async {
+        queue.enqueue {
             queueBlocked.signal()
             releaseQueue.wait()
         }

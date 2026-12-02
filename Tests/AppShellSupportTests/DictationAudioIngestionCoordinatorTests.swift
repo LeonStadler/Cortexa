@@ -15,7 +15,9 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
         let capture = RecordingAudioCapture()
         let captureCoordinator = AudioCaptureSessionCoordinator(
             capture: capture,
-            processingQueue: DispatchQueue(label: "dictation-audio-ingestion-test"),
+            processingQueue: AudioProcessingQueue(
+                label: "dictation-audio-ingestion-test",
+                qos: .userInitiated),
             maximumBufferedFrames: 2_000)
         let journal = RecordingAudioJournalStore(appendError: nil)
         let engine = RecordingSpeechRecognitionEngine()
@@ -59,7 +61,9 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
         let capture = RecordingAudioCapture()
         let captureCoordinator = AudioCaptureSessionCoordinator(
             capture: capture,
-            processingQueue: DispatchQueue(label: "dictation-audio-journal-failure-test"),
+            processingQueue: AudioProcessingQueue(
+                label: "dictation-audio-journal-failure-test",
+                qos: .userInitiated),
             maximumBufferedFrames: 2_000)
         let journal = RecordingAudioJournalStore(appendError: AudioJournalTestError.writeFailed)
         let engine = RecordingSpeechRecognitionEngine()
@@ -94,7 +98,9 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
         let capture = RecordingAudioCapture()
         let captureCoordinator = AudioCaptureSessionCoordinator(
             capture: capture,
-            processingQueue: DispatchQueue(label: "dictation-stale-audio-session-test"),
+            processingQueue: AudioProcessingQueue(
+                label: "dictation-stale-audio-session-test",
+                qos: .userInitiated),
             maximumBufferedFrames: 2_000)
         let journal = RecordingAudioJournalStore(appendError: nil)
         let engine = RecordingSpeechRecognitionEngine()
@@ -120,7 +126,9 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
         let capture = RecordingAudioCapture()
         let captureCoordinator = AudioCaptureSessionCoordinator(
             capture: capture,
-            processingQueue: DispatchQueue(label: "dictation-stop-audio-race-test"),
+            processingQueue: AudioProcessingQueue(
+                label: "dictation-stop-audio-race-test",
+                qos: .userInitiated),
             maximumBufferedFrames: 2_000)
         let journal = RecordingAudioJournalStore(appendError: nil)
         let engine = RecordingSpeechRecognitionEngine()

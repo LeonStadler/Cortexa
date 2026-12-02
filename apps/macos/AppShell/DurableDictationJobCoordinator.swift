@@ -53,12 +53,13 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         repositoryProvider: any DictationJobRepositoryProviding,
         maintenanceStore: any DictationJobMaintenanceStoring,
         audioJournalArtifactStore: any AudioJournalArtifactAccessing,
-        processQueue: DispatchQueue
+        audioProcessingQueue: AudioProcessingQueue
     ) {
         self.repositoryProvider = repositoryProvider
         self.maintenanceStore = maintenanceStore
         self.audioJournalArtifactStore = audioJournalArtifactStore
-        self.audioJournalRecordingStore = PCMJournalRecordingStore(processQueue: processQueue)
+        self.audioJournalRecordingStore = PCMJournalRecordingStore(
+            audioProcessingQueue: audioProcessingQueue)
     }
 
     private func withLock<T>(_ work: () throws -> T) rethrows -> T {

@@ -100,7 +100,7 @@ let package = Package(
         ),
         .testTarget(
             name: "AppShellSupportTests",
-            dependencies: ["AppShellSupport", "JobPersistence", "SessionCore"]
+            dependencies: ["AppShellSupport", "AudioCore", "JobPersistence", "SessionCore"]
         )
     ],
     swiftLanguageModes: [.v5]

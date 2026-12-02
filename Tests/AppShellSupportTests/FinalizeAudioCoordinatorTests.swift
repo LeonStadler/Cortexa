@@ -120,7 +120,9 @@ final class FinalizeAudioCoordinatorTests: XCTestCase {
             repositoryProvider: repositoryProvider,
             maintenanceStore: maintenanceStore,
             audioJournalArtifactStore: audioArtifacts,
-            processQueue: DispatchQueue(label: "cortexa.test.finalize-audio"))
+            audioProcessingQueue: AudioProcessingQueue(
+                label: "cortexa.test.finalize-audio",
+                qos: .userInitiated))
         let sessionID = UUID()
         let jobID = try durableJobs.begin(
             configuration: makeConfigurationSnapshot(),

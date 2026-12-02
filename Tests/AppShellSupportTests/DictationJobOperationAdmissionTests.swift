@@ -96,7 +96,7 @@ final class DictationJobOperationAdmissionTests: XCTestCase {
         let failingMaintenanceStore = FailingOnceDictationJobMaintenanceStore(
             base: infrastructure.maintenanceStore)
         let runtime = DictationRuntime(
-            processQueue: infrastructure.processQueue,
+            audioProcessingQueue: infrastructure.audioProcessingQueue,
             sessionJobStore: infrastructure.durableJobCoordinator,
             audioJournalStore: infrastructure.durableJobCoordinator,
             jobMaintenanceStore: failingMaintenanceStore,

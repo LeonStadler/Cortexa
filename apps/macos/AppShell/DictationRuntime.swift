@@ -51,7 +51,7 @@ final class DictationRuntime: @unchecked Sendable {
         set { eventHandlerStore.onPermissionInteractionFinished = newValue }
     }
 
-    private let processQueue: DispatchQueue
+    private let audioProcessingQueue: AudioProcessingQueue
     private let adapters: DictationRuntimeAdapters
     private let insertionQueue = DictationTextInsertionQueue(label: "cortexa.dictation.insert")
     private let capabilityProfiler = CapabilityProfiler()
@@ -1083,7 +1083,7 @@ final class DictationRuntime: @unchecked Sendable {
         let infrastructure = DictationRuntimeFactory.makeInfrastructure(
             storageRootDirectory: storageRootDirectory)
         self.init(
-            processQueue: infrastructure.processQueue,
+            audioProcessingQueue: infrastructure.audioProcessingQueue,
             sessionJobStore: infrastructure.durableJobCoordinator,
             audioJournalStore: infrastructure.durableJobCoordinator,
             jobMaintenanceStore: infrastructure.maintenanceStore,
@@ -1096,7 +1096,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     init(
-        processQueue: DispatchQueue,
+        audioProcessingQueue: AudioProcessingQueue,
         sessionJobStore: any DictationSessionJobStoring,
         audioJournalStore: any DictationAudioJournalControlling,
         jobMaintenanceStore: any DictationJobMaintenanceStoring,
@@ -1110,7 +1110,7 @@ final class DictationRuntime: @unchecked Sendable {
         self.adapters = adapters
         self.reprocessingOperation = reprocessingOperation
         self.microphonePermissionOperation = microphonePermissionOperation
-        self.processQueue = processQueue
+        self.audioProcessingQueue = audioProcessingQueue
         self.sessionJobStore = sessionJobStore
         self.audioJournalStore = audioJournalStore
         self.jobMaintenanceStore = jobMaintenanceStore
@@ -1119,7 +1119,7 @@ final class DictationRuntime: @unchecked Sendable {
         self.finalizationJobAccess = finalizationJobAccess
         self.audioCaptureSessionCoordinator = AudioCaptureSessionCoordinator(
             capture: adapters.audioCapture,
-            processingQueue: processQueue,
+            processingQueue: audioProcessingQueue,
             maximumBufferedFrames: 32_000)
         self.mediaPlaybackService = MediaPlaybackService.forCurrentMac()
     }
@@ -1872,11 +1872,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func waitForProcessingQueue() async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            processQueue.async {
-                continuation.resume()
-            }
-        }
+        await audioProcessingQueue.waitUntilIdle()
     }
 
     private func isLiveInsertionGenerationCurrent(_ generation: UInt64) -> Bool {

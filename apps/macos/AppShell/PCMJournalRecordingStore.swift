@@ -6,7 +6,7 @@ final class PCMJournalRecordingStore: @unchecked Sendable {
     typealias FailureHandler = (Error, UUID, UUID) -> Void
 
     private let lock = NSLock()
-    private let processQueue: DispatchQueue
+    private let audioProcessingQueue: AudioProcessingQueue
     private let appendBuffer = PCMJournalAppendBuffer(batchSampleCount: 16_000)
     private var activeJobID: UUID?
     private var activeSessionID: UUID?
@@ -16,8 +16,8 @@ final class PCMJournalRecordingStore: @unchecked Sendable {
     private var sessionFinishTask: Task<Void, Never>?
     private var sessionFinishID: UUID?
 
-    init(processQueue: DispatchQueue) {
-        self.processQueue = processQueue
+    init(audioProcessingQueue: AudioProcessingQueue) {
+        self.audioProcessingQueue = audioProcessingQueue
     }
 
     var hasOpenJournal: Bool {
@@ -84,7 +84,7 @@ final class PCMJournalRecordingStore: @unchecked Sendable {
                 var failures: [String] = []
                 do {
                     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                        processQueue.async { [self] in
+                        audioProcessingQueue.enqueue { [self] in
                             do {
                                 try flush()
                                 continuation.resume()

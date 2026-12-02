@@ -1,3 +1,4 @@
+import AudioCore
 import Foundation
 import JobPersistence
 import XCTest
@@ -117,7 +118,9 @@ final class AudioJournalAccessLeaseTests: XCTestCase {
             repositoryProvider: repositoryProvider,
             maintenanceStore: maintenanceStore,
             audioJournalArtifactStore: audioArtifacts,
-            processQueue: DispatchQueue(label: "cortexa.test.audio-journal-lease"))
+            audioProcessingQueue: AudioProcessingQueue(
+                label: "cortexa.test.audio-journal-lease",
+                qos: .userInitiated))
         let result = RetentionResult()
         let lease = try coordinator.acquireAudioJournalReadLease(jobID: jobID)
         let unrelatedRemovalFinished = DispatchSemaphore(value: 0)

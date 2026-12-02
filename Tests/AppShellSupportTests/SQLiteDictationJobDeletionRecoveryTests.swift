@@ -1,3 +1,4 @@
+import AudioCore
 import Foundation
 import JobPersistence
 import XCTest
@@ -25,7 +26,9 @@ final class SQLiteDictationJobDeletionRecoveryTests: XCTestCase {
             repositoryProvider: provider,
             maintenanceStore: store,
             audioJournalArtifactStore: artifacts,
-            processQueue: DispatchQueue(label: "test.active-job-deletion"))
+            audioProcessingQueue: AudioProcessingQueue(
+                label: "test.active-job-deletion",
+                qos: .userInitiated))
 
         let sessionID = UUID()
         let jobID = try coordinator.begin(

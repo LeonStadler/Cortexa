@@ -22,7 +22,9 @@ final class PCMJournalWriterTests: XCTestCase {
             },
             failureHandler: { _ in XCTFail("Unexpected journal failure") })
         let dispatcher = BoundedAudioChunkDispatcher(
-            processingQueue: DispatchQueue(label: "PCMJournalWriterTests.shared-budget"),
+            processingQueue: AudioProcessingQueue(
+                label: "PCMJournalWriterTests.shared-budget",
+                qos: .userInitiated),
             maximumBufferedFrames: 32_000,
             sampleBudget: budget)
 
