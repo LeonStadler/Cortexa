@@ -145,6 +145,35 @@ final class DictationRuntime: @unchecked Sendable {
         storedTextDeliveryAdapter = adapter
         return adapter
     }
+    private let textTargetPreparationCoordinatorStore =
+        SynchronizedLazyValue<DictationTextTargetPreparationCoordinator>()
+    private var textTargetPreparationCoordinator: DictationTextTargetPreparationCoordinator {
+        textTargetPreparationCoordinatorStore.value {
+            DictationTextTargetPreparationCoordinator(
+                operations: DictationTextTargetPreparationOperations(
+                    captureFocusedTarget: { [weak self] in
+                        guard let self else { return nil }
+                        return try? self.captureFocusedTextTarget()
+                    },
+                    resolveAvailableTarget: { [weak self] in
+                        self?.resolveAvailableTextTarget()
+                    },
+                    bindTarget: { [weak self] target, sessionID in
+                        guard let self else { return false }
+                        return self.bindTextTarget(target, sessionID: sessionID)
+                    },
+                    clearTarget: { [weak self] sessionID in
+                        guard let self else { return false }
+                        return self.clearTextTarget(sessionID: sessionID)
+                    },
+                    publishDiagnostic: { [weak self] message in
+                        self?.publishDiagnostic(message)
+                    },
+                    schedulePendingTargetRetry: { [weak self] in
+                        self?.pendingTargetRetryCoordinator.scheduleIfNeeded()
+                    }))
+        }
+    }
     private let sessionJobStore: any DictationSessionJobStoring
     private let audioJournalStore: any DictationAudioJournalControlling
     let jobMaintenanceStore: any DictationJobMaintenanceStoring
@@ -1416,37 +1445,30 @@ final class DictationRuntime: @unchecked Sendable {
         options: DictationStartOptions,
         accessibilityGranted: Bool
     ) throws {
-        let requiresDirectInsertion = options.mode == .streaming
-            || options.finalResultDeliveryMode == .insert
-            || options.simulateKeypresses
-        if accessibilityGranted {
-            var lockedTarget = try? captureFocusedTextTarget()
-            if lockedTarget == nil {
-                lockedTarget = resolveAvailableTextTarget()
-            }
-            let targetBound = withSessionLock { () -> Bool in
-                guard sessionState.snapshot().sessionID == sessionID else { return false }
-                liveTextDeliveryCoordinator.begin(target: lockedTarget)
-                let sessionSnapshot = sessionState.snapshot()
-                let bindingID = lockedTarget == nil ? nil : (sessionSnapshot.targetBindingID ?? UUID())
-                guard sessionState.handle(
-                    .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID)) == .applied
-                else {
-                    liveTextDeliveryCoordinator.begin(target: nil)
-                    return false
-                }
-                return true
-            }
-            guard targetBound else { throw CancellationError() }
-            if lockedTarget == nil {
-                publishDiagnostic(
-                    "Kein Textfeld aktiv. Das Diktat startet trotzdem und wartet auf ein fokussiertes Ziel.")
-                pendingTargetRetryCoordinator.scheduleIfNeeded()
-            }
-            return
-        }
+        try textTargetPreparationCoordinator.prepare(
+            sessionID: sessionID,
+            options: options,
+            accessibilityGranted: accessibilityGranted)
+    }
 
-        let targetCleared = withSessionLock { () -> Bool in
+    private func bindTextTarget(_ target: LockedTextTarget?, sessionID: UUID) -> Bool {
+        withSessionLock {
+            guard sessionState.snapshot().sessionID == sessionID else { return false }
+            liveTextDeliveryCoordinator.begin(target: target)
+            let sessionSnapshot = sessionState.snapshot()
+            let bindingID = target == nil ? nil : (sessionSnapshot.targetBindingID ?? UUID())
+            guard sessionState.handle(
+                .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID)) == .applied
+            else {
+                liveTextDeliveryCoordinator.begin(target: nil)
+                return false
+            }
+            return true
+        }
+    }
+
+    private func clearTextTarget(sessionID: UUID) -> Bool {
+        withSessionLock {
             guard sessionState.snapshot().sessionID == sessionID else { return false }
             guard sessionState.handle(
                 .targetAvailabilityChanged(sessionID: sessionID, bindingID: nil)) == .applied
@@ -1454,11 +1476,6 @@ final class DictationRuntime: @unchecked Sendable {
             liveTextDeliveryCoordinator.begin(target: nil)
             liveTextDeliveryCoordinator.setWaitingForTarget(false)
             return true
-        }
-        guard targetCleared else { throw CancellationError() }
-        if requiresDirectInsertion {
-            publishDiagnostic(
-                "Bedienungshilfen fehlen. Das Diktat läuft im eingeschränkten Modus ohne direktes Einfügen.")
         }
     }
 
