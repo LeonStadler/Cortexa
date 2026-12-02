@@ -118,7 +118,8 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
             performance: .accurate)
         let streaming = try resolver.resolveManagedModel(
             options: streamingOptions,
-            expectedRuntime: .fluidAudio)
+            expectedRuntime: .fluidAudio,
+            unavailableModelIDs: [])
         let streamingConfiguration = resolver.configure(
             selection: streaming,
             options: streamingOptions,
@@ -135,7 +136,8 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
 
         let finalization = try resolver.resolveManagedModel(
             options: streamingOptions,
-            expectedRuntime: .fluidAudio)
+            expectedRuntime: .fluidAudio,
+            unavailableModelIDs: [])
         let finalizationConfiguration = resolver.configure(
             selection: finalization,
             options: streamingOptions,
@@ -156,7 +158,8 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
         XCTAssertThrowsError(
             try resolver.resolveManagedModel(
                 options: options,
-                expectedRuntime: .fluidAudio)) { error in
+                expectedRuntime: .fluidAudio,
+                unavailableModelIDs: [])) { error in
                 guard let asrError = error as? ASREngineError,
                       case .backendUnavailable(let reason) = asrError else {
                     XCTFail("Expected an unsupported-language ASR error.")
@@ -177,7 +180,8 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
 
         let resolution = try resolver.resolveManagedModel(
             options: options,
-            expectedRuntime: .nemoSpeech)
+            expectedRuntime: .nemoSpeech,
+            unavailableModelIDs: [])
         let configuration = resolver.configure(
             selection: resolution,
             options: options,

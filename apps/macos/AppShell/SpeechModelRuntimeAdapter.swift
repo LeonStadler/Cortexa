@@ -22,6 +22,7 @@ struct SpeechModelRuntimeAdapterRequest {
     let options: DictationStartOptions
     let sessionID: UUID
     let requestedModel: VoiceModelDescriptor?
+    let unavailableModelIDs: Set<String>
 }
 
 /// Runtime-specific resolution contract. Implementations resolve a model configuration and
@@ -83,6 +84,13 @@ struct SpeechModelRuntimeAdapterRegistry {
     func resolve(
         _ request: SpeechModelRuntimeAdapterRequest
     ) async throws -> SpeechModelRuntimeResolution {
+        guard !request.unavailableModelIDs.contains(request.options.selectedVoiceModelID)
+                || request.requestedModel?.runtime == .whisperCpp
+                || request.requestedModel?.runtime == .nemoSpeech
+        else {
+            throw ASREngineError.backendUnavailable(
+                "The selected speech model is being removed and no compatible fallback is available.")
+        }
         switch request.requestedModel?.runtime {
         case .fluidAudio:
             return try await fluid.resolve(request)
@@ -125,7 +133,8 @@ private struct FluidSpeechModelRuntimeAdapter: SpeechModelRuntimeAdapting {
     ) async throws -> SpeechModelRuntimeResolution {
         let selection = try configurationResolver.resolveManagedModel(
             options: request.options,
-            expectedRuntime: .fluidAudio)
+            expectedRuntime: .fluidAudio,
+            unavailableModelIDs: request.unavailableModelIDs)
         let artifact = try artifactLocator.resolveArtifact(
             for: selection.modelDescriptor,
             modelFileName: selection.modelFileName)
@@ -163,6 +172,7 @@ private struct InstalledNemoSpeechModelRuntimeAdapter: InstalledNemoSpeechModelR
               let fileName = requestedModel.localFileName else {
             return nil
         }
+        guard !request.unavailableModelIDs.contains(requestedModel.id) else { return nil }
         let requestedArtifact = try artifactLocator.resolveArtifact(
             for: requestedModel,
             modelFileName: fileName)
@@ -171,7 +181,8 @@ private struct InstalledNemoSpeechModelRuntimeAdapter: InstalledNemoSpeechModelR
         }
         let selection = try configurationResolver.resolveManagedModel(
             options: request.options,
-            expectedRuntime: .nemoSpeech)
+            expectedRuntime: .nemoSpeech,
+            unavailableModelIDs: request.unavailableModelIDs)
         let artifact = SpeechModelArtifactResolution(
             modelDescriptor: selection.modelDescriptor,
             modelFileName: selection.modelFileName,
@@ -212,6 +223,13 @@ private struct WhisperCLISpeechModelRuntimeAdapter: SpeechModelRuntimeAdapting, 
             "parakeet-tdt-0.6b-v3.q8_0.gguf"),
             FileManager.default.fileExists(atPath: parakeetModel.path) {
             availableModelFiles.insert(parakeetModel.lastPathComponent)
+        }
+        for unavailableModelID in request.unavailableModelIDs {
+            guard let descriptor = LocalVoiceModelCatalog.model(
+                id: unavailableModelID,
+                includeParakeet: true),
+                let fileName = descriptor.localFileName else { continue }
+            availableModelFiles.remove(fileName)
         }
         let selection = try configurationResolver.resolve(
             options: request.options,

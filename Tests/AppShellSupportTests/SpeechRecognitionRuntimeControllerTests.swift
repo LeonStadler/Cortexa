@@ -8,6 +8,165 @@ import XCTest
 @testable import AppShellSupport
 
 final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
+    func testRemovalReservationBlocksItsModelAndTokenScopedEndDoesNotClearNewLease() async throws {
+        let engine = RuntimeControllerTestEngine()
+        let controller = SpeechRecognitionRuntimeController(
+            initialEngine: engine,
+            initialRuntime: .whisperCpp,
+            engineFactory: { _ in RuntimeControllerTestEngine() })
+        let oldToken = UUID()
+        try controller.reserveModelRemoval(
+            modelID: "whisper.standard",
+            token: oldToken,
+            sessionIsActive: false,
+            sessionIsStarting: false)
+
+        do {
+            try await controller.prepare(
+                modelAt: URL(fileURLWithPath: "/models/standard.bin"),
+                config: makeConfig(modelID: "whisper.standard"),
+                runtime: .whisperCpp,
+                sessionID: UUID(),
+                isSessionCurrent: { true },
+                onEvent: { _ in })
+            XCTFail("A reserved model must not prepare from a captured request.")
+        } catch let error as ASREngineError {
+            guard case .backendUnavailable = error else {
+                return XCTFail("Expected a model-removal error, got \(error).")
+            }
+        }
+
+        controller.endModelRemoval(modelID: "whisper.standard", token: UUID())
+        XCTAssertEqual(controller.modelRemovalReservationsSnapshot(), ["whisper.standard"])
+        controller.endModelRemoval(modelID: "whisper.standard", token: oldToken)
+        XCTAssertTrue(controller.modelRemovalReservationsSnapshot().isEmpty)
+
+        try await controller.prepare(
+            modelAt: URL(fileURLWithPath: "/models/standard.bin"),
+            config: makeConfig(modelID: "whisper.standard"),
+            runtime: .whisperCpp,
+            sessionID: UUID(),
+            isSessionCurrent: { true },
+            onEvent: { _ in })
+    }
+
+    func testRemovalReservationRejectsStartingSessionAndPendingPrepare() async throws {
+        let engine = RuntimeControllerTestEngine {
+            try await Task.sleep(nanoseconds: 120_000_000)
+        }
+        let controller = SpeechRecognitionRuntimeController(
+            initialEngine: engine,
+            initialRuntime: .whisperCpp,
+            engineFactory: { _ in RuntimeControllerTestEngine() })
+        XCTAssertThrowsError(try controller.reserveModelRemoval(
+            modelID: "whisper.standard",
+            token: UUID(),
+            sessionIsActive: false,
+            sessionIsStarting: true))
+
+        let prepare = Task {
+            try await controller.prepare(
+                modelAt: URL(fileURLWithPath: "/models/standard.bin"),
+                config: makeConfig(modelID: "whisper.standard"),
+                runtime: .whisperCpp,
+                sessionID: UUID(),
+                isSessionCurrent: { true },
+                onEvent: { _ in })
+        }
+        while !controller.snapshot().isPreparing { await Task.yield() }
+        XCTAssertThrowsError(try controller.reserveModelRemoval(
+            modelID: "whisper.standard",
+            token: UUID(),
+            sessionIsActive: false,
+            sessionIsStarting: false))
+        try await prepare.value
+    }
+
+    func testRemovingLoadedTargetReleasesItButRemovingAnotherModelDoesNot() async throws {
+        let targetEngine = RuntimeControllerTestEngine()
+        let targetController = SpeechRecognitionRuntimeController(
+            initialEngine: targetEngine,
+            initialRuntime: .whisperCpp,
+            engineFactory: { _ in RuntimeControllerTestEngine() })
+        try await targetController.prepare(
+            modelAt: URL(fileURLWithPath: "/models/standard.bin"),
+            config: makeConfig(modelID: "whisper.standard"),
+            runtime: .whisperCpp,
+            sessionID: UUID(),
+            isSessionCurrent: { true },
+            onEvent: { _ in })
+        XCTAssertThrowsError(try targetController.reserveModelRemoval(
+            modelID: "whisper.standard",
+            token: UUID(),
+            sessionIsActive: true,
+            sessionIsStarting: false))
+        let targetToken = UUID()
+        try targetController.reserveModelRemoval(
+            modelID: "whisper.standard",
+            token: targetToken,
+            sessionIsActive: false,
+            sessionIsStarting: false)
+        XCTAssertTrue(try targetController.releaseModelForRemoval(
+            modelID: "whisper.standard",
+            token: targetToken))
+        XCTAssertTrue(targetEngine.wasReleased)
+        XCTAssertNil(targetController.loadedModelID())
+
+        let unrelatedEngine = RuntimeControllerTestEngine()
+        let unrelatedSessionID = UUID()
+        let unrelatedEvents = LockedRuntimeEvents()
+        let unrelatedController = SpeechRecognitionRuntimeController(
+            initialEngine: unrelatedEngine,
+            initialRuntime: .whisperCpp,
+            engineFactory: { _ in RuntimeControllerTestEngine() })
+        try await unrelatedController.prepare(
+            modelAt: URL(fileURLWithPath: "/models/pro.bin"),
+            config: makeConfig(modelID: "whisper.pro"),
+            runtime: .whisperCpp,
+            sessionID: unrelatedSessionID,
+            isSessionCurrent: { true },
+            onEvent: { unrelatedEvents.append($0) })
+        let activePartial = try XCTUnwrap(unrelatedEngine.onPartial)
+        let otherToken = UUID()
+        try unrelatedController.reserveModelRemoval(
+            modelID: "whisper.standard",
+            token: otherToken,
+            sessionIsActive: false,
+            sessionIsStarting: false)
+        XCTAssertFalse(try unrelatedController.releaseModelForRemoval(
+            modelID: "whisper.standard",
+            token: otherToken))
+        XCTAssertFalse(unrelatedEngine.wasReleased)
+        XCTAssertEqual(unrelatedController.loadedModelID(), "whisper.pro")
+        activePartial(PartialTranscript(text: "still active", sequenceNumber: 1))
+        XCTAssertEqual(unrelatedEvents.values.count, 1)
+    }
+
+    func testRemovalReservationDoesNotBlockAnotherModelPreparation() async throws {
+        let engine = RuntimeControllerTestEngine()
+        let controller = SpeechRecognitionRuntimeController(
+            initialEngine: engine,
+            initialRuntime: .whisperCpp,
+            engineFactory: { _ in RuntimeControllerTestEngine() })
+        let token = UUID()
+        try controller.reserveModelRemoval(
+            modelID: "whisper.standard",
+            token: token,
+            sessionIsActive: false,
+            sessionIsStarting: false)
+
+        try await controller.prepare(
+            modelAt: URL(fileURLWithPath: "/models/pro.bin"),
+            config: makeConfig(modelID: "whisper.pro"),
+            runtime: .whisperCpp,
+            sessionID: UUID(),
+            isSessionCurrent: { true },
+            onEvent: { _ in })
+
+        XCTAssertEqual(controller.loadedModelID(), "whisper.pro")
+        controller.endModelRemoval(modelID: "whisper.standard", token: token)
+    }
+
     func testConcurrentIdenticalPrepareSharesTheInFlightEngineLoad() async throws {
         let engine = RuntimeControllerTestEngine {
             try await Task.sleep(nanoseconds: 100_000_000)

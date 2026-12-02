@@ -234,6 +234,34 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
         XCTAssertFalse(preparation.usesManagedRuntime)
     }
 
+    func testWhisperSelectionBeingRemovedResolvesInstalledFallbackCapabilities() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let modelsDirectoryURL = root.appendingPathComponent("models", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelsDirectoryURL, withIntermediateDirectories: true)
+        try Data().write(to: modelsDirectoryURL.appendingPathComponent("ggml-base.bin"))
+        let registry = makeRegistry(
+            modelsDirectoryURL: modelsDirectoryURL,
+            nativeModelURL: root.appendingPathComponent("unused-fluid-model"),
+            installedNemoModelURL: nil,
+            prepareOperation: { self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
+        let options = makeOptions(modelID: "whisper.pro")
+        let request = SpeechModelRuntimeAdapterRequest(
+            options: options,
+            sessionID: UUID(),
+            requestedModel: LocalVoiceModelCatalog.model(id: "whisper.pro", includeParakeet: true),
+            unavailableModelIDs: ["whisper.pro"])
+
+        let resolution = try await registry.resolve(request)
+        let configuration = registry.configure(resolvedModel: resolution, runtimeMode: .streaming)
+
+        XCTAssertEqual(resolution.artifact.modelDescriptor.id, LocalVoiceModelCatalog.defaultModelID)
+        XCTAssertEqual(configuration.asrConfiguration.modelID, LocalVoiceModelCatalog.defaultModelID)
+        XCTAssertEqual(
+            resolution.artifact.artifactURL,
+            modelsDirectoryURL.appendingPathComponent("ggml-base.bin"))
+    }
+
     func testUnknownAndUnregisteredRuntimesResolveThroughWhisperFallback() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -273,7 +301,8 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             let preparation = try await registry.resolve(SpeechModelRuntimeAdapterRequest(
                 options: makeOptions(modelID: selectedModel.id),
                 sessionID: UUID(),
-                requestedModel: selectedModel))
+                requestedModel: selectedModel,
+                unavailableModelIDs: []))
 
             XCTAssertEqual(preparation.artifact.modelDescriptor.id, LocalVoiceModelCatalog.defaultModelID)
             XCTAssertEqual(preparation.artifact.modelDescriptor.runtime, .whisperCpp)
@@ -309,12 +338,21 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
         options: DictationStartOptions,
         requestedModelID: String
     ) -> SpeechModelRuntimeAdapterRequest {
+        request(options: options, requestedModelID: requestedModelID, unavailableModelIDs: [])
+    }
+
+    private func request(
+        options: DictationStartOptions,
+        requestedModelID: String,
+        unavailableModelIDs: Set<String>
+    ) -> SpeechModelRuntimeAdapterRequest {
         SpeechModelRuntimeAdapterRequest(
             options: options,
             sessionID: UUID(),
             requestedModel: LocalVoiceModelCatalog.model(
                 id: requestedModelID,
-                includeParakeet: true))
+                includeParakeet: true),
+            unavailableModelIDs: unavailableModelIDs)
     }
 
     private func makeOptions(modelID: String) -> DictationStartOptions {

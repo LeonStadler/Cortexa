@@ -160,11 +160,18 @@ extension MacAppState {
     }
 
     func removeVoiceModel(_ descriptor: VoiceModelDescriptor) {
-        do {
-            try dictationRuntime.releaseModelBeforeRemoval(modelID: descriptor.id)
-            speechModelController.removeVoiceModel(descriptor)
-        } catch {
-            appendDiagnostic("Speech-Modell kann derzeit nicht entfernt werden: \(error.localizedDescription)")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await withSpeechModelRemovalLease(
+                    modelID: descriptor.id,
+                    begin: { try self.dictationRuntime.beginModelRemoval(modelID: $0) },
+                    end: { self.dictationRuntime.endModelRemoval($0) },
+                    operation: { await self.speechModelController.removeVoiceModel(descriptor) })
+            } catch {
+                self.appendDiagnostic(
+                    "Speech-Modell kann derzeit nicht entfernt werden: \(error.localizedDescription)")
+            }
         }
     }
 

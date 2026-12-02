@@ -19,6 +19,19 @@ struct SpeechModelControllerInitialState {
 
 private let voiceModelProgressUpdateIntervalPercent = 5
 
+struct SpeechModelRemovalOperations {
+    let removeWhisperModel: @MainActor (VoiceModelDescriptor) async throws -> Void
+    let removeNativeModel: @MainActor (VoiceModelDescriptor) async throws -> Void
+    let refreshInstalledFileNames: @MainActor () async throws -> Set<String>
+}
+
+private struct SpeechModelSelectionSnapshot {
+    let providerID: String
+    let modelID: String
+    let language: DictationLanguage
+    let languageOverrides: [VoiceLanguageOverride]
+}
+
 func shouldPublishVoiceModelOperation(
     current: VoiceModelOperationKind?,
     proposed: VoiceModelOperationKind
@@ -53,6 +66,7 @@ final class SpeechModelController: ObservableObject {
     private var voiceSelectionRevisionTracker = VoiceSelectionRevisionTracker()
     private var installationTasks: [String: Task<Void, Never>] = [:]
     private let voiceModelInstaller: VoiceModelInstaller
+    private let removalOperations: SpeechModelRemovalOperations
     private let currentSelectedLanguage: () -> DictationLanguage
     private let setSelectedLanguage: (DictationLanguage) -> Void
     private let currentSelectedVoiceProviderID: () -> String
@@ -65,6 +79,7 @@ final class SpeechModelController: ObservableObject {
 
     init(
         voiceModelInstaller: VoiceModelInstaller,
+        removalOperations: SpeechModelRemovalOperations,
         currentSelectedLanguage: @escaping () -> DictationLanguage,
         setSelectedLanguage: @escaping (DictationLanguage) -> Void,
         currentSelectedVoiceProviderID: @escaping () -> String,
@@ -80,6 +95,7 @@ final class SpeechModelController: ObservableObject {
         self.voiceModels = initialState.voiceModels
         self.installedVoiceModelFileNames = initialState.installedVoiceModelFileNames
         self.voiceModelInstaller = voiceModelInstaller
+        self.removalOperations = removalOperations
         self.currentSelectedLanguage = currentSelectedLanguage
         self.setSelectedLanguage = setSelectedLanguage
         self.currentSelectedVoiceProviderID = currentSelectedVoiceProviderID
@@ -224,7 +240,7 @@ final class SpeechModelController: ObservableObject {
         task.cancel()
     }
 
-    func removeVoiceModel(_ descriptor: VoiceModelDescriptor) {
+    func removeVoiceModel(_ descriptor: VoiceModelDescriptor) async {
         guard descriptor.providerID == VoiceProviderID.whisperCpp.rawValue
                 || descriptor.providerID == VoiceProviderID.nvidiaParakeet.rawValue
                 || descriptor.runtime == .fluidAudio else {
@@ -233,48 +249,67 @@ final class SpeechModelController: ObservableObject {
         }
 
         let previousInstalledFileNames = installedVoiceModelFileNames
+        let previousSelection = SpeechModelSelectionSnapshot(
+            providerID: currentSelectedVoiceProviderID(),
+            modelID: currentSelectedVoiceModelID(),
+            language: currentSelectedLanguage(),
+            languageOverrides: currentVoiceLanguageOverrides())
         let localFileName = descriptor.localFileName
 
         setOperation(.removing, for: descriptor.id)
+        var optimisticInstalledFileNames = previousInstalledFileNames
         if let localFileName {
-            var optimisticInstalled = previousInstalledFileNames
-            optimisticInstalled.remove(localFileName)
-            installedVoiceModelFileNames = optimisticInstalled
+            optimisticInstalledFileNames.remove(localFileName)
+            installedVoiceModelFileNames = optimisticInstalledFileNames
         }
         sanitizeSpeechModelSelections()
+        let optimisticSelectionRevision = voiceSelectionRevision
         appendDiagnostic("Entferne Speech-Modell \(descriptor.displayName)...")
 
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                self.clearOperation(for: descriptor.id)
+        do {
+            if descriptor.runtime == .fluidAudio {
+                try await removalOperations.removeNativeModel(descriptor)
+            } else {
+                try await removalOperations.removeWhisperModel(descriptor)
+            }
+            let installedFileNames = try await removalOperations.refreshInstalledFileNames()
+            self.installedVoiceModelFileNames = installedFileNames
+            setVoiceLanguageOverrides(
+                currentVoiceLanguageOverrides().filter { $0.modelID != descriptor.id })
+            sanitizeSpeechModelSelections()
+            appendDiagnostic("Speech-Modell \(descriptor.displayName) wurde entfernt.")
+        } catch {
+            var refreshedInstalledFileNames: Set<String>?
+            do {
+                let actualFiles = try await removalOperations.refreshInstalledFileNames()
+                installedVoiceModelFileNames = actualFiles
+                refreshedInstalledFileNames = actualFiles
+            } catch {
+                installedVoiceModelFileNames = optimisticInstalledFileNames
             }
 
-            do {
-                if descriptor.runtime == .fluidAudio {
-                    try await self.voiceModelInstaller.removeNativeModel(descriptor)
-                } else {
-                    _ = try await self.voiceModelInstaller.remove(descriptor)
-                }
-                let installedFileNames = try await self.voiceModelInstaller.installedVoiceModelFileNames()
-                self.installedVoiceModelFileNames = installedFileNames
-                self.setVoiceLanguageOverrides(
-                    self.currentVoiceLanguageOverrides().filter { $0.modelID != descriptor.id })
-                self.sanitizeSpeechModelSelections()
-                self.appendDiagnostic("Speech-Modell \(descriptor.displayName) wurde entfernt.")
-            } catch {
-                do {
-                    let actualFiles = try await self.voiceModelInstaller.installedVoiceModelFileNames()
-                    self.installedVoiceModelFileNames = actualFiles
-                } catch {
-                    self.installedVoiceModelFileNames = previousInstalledFileNames
-                }
-                self.sanitizeSpeechModelSelections()
-                self.appendDiagnostic(
-                    "Speech-Modell \(descriptor.displayName) konnte nicht entfernt werden: \(error.localizedDescription)"
-                )
+            clearOperation(for: descriptor.id)
+            let failedModelIsConfirmedInstalled = localFileName.map { fileName in
+                refreshedInstalledFileNames?.contains(fileName) == true
+            } ?? false
+            if failedModelIsConfirmedInstalled,
+                isVoiceSelectionRevisionCurrent(optimisticSelectionRevision) {
+                restoreSelection(previousSelection)
             }
+            sanitizeSpeechModelSelections()
+            appendDiagnostic(
+                "Speech-Modell \(descriptor.displayName) konnte nicht entfernt werden: \(error.localizedDescription)"
+            )
+            return
         }
+        clearOperation(for: descriptor.id)
+    }
+
+    private func restoreSelection(_ snapshot: SpeechModelSelectionSnapshot) {
+        setSelectedVoiceProviderID(snapshot.providerID)
+        setSelectedVoiceModelID(snapshot.modelID)
+        setSelectedLanguage(snapshot.language)
+        setVoiceLanguageOverrides(snapshot.languageOverrides)
     }
 
     func retryUnusedNemoRuntimeCleanup() {

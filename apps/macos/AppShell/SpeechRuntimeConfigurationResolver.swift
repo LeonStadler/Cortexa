@@ -67,7 +67,8 @@ struct SpeechRuntimeConfigurationResolver {
 
     func resolveManagedModel(
         options: DictationStartOptions,
-        expectedRuntime: VoiceModelRuntime
+        expectedRuntime: VoiceModelRuntime,
+        unavailableModelIDs: Set<String>
     ) throws -> SpeechRuntimeModelSelection {
         guard let descriptor = LocalVoiceModelCatalog.model(
             id: options.selectedVoiceModelID,
@@ -76,6 +77,10 @@ struct SpeechRuntimeConfigurationResolver {
             let modelFileName = descriptor.localFileName
         else {
             throw ASREngineError.modelNotLoaded
+        }
+        guard !unavailableModelIDs.contains(descriptor.id) else {
+            throw ASREngineError.backendUnavailable(
+                "The selected speech model is being removed and no compatible fallback is available.")
         }
         guard model(descriptor, supports: options.language) else {
             throw ASREngineError.backendUnavailable(

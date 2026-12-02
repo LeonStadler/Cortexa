@@ -56,6 +56,7 @@ final class SpeechRecognitionRuntimeController: @unchecked Sendable {
     private var prepareTask: Task<Void, Error>?
     private var pendingRequest: PrepareRequest?
     private var pendingEngine: (candidate: any SpeechRecognitionEngine, previous: any SpeechRecognitionEngine)?
+    private var modelRemovalReservations: [String: UUID] = [:]
 
     init(
         initialEngine: any SpeechRecognitionEngine,
@@ -80,7 +81,13 @@ final class SpeechRecognitionRuntimeController: @unchecked Sendable {
         while true {
             try Task.checkCancellation()
             guard isSessionCurrent() else { throw CancellationError() }
-            let state = try withLock { try preparationState(for: request) }
+            let state = try withLock {
+                guard modelRemovalReservations[request.config.modelID] == nil else {
+                    throw ASREngineError.backendUnavailable(
+                        "Speech model \(request.config.modelID) is being removed.")
+                }
+                return try preparationState(for: request)
+            }
             switch state {
             case .ready:
                 bindCallbacks(sessionID: sessionID, onEvent: onEvent)
@@ -150,6 +157,10 @@ final class SpeechRecognitionRuntimeController: @unchecked Sendable {
         withLock { loadedConfig?.modelID }
     }
 
+    func modelRemovalReservationsSnapshot() -> Set<String> {
+        withLock { Set(modelRemovalReservations.keys) }
+    }
+
     func bindCallbacks(sessionID: UUID?, onEvent: @escaping EventHandler) {
         withLock {
             bindCallbacksLocked(engine: engine, sessionID: sessionID, onEvent: onEvent)
@@ -198,22 +209,54 @@ final class SpeechRecognitionRuntimeController: @unchecked Sendable {
         withLock { callbackBinding.invalidate() }
     }
 
-    func releaseModelBeforeRemoval(modelID: String, sessionIsActive: Bool) throws {
+    func reserveModelRemoval(
+        modelID: String,
+        token: UUID,
+        sessionIsActive: Bool,
+        sessionIsStarting: Bool
+    ) throws {
         try withLock {
             guard prepareGeneration == nil else {
                 throw ASREngineError.backendUnavailable(
                     "Wait for speech model preparation to finish before removing it.")
             }
-            guard loadedConfig?.modelID == modelID else { return }
-            guard !sessionIsActive else {
+            guard modelRemovalReservations[modelID] == nil else {
+                throw ASREngineError.backendUnavailable("Speech model removal is already in progress.")
+            }
+            guard !sessionIsStarting else {
+                throw ASREngineError.backendUnavailable("Wait for dictation startup to finish before removing a speech model.")
+            }
+            guard loadedConfig?.modelID != modelID || !sessionIsActive else {
                 throw ASREngineError.backendUnavailable("Stop dictation before removing the active model.")
             }
+            modelRemovalReservations[modelID] = token
+        }
+    }
+
+    func endModelRemoval(modelID: String, token: UUID) {
+        withLock {
+            guard modelRemovalReservations[modelID] == token else { return }
+            modelRemovalReservations.removeValue(forKey: modelID)
+        }
+    }
+
+    func releaseModelForRemoval(modelID: String, token: UUID) throws -> Bool {
+        try withLock {
+            guard modelRemovalReservations[modelID] == token else {
+                throw ASREngineError.backendUnavailable("Speech model removal reservation expired.")
+            }
+            guard prepareGeneration == nil else {
+                throw ASREngineError.backendUnavailable(
+                    "Wait for speech model preparation to finish before removing it.")
+            }
+            guard loadedConfig?.modelID == modelID else { return false }
             let replacement = try engineFactory(runtime)
             callbackBinding.invalidate()
             engine.releaseResources()
             engine = replacement
             loadedModelPath = nil
             loadedConfig = nil
+            return true
         }
     }
 

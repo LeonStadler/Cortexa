@@ -144,7 +144,10 @@ private final class BridgeTestRuntime: DictationRuntimeControlling, DictationJob
     var onSessionActivityChanged: ((Bool) -> Void)?
     var onPermissionInteractionFinished: (() -> Void)?
 
-    func releaseModelBeforeRemoval(modelID: String) throws {}
+    func beginModelRemoval(modelID: String) throws -> SpeechModelRemovalLease {
+        SpeechModelRemovalLease(modelID: modelID, token: UUID())
+    }
+    func endModelRemoval(_ lease: SpeechModelRemovalLease) {}
     func deleteHistoryJob(id: UUID) throws {}
     func markOrphanedJobsInterrupted() throws -> [UUID] { [] }
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary] { [] }

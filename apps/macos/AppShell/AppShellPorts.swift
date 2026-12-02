@@ -1,6 +1,11 @@
 import AIProcessingCore
 import Foundation
 
+struct SpeechModelRemovalLease: Equatable, Sendable {
+    let modelID: String
+    let token: UUID
+}
+
 protocol DictationJobPersistenceControlling: AnyObject {
     func deleteHistoryJob(id: UUID) throws
     func markOrphanedJobsInterrupted() throws -> [UUID]
@@ -25,7 +30,8 @@ protocol DictationRuntimeControlling: AnyObject {
     var onSessionActivityChanged: ((Bool) -> Void)? { get set }
     var onPermissionInteractionFinished: (() -> Void)? { get set }
 
-    func releaseModelBeforeRemoval(modelID: String) throws
+    func beginModelRemoval(modelID: String) throws -> SpeechModelRemovalLease
+    func endModelRemoval(_ lease: SpeechModelRemovalLease)
     func prepareRuntime()
     func prepareRuntimeIfModelAvailable()
     func setVoiceModelActiveDuration(_ duration: VoiceModelActiveDuration)

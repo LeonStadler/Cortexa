@@ -89,10 +89,29 @@ struct SpeechEngineConfigurationCoordinator {
         runtimeController.loadedModelID()
     }
 
-    func releaseModelBeforeRemoval(modelID: String, sessionIsActive: Bool) throws {
-        try runtimeController.releaseModelBeforeRemoval(
+    func modelRemovalReservationsSnapshot() -> Set<String> {
+        runtimeController.modelRemovalReservationsSnapshot()
+    }
+
+    func reserveModelRemoval(
+        modelID: String,
+        token: UUID,
+        sessionIsActive: Bool,
+        sessionIsStarting: Bool
+    ) throws {
+        try runtimeController.reserveModelRemoval(
             modelID: modelID,
-            sessionIsActive: sessionIsActive)
+            token: token,
+            sessionIsActive: sessionIsActive,
+            sessionIsStarting: sessionIsStarting)
+    }
+
+    func releaseModelForRemoval(_ lease: SpeechModelRemovalLease) throws -> Bool {
+        try runtimeController.releaseModelForRemoval(modelID: lease.modelID, token: lease.token)
+    }
+
+    func endModelRemoval(_ lease: SpeechModelRemovalLease) {
+        runtimeController.endModelRemoval(modelID: lease.modelID, token: lease.token)
     }
 
     func unloadToDefault() throws {
@@ -114,7 +133,8 @@ struct SpeechEngineConfigurationCoordinator {
             SpeechModelRuntimeAdapterRequest(
                 options: options,
                 sessionID: sessionID,
-                requestedModel: requestedModel))
+                requestedModel: requestedModel,
+                unavailableModelIDs: modelRemovalReservationsSnapshot()))
         try Task.checkCancellation()
         try ensureStartTaskActive(sessionID)
         return resolvedModel

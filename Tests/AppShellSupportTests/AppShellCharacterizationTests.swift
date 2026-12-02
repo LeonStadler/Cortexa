@@ -844,7 +844,10 @@ private final class StubDictationRuntime: DictationRuntimeControlling, Dictation
     private(set) var startupMaintenanceOrder: [String] = []
     private(set) var appliedAudioRetentionPolicy: AudioRetentionPolicy?
 
-    func releaseModelBeforeRemoval(modelID: String) throws {}
+    func beginModelRemoval(modelID: String) throws -> SpeechModelRemovalLease {
+        SpeechModelRemovalLease(modelID: modelID, token: UUID())
+    }
+    func endModelRemoval(_ lease: SpeechModelRemovalLease) {}
     func deleteHistoryJob(id: UUID) throws { deletedHistoryJobIDs.append(id) }
     func markOrphanedJobsInterrupted() throws -> [UUID] {
         startupMaintenanceOrder.append("interrupted-jobs")

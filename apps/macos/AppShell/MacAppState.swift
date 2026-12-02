@@ -682,6 +682,16 @@ final class MacAppState: ObservableObject {
     }()
     lazy var speechModelController = SpeechModelController(
         voiceModelInstaller: voiceModelInstaller,
+        removalOperations: SpeechModelRemovalOperations(
+            removeWhisperModel: { [voiceModelInstaller] descriptor in
+                _ = try await voiceModelInstaller.remove(descriptor)
+            },
+            removeNativeModel: { [voiceModelInstaller] descriptor in
+                try await voiceModelInstaller.removeNativeModel(descriptor)
+            },
+            refreshInstalledFileNames: { [voiceModelInstaller] in
+                try await voiceModelInstaller.installedVoiceModelFileNames()
+            }),
         currentSelectedLanguage: { [weak self] in
             self?.selectedLanguage ?? .german
         },
