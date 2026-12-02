@@ -29,6 +29,7 @@ func shouldPublishVoiceModelOperation(
 
 @MainActor
 final class SpeechModelController {
+    private var voiceSelectionRevisionTracker = VoiceSelectionRevisionTracker()
     private var installationTasks: [String: Task<Void, Never>] = [:]
     private let voiceModelInstaller: VoiceModelInstaller
     private let currentSelectedLanguage: () -> DictationLanguage
@@ -87,6 +88,18 @@ final class SpeechModelController {
         self.currentVoiceModelOperationStates = currentVoiceModelOperationStates
         self.setVoiceModelOperationStates = setVoiceModelOperationStates
         self.appendDiagnostic = appendDiagnostic
+    }
+
+    var voiceSelectionRevision: UInt64 {
+        voiceSelectionRevisionTracker.current
+    }
+
+    func recordVoiceSelectionChange<Value: Equatable>(from oldValue: Value, to newValue: Value) {
+        voiceSelectionRevisionTracker.recordChange(from: oldValue, to: newValue)
+    }
+
+    func isVoiceSelectionRevisionCurrent(_ revision: UInt64) -> Bool {
+        voiceSelectionRevisionTracker.isCurrent(revision)
     }
 
     func refreshVoiceModelCatalog() {
