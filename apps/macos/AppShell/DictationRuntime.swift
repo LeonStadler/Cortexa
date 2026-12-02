@@ -1716,22 +1716,24 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func speechRuntimeEventHandler() -> SpeechEngineConfigurationCoordinator.EventHandler {
-        { [weak self] event in
-            guard let self else { return }
-            switch event {
-            case .partial(let sessionID, let partial):
-                guard self.sessionState.snapshot().sessionID == sessionID else { return }
-                self.handlePartialText(partial, sessionID: sessionID)
-            case .failure(let sessionID, let error):
-                Task { [weak self] in
-                    await self?.abortSession(
-                        reason: "Live transcription failed: \(error.localizedDescription)",
-                        requiredActiveSession: sessionID)
-                }
-            case .diagnostic(_, let diagnostic):
-                self.publishDebug(diagnostic)
-            }
-        }
+        let coordinator = DictationASREventCoordinator(
+            operations: DictationASREventOperations(
+                currentSessionID: { [weak self] in
+                    self?.sessionState.snapshot().sessionID
+                },
+                handlePartial: { [weak self] partial, sessionID in
+                    guard let self else { return }
+                    self.handlePartialText(partial, sessionID: sessionID)
+                },
+                abortSession: { [weak self] reason, sessionID in
+                    guard let self else { return }
+                    await self.abortSession(reason: reason, requiredActiveSession: sessionID)
+                },
+                publishDiagnostic: { [weak self] diagnostic in
+                    guard let self else { return }
+                    self.publishDebug(diagnostic)
+                }))
+        return { event in coordinator.handle(event) }
     }
 
     func releaseModelBeforeRemoval(modelID: String) throws {
