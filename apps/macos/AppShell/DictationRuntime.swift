@@ -13,14 +13,43 @@ import SnippetCore
 import TextTargetMac
 
 final class DictationRuntime: @unchecked Sendable {
-    var onStatus: ((DictationRuntimeStatus) -> Void)?
-    var onDiagnostic: ((String) -> Void)?
-    var onDebugEvent: ((String) -> Void)?
-    var onTranscript: ((String) -> Void)?
-    var onFinalTranscript: ((FinalTranscriptEvent) -> Void)?
-    var onSessionActivityChanged: ((Bool) -> Void)?
+    private let eventHandlerStore = DictationRuntimeEventHandlerStore()
+
+    var onStatus: ((DictationRuntimeStatus) -> Void)? {
+        get { eventHandlerStore.onStatus }
+        set { eventHandlerStore.onStatus = newValue }
+    }
+
+    var onDiagnostic: ((String) -> Void)? {
+        get { eventHandlerStore.onDiagnostic }
+        set { eventHandlerStore.onDiagnostic = newValue }
+    }
+
+    var onDebugEvent: ((String) -> Void)? {
+        get { eventHandlerStore.onDebugEvent }
+        set { eventHandlerStore.onDebugEvent = newValue }
+    }
+
+    var onTranscript: ((String) -> Void)? {
+        get { eventHandlerStore.onTranscript }
+        set { eventHandlerStore.onTranscript = newValue }
+    }
+
+    var onFinalTranscript: ((FinalTranscriptEvent) -> Void)? {
+        get { eventHandlerStore.onFinalTranscript }
+        set { eventHandlerStore.onFinalTranscript = newValue }
+    }
+
+    var onSessionActivityChanged: ((Bool) -> Void)? {
+        get { eventHandlerStore.onSessionActivityChanged }
+        set { eventHandlerStore.onSessionActivityChanged = newValue }
+    }
+
     /// Mikrofon-/AX-Dialoge oder TCC-Updates: UI soll `authorizationStatus` / AX erneut lesen.
-    var onPermissionInteractionFinished: (() -> Void)?
+    var onPermissionInteractionFinished: (() -> Void)? {
+        get { eventHandlerStore.onPermissionInteractionFinished }
+        set { eventHandlerStore.onPermissionInteractionFinished = newValue }
+    }
 
     private let processQueue: DispatchQueue
     private let adapters: DictationRuntimeAdapters
@@ -1263,7 +1292,7 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func publishPermissionInteractionFinished() {
         DispatchQueue.main.async { [weak self] in
-            self?.onPermissionInteractionFinished?()
+            self?.eventHandlerStore.publishPermissionInteractionFinished()
         }
     }
 
@@ -1968,7 +1997,7 @@ final class DictationRuntime: @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in
             guard let self,
                   self.sessionStatusCoordinator.isCurrent(generation: generation) else { return }
-            self.onStatus?(value)
+            self.eventHandlerStore.publishStatus(value)
         }
     }
 
@@ -1979,37 +2008,37 @@ final class DictationRuntime: @unchecked Sendable {
             guard let self,
                   self.sessionStatusCoordinator.isCurrent(
                       sessionID: sessionID, generation: generation) else { return }
-            self.onStatus?(value)
+            self.eventHandlerStore.publishStatus(value)
         }
     }
 
     private func publishDiagnostic(_ value: String) {
         DispatchQueue.main.async { [weak self] in
-            self?.onDiagnostic?(value)
+            self?.eventHandlerStore.publishDiagnostic(value)
         }
     }
 
     private func publishDebug(_ value: String) {
         DispatchQueue.main.async { [weak self] in
-            self?.onDebugEvent?(value)
+            self?.eventHandlerStore.publishDebugEvent(value)
         }
     }
 
     private func publishTranscript(_ value: String) {
         DispatchQueue.main.async { [weak self] in
-            self?.onTranscript?(value)
+            self?.eventHandlerStore.publishTranscript(value)
         }
     }
 
     private func publishFinalTranscript(_ value: FinalTranscriptEvent) {
         DispatchQueue.main.async { [weak self] in
-            self?.onFinalTranscript?(value)
+            self?.eventHandlerStore.publishFinalTranscript(value)
         }
     }
 
     private func publishSessionActivity(_ isActive: Bool) {
         DispatchQueue.main.async { [weak self] in
-            self?.onSessionActivityChanged?(isActive)
+            self?.eventHandlerStore.publishSessionActivityChanged(isActive)
         }
     }
 }
