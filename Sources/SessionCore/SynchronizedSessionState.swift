@@ -82,6 +82,26 @@ public final class SynchronizedSessionState: @unchecked Sendable {
         locked { machine.snapshot() }
     }
 
+    /// Calculates a toggle decision from the same serialized state used for transitions.
+    public func toggleDecision() -> SessionToggleDecision {
+        locked { SessionCommandPolicy.toggle(for: machine.snapshot()) }
+    }
+
+    /// Calculates a cancellation decision from the current serialized session state.
+    public func cancelDecision() -> SessionCancelDecision {
+        locked { SessionCommandPolicy.cancel(for: machine.snapshot()) }
+    }
+
+    /// Calculates the finish-before-termination action from the current state.
+    public func finishBeforeTerminationDecision() -> SessionTerminationDecision {
+        locked { SessionCommandPolicy.finishBeforeTermination(for: machine.snapshot()) }
+    }
+
+    /// Calculates the save-before-termination action from the current state.
+    public func saveBeforeTerminationDecision() -> SessionTerminationDecision {
+        locked { SessionCommandPolicy.saveBeforeTermination(for: machine.snapshot()) }
+    }
+
     public func reset() {
         // The lifecycle owner releases an abort reservation after cleanup and journal finish.
         locked { machine.reset() }

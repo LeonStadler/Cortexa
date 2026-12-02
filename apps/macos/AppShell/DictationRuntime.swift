@@ -1438,9 +1438,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func toggle(options: DictationStartOptions) async {
-        let decision = withSessionLock {
-            SessionCommandPolicy.toggle(for: sessionState.snapshot())
-        }
+        let decision = sessionState.toggleDecision()
 
         switch decision {
         case let .cancelStart(sessionID):
@@ -1462,9 +1460,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func cancel() async {
-        let decision = withSessionLock {
-            SessionCommandPolicy.cancel(for: sessionState.snapshot())
-        }
+        let decision = sessionState.cancelDecision()
 
         guard case let .cancel(sessionID) = decision else {
             if case .missingSessionID = decision {
@@ -1486,16 +1482,12 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func finishDictationAndPrepareForTermination() async {
-        let decision = withSessionLock {
-            SessionCommandPolicy.finishBeforeTermination(for: sessionState.snapshot())
-        }
+        let decision = sessionState.finishBeforeTerminationDecision()
         await prepareForTermination(decision: decision)
     }
 
     func saveDictationAndPrepareForTermination() async {
-        let decision = withSessionLock {
-            SessionCommandPolicy.saveBeforeTermination(for: sessionState.snapshot())
-        }
+        let decision = sessionState.saveBeforeTerminationDecision()
         await prepareForTermination(decision: decision)
     }
 

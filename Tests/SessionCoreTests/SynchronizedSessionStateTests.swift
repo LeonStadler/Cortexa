@@ -93,6 +93,37 @@ final class SynchronizedSessionStateTests: XCTestCase {
         XCTAssertFalse(state.acceptsStartTask(sessionID: sessionID))
     }
 
+    func testCommandDecisionsAreReadFromTheOwnedSessionState() {
+        let state = SynchronizedSessionState()
+        XCTAssertEqual(state.toggleDecision(), .start)
+        XCTAssertEqual(state.cancelDecision(), .notRunning)
+
+        let sessionID = UUID()
+        XCTAssertEqual(
+            state.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert)),
+            .applied)
+        XCTAssertEqual(state.toggleDecision(), .cancelStart(sessionID: sessionID))
+        XCTAssertEqual(state.cancelDecision(), .cancel(sessionID: sessionID))
+        XCTAssertEqual(
+            state.finishBeforeTerminationDecision(),
+            .cancelStartingSession(sessionID: sessionID))
+        XCTAssertEqual(
+            state.saveBeforeTerminationDecision(),
+            .cancelActiveSession(sessionID: sessionID))
+
+        XCTAssertEqual(
+            state.handle(.recordingStarted(sessionID: sessionID)),
+            .applied)
+        XCTAssertEqual(state.toggleDecision(), .stop(sessionID: sessionID))
+        XCTAssertEqual(state.cancelDecision(), .cancel(sessionID: sessionID))
+        XCTAssertEqual(
+            state.finishBeforeTerminationDecision(),
+            .stopActiveSession(sessionID: sessionID))
+        XCTAssertEqual(
+            state.saveBeforeTerminationDecision(),
+            .cancelActiveSession(sessionID: sessionID))
+    }
+
     func testAbortAdmissionIsOwnedByOneMatchingSessionUntilReleased() throws {
         let state = SynchronizedSessionState()
         let sessionID = UUID()
