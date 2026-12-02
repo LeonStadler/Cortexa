@@ -111,6 +111,24 @@ final class AIProviderControllerTests: XCTestCase {
         XCTAssertTrue(controller.aiModels.contains(where: { $0.id == state.selectedAIModelID }))
     }
 
+    func testFallbackSelectionDoesNotRebuildTheAIStackTwice() {
+        let state = AIProviderControllerState()
+        let runtime = AppShellTestDictationRuntime()
+        var controller: AIProviderController?
+        controller = makeController(
+            state: state,
+            secretStore: AppShellTestSecretStore(),
+            runtime: runtime,
+            onSelectedAIModelIDChange: {
+                controller?.selectedAIModelDidChange()
+            })
+
+        controller?.rebuildAIProcessingStack(reason: "initial-load")
+
+        XCTAssertNotNil(state.selectedAIModelID)
+        XCTAssertEqual(runtime.aiProcessingServiceCount, 1)
+    }
+
     func testSelectedAIModelRefreshKeepsExistingSelectionWhenItIsStillAvailable() {
         let state = AIProviderControllerState()
         let controller = makeController(state: state)
@@ -152,6 +170,19 @@ final class AIProviderControllerTests: XCTestCase {
         secretStore: AppShellTestSecretStore = AppShellTestSecretStore(),
         runtime: AppShellTestDictationRuntime = AppShellTestDictationRuntime()
     ) -> AIProviderController {
+        makeController(
+            state: state,
+            secretStore: secretStore,
+            runtime: runtime,
+            onSelectedAIModelIDChange: {})
+    }
+
+    private func makeController(
+        state: AIProviderControllerState,
+        secretStore: AppShellTestSecretStore,
+        runtime: AppShellTestDictationRuntime,
+        onSelectedAIModelIDChange: @escaping () -> Void
+    ) -> AIProviderController {
         AIProviderController(
             aiRemoteProviderSecretStore: secretStore,
             dictationRuntime: runtime,
@@ -160,7 +191,10 @@ final class AIProviderControllerTests: XCTestCase {
             currentRemoteProviderAPIKeyDraft: { state.remoteProviderAPIKeyDraft },
             setRemoteProviderAPIKeyDraft: { state.remoteProviderAPIKeyDraft = $0 },
             currentSelectedAIModelID: { state.selectedAIModelID },
-            setSelectedAIModelID: { state.selectedAIModelID = $0 },
+            setSelectedAIModelID: {
+                state.selectedAIModelID = $0
+                onSelectedAIModelIDChange()
+            },
             currentAIProcessingEnabled: { state.aiProcessingEnabled },
             setAIProcessingEnabled: { state.aiProcessingEnabled = $0 },
             persistRemoteProviders: {

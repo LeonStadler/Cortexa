@@ -28,6 +28,7 @@ final class AIProviderController: ObservableObject {
 
     private var aiProcessingService = AIProcessingService()
     private var modelRefreshTasks: [String: Task<Void, Never>] = [:]
+    private var isSynchronizingModelSelection = false
 
     init(
         aiRemoteProviderSecretStore: AIRemoteProviderSecretStoring,
@@ -68,6 +69,7 @@ final class AIProviderController: ObservableObject {
     }
 
     func selectedAIModelDidChange() {
+        guard !isSynchronizingModelSelection else { return }
         rebuildAIProcessingStack(reason: "model-selection")
     }
 
@@ -220,7 +222,7 @@ final class AIProviderController: ObservableObject {
             currentSelectedAIModelID() != fallbackModelID
         {
             let previousSelection = currentSelectedAIModelID()
-            setSelectedAIModelID(fallbackModelID)
+            synchronizeSelectedAIModel(fallbackModelID)
             if previousSelection != nil, fallbackModelID != nil {
                 appendDiagnostic(
                     "Das zuvor gewählte AI-Modell ist nicht mehr verfügbar. Ein anderes verfügbares Modell wurde ausgewählt."
@@ -242,6 +244,12 @@ final class AIProviderController: ObservableObject {
         appendAudit(
             "ai.catalog.refresh reason=\(reason) models=\(catalog.allModels.count) available=\(catalog.availableModels.count)"
         )
+    }
+
+    private func synchronizeSelectedAIModel(_ modelID: String?) {
+        isSynchronizingModelSelection = true
+        defer { isSynchronizingModelSelection = false }
+        setSelectedAIModelID(modelID)
     }
 
     private var selectedRemoteProvider: AIRemoteProviderConfiguration? {
