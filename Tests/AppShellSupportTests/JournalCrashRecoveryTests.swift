@@ -1,3 +1,5 @@
+import AIProcessingCore
+import ASRCore
 import AudioCore
 import Darwin
 import Foundation
@@ -164,14 +166,23 @@ final class JournalCrashRecoveryTests: XCTestCase {
             let attemptID = UUID()
             let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
             let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
-            _ = try repository.importLegacyHistory([
-                LegacyTranscriptRecord(id: jobID, createdAt: timestamp, transcript: "saved result",
-                                       languageCode: "de", mode: "finalize")
-            ])
-            let source = try XCTUnwrap(repository.listAttempts(jobID: jobID).first)
+            let sourceAttempt = DictationProcessingAttempt(
+                id: UUID(), jobID: jobID, pipeline: .finalize, state: .succeeded,
+                configuration: makeReprocessingSnapshot(), createdAt: timestamp,
+                updatedAt: timestamp,
+                checkpointStage: DictationProcessingCheckpointStage.complete.rawValue,
+                checkpointOffset: 4, failureMessage: nil)
+            try repository.createJobAndAttempt(
+                job: DictationJob(
+                    id: jobID, createdAt: timestamp, updatedAt: timestamp,
+                    state: .completed, activeResultRevisionID: nil),
+                attempt: sourceAttempt)
+            _ = try repository.appendResultRevision(
+                jobID: jobID, attemptID: sourceAttempt.id,
+                transcript: "saved result", createdAt: timestamp)
             let attempt = DictationProcessingAttempt(
                 id: attemptID, jobID: jobID, pipeline: .reprocess, state: .running,
-                configuration: source.configuration, createdAt: Date(), updatedAt: Date(),
+                configuration: sourceAttempt.configuration, createdAt: Date(), updatedAt: Date(),
                 checkpointStage: DictationProcessingCheckpointStage.audio.rawValue,
                 checkpointOffset: 0, failureMessage: nil)
             try repository.beginAttempt(attempt, updatedAt: Date())
@@ -213,13 +224,12 @@ final class JournalCrashRecoveryTests: XCTestCase {
                 let expectedOffset: Int64 = boundary == "before" ? 2 : 4
                 XCTAssertEqual(try repository.attempt(id: attemptID).checkpointOffset, expectedOffset)
                 XCTAssertEqual(try Data(contentsOf: audioURL).count, 16)
-                let writer = try PCMJournalWriter(
-                    fileURL: audioURL, confirmedSampleOffset: expectedOffset,
-                    maximumPendingSamples: 16, checkpointHandler: { _ in }, failureHandler: { _ in })
-                try await writer.finish()
-                let expectedSamples: [Float] = boundary == "before" ? [0.25, -0.5] : [0.25, -0.5, 0.75, -1]
-                let expectedBits = expectedSamples.map { $0.bitPattern.littleEndian }
-                XCTAssertEqual(try Data(contentsOf: audioURL), expectedBits.withUnsafeBytes { Data($0) })
+                let rawJournalSamples: [Float] = [0.25, -0.5, 0.75, -1]
+                let rawJournalBits = rawJournalSamples.map { $0.bitPattern.littleEndian }
+                XCTAssertEqual(
+                    try Data(contentsOf: audioURL),
+                    rawJournalBits.withUnsafeBytes { Data($0) },
+                    "The crash fixture must retain the unconfirmed audio tail.")
             }
             XCTAssertEqual(try makeJobPersistenceAdapter(for: runtime).markOrphanedJobsInterrupted(), [jobID])
             XCTAssertEqual(try repository.attempt(id: attemptID).state, .interrupted)
@@ -227,7 +237,100 @@ final class JournalCrashRecoveryTests: XCTestCase {
             if boundary == "asr" {
                 XCTAssertTrue(try XCTUnwrap(makeJobPersistenceAdapter(for: runtime).loadRecoverableDictations().first).canResumeTextProcessing)
             }
+
+            let recoverable = try XCTUnwrap(
+                makeJobPersistenceAdapter(for: runtime)
+                    .loadRecoverableDictations().first(where: { $0.id == jobID }))
+            if boundary != "asr" {
+                XCTAssertEqual(recoverable.confirmedSampleCount, boundary == "before" ? 2 : 4)
+                XCTAssertTrue(recoverable.canReprocessAudio)
+            }
+            let recoveredTranscript = boundary == "asr"
+                ? "durably recognized"
+                : "recovered-\(boundary)"
+            let recoveredCoordinator = makeReprocessingCoordinator(
+                root: root,
+                transcription: { _, wavURL in
+                    XCTAssertNotEqual(boundary, "asr", "An ASR-complete checkpoint must skip recognition.")
+                    let wav = try Data(contentsOf: wavURL)
+                    let expectedSamples: [Float] = boundary == "before"
+                        ? [0.25, -0.5]
+                        : [0.25, -0.5, 0.75, -1]
+                    let expectedPayload = expectedSamples.map {
+                        min(0.95, max(-0.95, $0)).bitPattern.littleEndian
+                    }
+                    XCTAssertGreaterThanOrEqual(wav.count, 44)
+                    let actualAudioPayload = Array(wav.dropFirst(44))
+                    let expectedAudioPayload = expectedPayload.withUnsafeBytes { Array($0) }
+                    XCTAssertEqual(
+                        actualAudioPayload,
+                        expectedAudioPayload,
+                        "Boundary \(boundary): actual \(actualAudioPayload), expected \(expectedAudioPayload).")
+                    return FinalTranscript(text: recoveredTranscript, segments: [], language: "de")
+                })
+            let reprocessTask = try XCTUnwrap(recoveredCoordinator.start(jobID: jobID))
+            try await recoveredCoordinator.waitForCompletion(of: reprocessTask)
+
+            let revisions = try repository.resultRevisions(jobID: jobID)
+            XCTAssertEqual(revisions.count, 2)
+            XCTAssertEqual(revisions.first(where: { !$0.isActive })?.transcript, "saved result")
+            XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, recoveredTranscript)
+            XCTAssertEqual(try repository.job(id: jobID).state, .completed)
         }
+    }
+
+    private func makeReprocessingCoordinator(
+        root: URL,
+        transcription: @escaping DictationReprocessingCoordinator.AudioTranscriptionOperation
+    ) -> DictationReprocessingCoordinator {
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        let repositoryProvider = SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL)
+        let audioArtifacts = AudioJournalArtifactStore(directoryURL: audioDirectory)
+        let maintenanceStore = SQLiteDictationJobMaintenanceStore(
+            repositoryProvider: repositoryProvider,
+            audioArtifacts: audioArtifacts,
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root))
+        let jobStore = DurableDictationJobCoordinator(
+            repositoryProvider: repositoryProvider,
+            maintenanceStore: maintenanceStore,
+            audioJournalArtifactStore: audioArtifacts,
+            audioProcessingQueue: AudioProcessingQueue(
+                label: "cortexa.test.journal-crash-reprocess",
+                qos: .userInitiated))
+        return DictationReprocessingCoordinator(
+            jobStore: jobStore,
+            audioArtifacts: jobStore.audioJournalArtifactStore,
+            speechModelArtifactLocator: SpeechModelArtifactLocator(),
+            textProcessor: DictationTextProcessor(),
+            aiServiceProvider: { AIProcessingService() },
+            publishFinalTranscript: { _ in },
+            publishDiagnostic: { _ in },
+            publishProcessingOutcome: { _ in },
+            injectedOperation: nil,
+            audioTranscriptionOperation: transcription)
+    }
+
+    private func makeReprocessingSnapshot() -> DictationConfigurationSnapshot {
+        DictationConfigurationSnapshot(
+            snapshotSchemaVersion: 1, pipelineVersion: 1,
+            modelProviderID: "local", modelID: "whisper-small", modelRevision: nil,
+            languageCode: "de", translationEnabled: false, preprocessingVersion: 1,
+            audioProcessing: SnapshotAudioProcessingOptions(
+                inputLevelCompensationEnabled: false, silenceRemovalEnabled: false,
+                dynamicNormalizationEnabled: false, noiseSuppressionLevel: 0),
+            asrOptions: SnapshotASROptions(
+                effectiveLatencyProfile: "quality", effectiveThreadCount: 4,
+                effectiveBeamSize: 1, effectiveChunkMilliseconds: 500,
+                maximumRecordingDurationSeconds: nil),
+            aiProviderID: nil, aiModelID: nil, snippetRules: [], dictionaryTerms: [],
+            aiOptions: SnapshotAIOptions(
+                enabled: false, applyDuringLiveInsertion: false, applyToFinalResult: false,
+                revisionGoal: "cleanup", formattingMode: "asSpoken", writingStyle: "none",
+                salutation: "none", cleanupEnabled: false, cleanupIntensity: 0,
+                toneAdjustmentEnabled: false, salutationAdjustmentEnabled: false,
+                formatAdaptationEnabled: false),
+            asrPrompt: nil)
     }
 
     func testCrashChild() async throws {
