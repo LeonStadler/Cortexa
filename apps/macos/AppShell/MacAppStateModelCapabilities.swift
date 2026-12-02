@@ -324,17 +324,14 @@ extension MacAppState {
             }
             setSelectedVoiceModel(model)
             guard selectedVoiceModelID == model.id else { return }
-            if affectedLanguage != .auto {
-                voiceLanguageOverrides.removeAll { $0.languageCode == affectedLanguage.rawValue }
-                switch choice {
-                case .language:
-                    break
-                default:
-                    if hadOverride {
-                        voiceLanguageOverrides.append(VoiceLanguageOverride(
-                            languageCode: affectedLanguage.rawValue, modelID: model.id))
-                    }
-                }
+            if let updatedOverrides = VoiceModelCapabilityPolicy().languageOverridesAfterCapabilitySelection(
+                choice: choice,
+                currentLanguage: currentLanguage,
+                hadOverride: hadOverride,
+                selectedModel: model,
+                currentOverrides: voiceLanguageOverrides
+            ) {
+                voiceLanguageOverrides = updatedOverrides
             }
         }
         switch choice {
