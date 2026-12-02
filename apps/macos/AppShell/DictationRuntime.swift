@@ -1443,44 +1443,50 @@ final class DictationRuntime: @unchecked Sendable {
             "dictation.start.requested mode=\(options.mode == .streaming ? "streaming" : "finalize") language=\(options.language.rawValue) translation=\(options.translationOutput.rawValue) performance=\(options.performance.rawValue)"
         )
         await cancelRuntimeUnloadTaskAndWait()
-        let startDecision = withSessionLock { () -> (String?, UUID?, Task<Void, Error>?, Task<Void, Never>?) in
+        let startAdmission = withSessionLock { () -> DictationSessionStartAdmission in
             let sessionSnapshot = sessionState.snapshot()
             if jobOperationAdmission.isAudioCleanupInProgress || sessionCleanupGate.isActive || abortInProgress {
-                return ("Die lokale Wiederherstellung wird noch vorbereitet. Bitte kurz warten.", nil, nil, nil)
+                return .rejected("Die lokale Wiederherstellung wird noch vorbereitet. Bitte kurz warten.")
             }
             if isRunning(state: sessionSnapshot.state) {
-                return (DictationRuntimeError.alreadyRunning.localizedDescription, nil, nil, nil)
+                return .rejected(DictationRuntimeError.alreadyRunning.localizedDescription)
             }
             if isStarting(state: sessionSnapshot.state) {
-                return ("Diktat startet bereits.", nil, nil, nil)
+                return .rejected("Diktat startet bereits.")
             }
             let sessionID = UUID()
             let mode: SessionMode = options.mode == .streaming ? .streamingInsert : .finalizeInsert
             guard aiProcessingServiceSessionStore.beginSession(id: sessionID) else {
-                return ("Eine vorherige AI-Verarbeitungssitzung wird noch abgeschlossen.", nil, nil, nil)
+                return .rejected("Eine vorherige AI-Verarbeitungssitzung wird noch abgeschlossen.")
             }
             guard sessionState.handle(.startRequested(sessionID: sessionID, mode: mode)) == .applied else {
                 _ = aiProcessingServiceSessionStore.endSession(id: sessionID)
-                return ("Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden.", nil, nil, nil)
+                return .rejected("Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden.")
             }
-            invalidateASRCallbacks()
             sessionStatusCoordinator.begin(sessionID: sessionID)
-            let reprocessTask = activeReprocessTask
-            let startTask = makeStartTask(
-                sessionID: sessionID,
-                options: options,
-                reprocessTask: reprocessTask)
-            return (nil, sessionID, reprocessTask, startTask)
+            return .accepted(sessionID: sessionID, reprocessingTask: activeReprocessTask)
         }
 
-        if let startPermissionMessage = startDecision.0 {
-            publishDiagnostic(startPermissionMessage)
+        guard case let .accepted(sessionID, reprocessingTask) = startAdmission else {
+            guard case let .rejected(message) = startAdmission else { return }
+            publishDiagnostic(message)
             return
         }
 
-        guard let sessionID = startDecision.1, let startTask = startDecision.3 else { return }
+        // Callback invalidation and Task creation can touch other synchronized services. Keep
+        // them outside the lock that atomically admits the session state transition.
+        invalidateASRCallbacks()
+        let startTask = makeStartTask(
+            sessionID: sessionID,
+            options: options,
+            reprocessTask: reprocessingTask)
         await sessionLifecycleCoordinator.registerStartTask(startTask, for: sessionID)
-        startDecision.2?.cancel()
+        reprocessingTask?.cancel()
+    }
+
+    private enum DictationSessionStartAdmission {
+        case rejected(String)
+        case accepted(sessionID: UUID, reprocessingTask: Task<Void, Error>?)
     }
 
     func stop() async {
