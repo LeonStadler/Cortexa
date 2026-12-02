@@ -5,7 +5,7 @@ import Foundation
 import JobPersistence
 import SnippetCore
 
-enum DictationMode {
+enum DictationMode: Sendable {
     case finalize
     case streaming
 }
@@ -30,7 +30,7 @@ enum DictationRuntimeStatus: Equatable, Sendable {
     }
 }
 
-enum DictationLanguage: String, CaseIterable, Identifiable {
+enum DictationLanguage: String, CaseIterable, Identifiable, Sendable {
     case german = "de"
     case english = "en"
     case french = "fr"
@@ -165,7 +165,7 @@ enum DictationLanguage: String, CaseIterable, Identifiable {
     }
 }
 
-enum TranslationOutputMode: String, CaseIterable, Identifiable {
+enum TranslationOutputMode: String, CaseIterable, Identifiable, Sendable {
     case original
     case english
 
@@ -186,7 +186,7 @@ enum TranslationOutputMode: String, CaseIterable, Identifiable {
 
 }
 
-enum DictationPerformance: String, CaseIterable, Identifiable {
+enum DictationPerformance: String, CaseIterable, Identifiable, Sendable {
     case auto
     case fast
     case balanced
@@ -223,7 +223,7 @@ enum DictationPerformance: String, CaseIterable, Identifiable {
     }
 }
 
-struct DictationStartOptions {
+struct DictationStartOptions: Sendable {
     let mode: DictationMode
     let language: DictationLanguage
     let translationOutput: TranslationOutputMode
@@ -247,7 +247,7 @@ struct DictationStartOptions {
     let soundFeedback: SoundFeedbackConfiguration
 }
 
-enum FinalResultDeliveryMode: String, CaseIterable, Identifiable {
+enum FinalResultDeliveryMode: String, CaseIterable, Identifiable, Sendable {
     case insert
     case clipboardOnly
 

@@ -78,7 +78,7 @@ final class VoiceModelOperationStore: ObservableObject {
     }
 }
 
-enum LiveRewriteScope: String, CaseIterable, Identifiable {
+enum LiveRewriteScope: String, CaseIterable, Identifiable, Sendable {
     case currentSentence
     case currentSentenceAndPreviousSentence
     case currentSentenceAndTwoPreviousSentences

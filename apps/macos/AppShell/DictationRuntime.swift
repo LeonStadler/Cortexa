@@ -1270,21 +1270,6 @@ final class DictationRuntime: @unchecked Sendable {
         await sessionLifecycleCoordinator.cancel(sessionID: sessionID)
     }
 
-    private func makeStartTask(
-        sessionID: UUID,
-        options: DictationStartOptions,
-        reprocessTask: Task<Void, Error>?
-    ) -> Task<Void, Never> {
-        Task { [weak self] in
-            guard let self else { return }
-            await self.sessionStartCoordinator.runStartTask(
-                sessionID: sessionID,
-                options: options,
-                reprocessTask: reprocessTask,
-                taskOperations: self.sessionStartTaskOperations)
-        }
-    }
-
     private func handleMicrophonePermissionDenied(sessionID: UUID) async {
         guard handleSessionEvent(
             .permissionChanged(sessionID: sessionID, granted: false),
@@ -1452,11 +1437,14 @@ final class DictationRuntime: @unchecked Sendable {
         // Callback invalidation and Task creation can touch other synchronized services. Keep
         // them outside the lock that atomically admits the session state transition.
         invalidateASRCallbacks()
-        let startTask = makeStartTask(
-            sessionID: sessionID,
-            options: options,
-            reprocessTask: reprocessingTask)
-        await sessionLifecycleCoordinator.registerStartTask(startTask, for: sessionID)
+        await sessionLifecycleCoordinator.registerStartTask(for: sessionID) { [weak self] in
+            guard let self else { return }
+            await self.sessionStartCoordinator.runStartTask(
+                sessionID: sessionID,
+                options: options,
+                reprocessTask: reprocessingTask,
+                taskOperations: self.sessionStartTaskOperations)
+        }
         reprocessingTask?.cancel()
     }
 

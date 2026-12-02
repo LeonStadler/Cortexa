@@ -41,15 +41,31 @@ actor DictationSessionLifecycleCoordinator {
         self.operations = operations
     }
 
-    func registerStartTask(_ task: Task<Void, Never>, for sessionID: UUID) {
+    func registerStartTask(
+        for sessionID: UUID,
+        operation: @escaping @Sendable () async -> Void
+    ) {
         let registrationID = UUID()
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.runStartTask(
+                for: sessionID,
+                registrationID: registrationID,
+                operation: operation)
+        }
         startTasksBySessionID[sessionID] = RegisteredStartTask(
             registrationID: registrationID,
             task: task)
-        Task { [weak self] in
-            await task.value
-            await self?.removeStartTask(for: sessionID, registrationID: registrationID)
-        }
+    }
+
+    private func runStartTask(
+        for sessionID: UUID,
+        registrationID: UUID,
+        operation: @Sendable () async -> Void
+    ) async {
+        guard startTasksBySessionID[sessionID]?.registrationID == registrationID else { return }
+        await operation()
+        removeStartTask(for: sessionID, registrationID: registrationID)
     }
 
     @discardableResult
