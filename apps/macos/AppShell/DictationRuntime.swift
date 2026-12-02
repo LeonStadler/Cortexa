@@ -96,6 +96,70 @@ final class DictationRuntime: @unchecked Sendable {
                 })
         }
     }
+    private let speechRuntimePreparationCoordinatorStore =
+        SynchronizedLazyValue<SpeechRuntimePreparationCoordinator>()
+    private var speechRuntimePreparationCoordinator: SpeechRuntimePreparationCoordinator {
+        speechRuntimePreparationCoordinatorStore.value {
+            let configurationResolver = speechRuntimeConfigurationResolver
+            return SpeechRuntimePreparationCoordinator(
+                operations: SpeechRuntimePreparationOperations(
+                    cancelPendingUnloadAndWait: { [weak self] in
+                        await self?.cancelRuntimeUnloadTaskAndWait()
+                    },
+                    prepareInstalledRuntime: { [weak self] in
+                        guard let self else { throw CancellationError() }
+                        return try await self.speechEngineConfigurationCoordinator.prepareInstalledRuntime()
+                    },
+                    preparationState: { [weak self] in
+                        guard let self else {
+                            return SpeechRuntimePreparationState(
+                                isPrepared: false,
+                                isPreparing: false,
+                                hasActiveSession: true)
+                        }
+                        return self.withSessionLock {
+                            let session = self.sessionState.snapshot()
+                            return SpeechRuntimePreparationState(
+                                isPrepared: self.runtimePrepared,
+                                isPreparing: self.speechEngineConfigurationCoordinator.snapshot().isPreparing,
+                                hasActiveSession: self.isRunning(state: session.state)
+                                    || self.isStarting(state: session.state))
+                        }
+                    },
+                    modelExists: { modelURL in
+                        FileManager.default.fileExists(atPath: modelURL.path)
+                    },
+                    makeBootstrapConfiguration: {
+                        configurationResolver.bootstrapConfiguration(
+                            modelID: LocalVoiceModelCatalog.defaultModelID,
+                            threadCount: max(2, ProcessInfo.processInfo.activeProcessorCount / 2))
+                    },
+                    isSessionIdle: { [weak self] in
+                        guard let self else { return false }
+                        return self.withSessionLock {
+                            let session = self.sessionState.snapshot()
+                            return !self.isRunning(state: session.state)
+                                && !self.isStarting(state: session.state)
+                        }
+                    },
+                    prepareBootstrapModel: { [weak self] modelURL, configuration, isSessionCurrent in
+                        guard let self else { throw CancellationError() }
+                        try await self.speechEngineConfigurationCoordinator.prepare(
+                            modelAt: modelURL,
+                            config: configuration,
+                            runtime: .whisperCpp,
+                            sessionID: nil,
+                            isSessionCurrent: isSessionCurrent,
+                            onEvent: self.speechRuntimeEventHandler())
+                    },
+                    scheduleUnload: { [weak self] in self?.scheduleRuntimeUnloadIfNeeded() },
+                    publishErrorStatus: { [weak self] generation in
+                        self?.publishStatus(.error, ifSessionStatusGenerationIs: generation)
+                    },
+                    publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
+                    publishDebug: { [weak self] message in self?.publishDebug(message) }))
+        }
+    }
     private let aiProcessingServiceSessionStore = AIProcessingServiceSessionStore(
         initialService: AIProcessingService())
     private let soundFeedbackPlayer = SoundFeedbackPlayer()
@@ -1346,14 +1410,8 @@ final class DictationRuntime: @unchecked Sendable {
         let statusGeneration = sessionStatusCoordinator.currentGeneration()
         Task { [weak self] in
             guard let self else { return }
-            await self.cancelRuntimeUnloadTaskAndWait()
-            do {
-                _ = try await self.speechEngineConfigurationCoordinator.prepareInstalledRuntime()
-            } catch {
-                self.publishStatus(.error, ifSessionStatusGenerationIs: statusGeneration)
-                self.publishDiagnostic("ASR init failed: \(error.localizedDescription)")
-                self.publishDebug("runtime.prepare.failed error=\(error.localizedDescription)")
-            }
+            await self.speechRuntimePreparationCoordinator.prepareRuntime(
+                statusGeneration: statusGeneration)
         }
     }
 
@@ -1362,62 +1420,8 @@ final class DictationRuntime: @unchecked Sendable {
         let statusGeneration = sessionStatusCoordinator.currentGeneration()
         Task { [weak self] in
             guard let self else { return }
-            await self.cancelRuntimeUnloadTaskAndWait()
-            await self.prepareRuntimeIfModelAvailable(statusGeneration: statusGeneration)
-        }
-    }
-
-    private func prepareRuntimeIfModelAvailable(statusGeneration: UInt64) async {
-        do {
-            let runtime = try await speechEngineConfigurationCoordinator.prepareInstalledRuntime()
-            let preparationState = withSessionLock {
-                let session = sessionState.snapshot()
-                return (
-                    isPrepared: runtimePrepared,
-                    isPreparing: speechEngineConfigurationCoordinator.snapshot().isPreparing,
-                    hasActiveSession: isRunning(state: session.state) || isStarting(state: session.state))
-            }
-            guard !preparationState.isPrepared,
-                  !preparationState.isPreparing,
-                  !preparationState.hasActiveSession else { return }
-            let bootstrapModel = runtime.modelsDirectoryURL.appendingPathComponent(
-                runtime.defaultModelFileName)
-            guard FileManager.default.fileExists(atPath: bootstrapModel.path) else {
-                publishDiagnostic("Standard speech model is not installed yet.")
-                publishDebug("runtime.prepare.skip model_missing=\(runtime.defaultModelFileName)")
-                return
-            }
-            let bootstrapConfig = speechRuntimeConfigurationResolver.bootstrapConfiguration(
-                modelID: LocalVoiceModelCatalog.defaultModelID,
-                threadCount: max(2, ProcessInfo.processInfo.activeProcessorCount / 2))
-            let isStillIdle = withSessionLock {
-                let session = sessionState.snapshot()
-                return !isRunning(state: session.state) && !isStarting(state: session.state)
-            }
-            guard isStillIdle else { return }
-            try await speechEngineConfigurationCoordinator.prepare(
-                modelAt: bootstrapModel,
-                config: bootstrapConfig,
-                runtime: .whisperCpp,
-                sessionID: nil,
-                isSessionCurrent: { [weak self] in
-                    guard let self else { return false }
-                    return self.withSessionLock {
-                        let session = self.sessionState.snapshot()
-                        return !self.isRunning(state: session.state)
-                            && !self.isStarting(state: session.state)
-                    }
-                },
-                onEvent: speechRuntimeEventHandler())
-            publishDiagnostic("ASR runtime ready (standard model loaded).")
-            publishDebug("runtime.prepare.ready model=\(bootstrapModel.lastPathComponent)")
-            scheduleRuntimeUnloadIfNeeded()
-        } catch is CancellationError {
-            return
-        } catch {
-            publishStatus(.error, ifSessionStatusGenerationIs: statusGeneration)
-            publishDiagnostic("ASR init failed: \(error.localizedDescription)")
-            publishDebug("runtime.prepare.failed error=\(error.localizedDescription)")
+            await self.speechRuntimePreparationCoordinator.prepareRuntimeIfModelAvailable(
+                statusGeneration: statusGeneration)
         }
     }
 
