@@ -25,6 +25,15 @@ struct SpeechModelRemovalOperations {
     let refreshInstalledFileNames: @MainActor () async throws -> Set<String>
 }
 
+private enum SpeechModelCatalogRefreshResult {
+    case refreshed(
+        fileNames: Set<String>,
+        startingFileNames: Set<String>,
+        startingRevision: UInt64,
+        startingMutationGenerations: [String: UInt64])
+    case failed(firstError: Error, retryError: Error)
+}
+
 private struct SpeechModelSelectionSnapshot {
     let providerID: String
     let modelID: String
@@ -64,6 +73,8 @@ final class SpeechModelController: ObservableObject {
     let voiceModelOperationStore = VoiceModelOperationStore()
 
     private var voiceSelectionRevisionTracker = VoiceSelectionRevisionTracker()
+    private var installedVoiceModelFileNamesRevision: UInt64 = 0
+    private var installedFileNameMutationGenerations: [String: UInt64] = [:]
     private var installationTasks: [String: Task<Void, Never>] = [:]
     private let voiceModelInstaller: VoiceModelInstaller
     private let removalOperations: SpeechModelRemovalOperations
@@ -120,25 +131,34 @@ final class SpeechModelController: ObservableObject {
         voiceSelectionRevisionTracker.isCurrent(revision)
     }
 
-    func refreshVoiceModelCatalog() {
+    @discardableResult
+    func refreshVoiceModelCatalog() -> Task<Void, Never> {
         let providers = LocalVoiceModelCatalog.availableProviders(
             parakeetBinaryURL: VoiceModelInstaller.resolveNemoSpeechCLI())
         voiceProviders = providers
         voiceModels = LocalVoiceModelCatalog.availableModels(includeParakeet: true)
 
-        Task { @MainActor [weak self] in
+        return Task { @MainActor [weak self] in
             guard let self else { return }
-            var installedFiles: Set<String> = []
+            let startingFileNames = self.installedVoiceModelFileNames
+            let startingRevision = self.installedVoiceModelFileNamesRevision
+            let startingMutationGenerations = self.installedFileNameMutationGenerations
+            var installedFiles = self.installedVoiceModelFileNames
             do {
-                installedFiles = try await self.voiceModelInstaller.installedVoiceModelFileNames()
-                self.installedVoiceModelFileNames = installedFiles
+                installedFiles = try await self.removalOperations.refreshInstalledFileNames()
+                self.applyRefreshedInstalledFileNames(
+                    installedFiles,
+                    startingFileNames: startingFileNames,
+                    startingRevision: startingRevision,
+                    startingMutationGenerations: startingMutationGenerations)
+                installedFiles = self.installedVoiceModelFileNames
             } catch {
-                self.installedVoiceModelFileNames = []
                 self.appendDiagnostic(
                     "Speech-Model-Katalog konnte nicht vollständig geladen werden: \(error.localizedDescription)"
                 )
             }
 
+            installedFiles = self.installedVoiceModelFileNames
             self.sanitizeSpeechModelSelections()
             self.voiceModels = LocalVoiceModelCatalog.availableModels(includeParakeet: true)
             self.reportLegacyInstalledModelsIfNeeded(installedFiles: installedFiles)
@@ -202,8 +222,8 @@ final class SpeechModelController: ObservableObject {
                 self.clearOperation(for: descriptor.id)
             }
 
+            let installer = self.voiceModelInstaller
             do {
-                let installer = self.voiceModelInstaller
                 let progressHandler: @Sendable (VoiceModelInstallProgress) -> Void = { [weak self] progress in
                     Task { @MainActor [weak self] in
                         self?.setOperation(.installing(progress), for: descriptor.id)
@@ -214,8 +234,15 @@ final class SpeechModelController: ObservableObject {
                 } else {
                     _ = try await installer.install(descriptor, progressHandler: progressHandler)
                 }
-                let installedFileNames = try await installer.installedVoiceModelFileNames()
-                self.installedVoiceModelFileNames = installedFileNames
+                let startingFileNames = self.installedVoiceModelFileNames
+                let startingRevision = self.installedVoiceModelFileNamesRevision
+                let startingMutationGenerations = self.installedFileNameMutationGenerations
+                let refreshedFileNames = try await self.removalOperations.refreshInstalledFileNames()
+                self.applyRefreshedInstalledFileNames(
+                    refreshedFileNames,
+                    startingFileNames: startingFileNames,
+                    startingRevision: startingRevision,
+                    startingMutationGenerations: startingMutationGenerations)
                 self.voiceProviders = LocalVoiceModelCatalog.availableProviders(
                     parakeetBinaryURL: VoiceModelInstaller.resolveNemoSpeechCLI())
                 self.clearOperation(for: descriptor.id)
@@ -260,7 +287,7 @@ final class SpeechModelController: ObservableObject {
         var optimisticInstalledFileNames = previousInstalledFileNames
         if let localFileName {
             optimisticInstalledFileNames.remove(localFileName)
-            installedVoiceModelFileNames = optimisticInstalledFileNames
+            setInstalledVoiceModelFileNames(optimisticInstalledFileNames)
         }
         sanitizeSpeechModelSelections()
         let optimisticSelectionRevision = voiceSelectionRevision
@@ -272,37 +299,153 @@ final class SpeechModelController: ObservableObject {
             } else {
                 try await removalOperations.removeWhisperModel(descriptor)
             }
-            let installedFileNames = try await removalOperations.refreshInstalledFileNames()
-            self.installedVoiceModelFileNames = installedFileNames
-            setVoiceLanguageOverrides(
-                currentVoiceLanguageOverrides().filter { $0.modelID != descriptor.id })
-            sanitizeSpeechModelSelections()
-            appendDiagnostic("Speech-Modell \(descriptor.displayName) wurde entfernt.")
         } catch {
-            var refreshedInstalledFileNames: Set<String>?
-            do {
-                let actualFiles = try await removalOperations.refreshInstalledFileNames()
-                installedVoiceModelFileNames = actualFiles
-                refreshedInstalledFileNames = actualFiles
-            } catch {
-                installedVoiceModelFileNames = optimisticInstalledFileNames
+            let removalError = error
+            let refreshResult = await refreshInstalledFileNamesWithRetry()
+            if case let .refreshed(
+                actualFiles,
+                startingFileNames,
+                startingRevision,
+                startingMutationGenerations) = refreshResult {
+                applyRefreshedInstalledFileNames(
+                    actualFiles,
+                    startingFileNames: startingFileNames,
+                    startingRevision: startingRevision,
+                    startingMutationGenerations: startingMutationGenerations)
+            } else {
+                // Keep the model unavailable while its actual state cannot be confirmed.
+                removeInstalledFileName(localFileName)
             }
 
             clearOperation(for: descriptor.id)
-            let failedModelIsConfirmedInstalled = localFileName.map { fileName in
-                refreshedInstalledFileNames?.contains(fileName) == true
-            } ?? false
+            let failedModelIsConfirmedInstalled: Bool
+            if case .refreshed = refreshResult, let localFileName {
+                failedModelIsConfirmedInstalled = installedVoiceModelFileNames.contains(localFileName)
+            } else {
+                failedModelIsConfirmedInstalled = false
+            }
             if failedModelIsConfirmedInstalled,
                 isVoiceSelectionRevisionCurrent(optimisticSelectionRevision) {
                 restoreSelection(previousSelection)
             }
             sanitizeSpeechModelSelections()
-            appendDiagnostic(
-                "Speech-Modell \(descriptor.displayName) konnte nicht entfernt werden: \(error.localizedDescription)"
-            )
+            switch refreshResult {
+            case .refreshed:
+                appendDiagnostic(
+                    "Speech-Modell \(descriptor.displayName) konnte nicht entfernt werden: \(removalError.localizedDescription)"
+                )
+            case let .failed(firstError, retryError):
+                appendDiagnostic(
+                    "Speech-Modell \(descriptor.displayName) konnte nicht entfernt werden: \(removalError.localizedDescription). Der installierte Zustand konnte auch nach erneutem Katalog-Refresh nicht bestätigt werden (erster Fehler: \(firstError.localizedDescription); Wiederholung: \(retryError.localizedDescription))."
+                )
+            }
             return
         }
+
+        // Successful removal confirms absence of the removed file even if catalog refresh fails.
+        removeInstalledFileName(localFileName)
+        setVoiceLanguageOverrides(
+            currentVoiceLanguageOverrides().filter { $0.modelID != descriptor.id })
+        sanitizeSpeechModelSelections()
+
+        let refreshResult = await refreshInstalledFileNamesWithRetry()
+        switch refreshResult {
+        case let .refreshed(
+            installedFileNames,
+            startingFileNames,
+            startingRevision,
+            startingMutationGenerations):
+            let confirmedInstalledFileNames = localFileName.map {
+                installedFileNames.subtracting([$0])
+            } ?? installedFileNames
+            applyRefreshedInstalledFileNames(
+                confirmedInstalledFileNames,
+                startingFileNames: startingFileNames,
+                startingRevision: startingRevision,
+                startingMutationGenerations: startingMutationGenerations)
+            setVoiceLanguageOverrides(
+                currentVoiceLanguageOverrides().filter { $0.modelID != descriptor.id })
+            sanitizeSpeechModelSelections()
+            appendDiagnostic("Speech-Modell \(descriptor.displayName) wurde entfernt.")
+        case let .failed(firstError, retryError):
+            appendDiagnostic(
+                "Speech-Modell \(descriptor.displayName) wurde entfernt, aber der installierte Modellkatalog konnte auch nach erneutem Refresh nicht aktualisiert werden (erster Fehler: \(firstError.localizedDescription); Wiederholung: \(retryError.localizedDescription))."
+            )
+        }
         clearOperation(for: descriptor.id)
+    }
+
+    private func refreshInstalledFileNamesWithRetry() async -> SpeechModelCatalogRefreshResult {
+        let startingFileNames = installedVoiceModelFileNames
+        let startingRevision = installedVoiceModelFileNamesRevision
+        let startingMutationGenerations = installedFileNameMutationGenerations
+        do {
+            return .refreshed(
+                fileNames: try await removalOperations.refreshInstalledFileNames(),
+                startingFileNames: startingFileNames,
+                startingRevision: startingRevision,
+                startingMutationGenerations: startingMutationGenerations)
+        } catch {
+            let firstError = error
+            do {
+                return .refreshed(
+                    fileNames: try await removalOperations.refreshInstalledFileNames(),
+                    startingFileNames: startingFileNames,
+                    startingRevision: startingRevision,
+                    startingMutationGenerations: startingMutationGenerations)
+            } catch {
+                return .failed(firstError: firstError, retryError: error)
+            }
+        }
+    }
+
+    private func applyRefreshedInstalledFileNames(
+        _ refreshedFileNames: Set<String>,
+        startingFileNames: Set<String>,
+        startingRevision: UInt64,
+        startingMutationGenerations: [String: UInt64]
+    ) {
+        guard installedVoiceModelFileNamesRevision != startingRevision else {
+            setInstalledVoiceModelFileNames(refreshedFileNames)
+            return
+        }
+
+        let fileNamesAddedDuringRefresh = installedVoiceModelFileNames.subtracting(startingFileNames)
+        let fileNamesRemovedDuringRefresh = startingFileNames.subtracting(installedVoiceModelFileNames)
+        var mergedFileNames = refreshedFileNames
+            .union(fileNamesAddedDuringRefresh)
+            .subtracting(fileNamesRemovedDuringRefresh)
+        let mutatedFileNames = Set(startingMutationGenerations.keys)
+            .union(installedFileNameMutationGenerations.keys)
+            .filter {
+                startingMutationGenerations[$0] != installedFileNameMutationGenerations[$0]
+            }
+        for fileName in mutatedFileNames {
+            if installedVoiceModelFileNames.contains(fileName) {
+                mergedFileNames.insert(fileName)
+            } else {
+                mergedFileNames.remove(fileName)
+            }
+        }
+        setInstalledVoiceModelFileNames(mergedFileNames)
+    }
+
+    private func removeInstalledFileName(_ fileName: String?) {
+        guard let fileName else { return }
+        recordInstalledFileNameMutation(fileName)
+        var currentFileNames = installedVoiceModelFileNames
+        currentFileNames.remove(fileName)
+        setInstalledVoiceModelFileNames(currentFileNames)
+    }
+
+    private func recordInstalledFileNameMutation(_ fileName: String) {
+        installedFileNameMutationGenerations[fileName, default: 0] &+= 1
+        installedVoiceModelFileNamesRevision &+= 1
+    }
+
+    private func setInstalledVoiceModelFileNames(_ fileNames: Set<String>) {
+        installedVoiceModelFileNames = fileNames
+        installedVoiceModelFileNamesRevision &+= 1
     }
 
     private func restoreSelection(_ snapshot: SpeechModelSelectionSnapshot) {

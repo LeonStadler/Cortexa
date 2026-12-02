@@ -360,6 +360,176 @@
             XCTAssertTrue(state.diagnostics.contains("Speech-Modell \(proModel.displayName) wurde entfernt."))
         }
 
+        func testSuccessfulRemovalReportsCatalogRefreshFailureWithoutCallingRemovalFailed() async {
+            let proModel = LocalVoiceModelCatalog.model(id: "whisper.pro")!
+            let state = removalTestState(proModel: proModel)
+            var refreshCount = 0
+            let operations = SpeechModelRemovalOperations(
+                removeWhisperModel: { _ in },
+                removeNativeModel: { _ in XCTFail("Whisper removal must use the Whisper operation.") },
+                refreshInstalledFileNames: {
+                    refreshCount += 1
+                    throw ModelRemovalTestError.refreshFailed
+                })
+            let controller = makeController(state: state, removalOperations: operations)
+
+            await controller.removeVoiceModel(proModel)
+
+            XCTAssertEqual(refreshCount, 2)
+            XCTAssertFalse(controller.isVoiceModelInstalled(proModel))
+            XCTAssertTrue(state.voiceLanguageOverrides.isEmpty)
+            XCTAssertNil(controller.voiceModelOperationStore.states[proModel.id])
+            XCTAssertTrue(state.diagnostics.contains {
+                $0.contains("Speech-Modell \(proModel.displayName) wurde entfernt")
+                    && $0.localizedCaseInsensitiveContains("katalog")
+            })
+            XCTAssertFalse(state.diagnostics.contains {
+                $0.contains("Speech-Modell \(proModel.displayName) konnte nicht entfernt werden")
+            })
+        }
+
+        func testStaleRemovalRefreshPreservesUnrelatedConcurrentRemoval() async {
+            let firstModel = LocalVoiceModelCatalog.model(id: "whisper.pro")!
+            let secondModel = LocalVoiceModelCatalog.model(id: "whisper.nano")!
+            let state = SpeechModelControllerState(
+                selectedLanguage: .english,
+                translationOutputMode: .original,
+                selectedVoiceProviderID: firstModel.providerID,
+                selectedVoiceModelID: firstModel.id,
+                voiceLanguageOverrides: [],
+                voiceProviders: LocalVoiceModelCatalog.availableProviders(),
+                voiceModels: LocalVoiceModelCatalog.availableModels(includeParakeet: true),
+                installedVoiceModelFileNames: [
+                    firstModel.localFileName!, secondModel.localFileName!, "ggml-base.bin",
+                ],
+                voiceModelOperationStates: [:])
+            let refreshGate = ModelRemovalGate()
+            var firstRefreshStarted = false
+            var refreshCount = 0
+            let operations = SpeechModelRemovalOperations(
+                removeWhisperModel: { _ in },
+                removeNativeModel: { _ in XCTFail("Whisper removal must use the Whisper operation.") },
+                refreshInstalledFileNames: {
+                    refreshCount += 1
+                    if refreshCount == 1 {
+                        firstRefreshStarted = true
+                        await refreshGate.wait()
+                        return [
+                            firstModel.localFileName!, secondModel.localFileName!, "ggml-base.bin",
+                        ]
+                    }
+                    return ["ggml-base.bin"]
+                })
+            let controller = makeController(state: state, removalOperations: operations)
+            let firstRemovalTask = Task { await controller.removeVoiceModel(firstModel) }
+            while !firstRefreshStarted { await Task.yield() }
+
+            await controller.removeVoiceModel(secondModel)
+            await refreshGate.release()
+            await firstRemovalTask.value
+
+            XCTAssertEqual(controller.installedVoiceModelFileNames, ["ggml-base.bin"])
+            XCTAssertNil(controller.voiceModelOperationStore.states[firstModel.id])
+            XCTAssertNil(controller.voiceModelOperationStore.states[secondModel.id])
+        }
+
+        func testCatalogRefreshPreservesConcurrentModelRemoval() async {
+            let firstModel = LocalVoiceModelCatalog.model(id: "whisper.pro")!
+            let secondModel = LocalVoiceModelCatalog.model(id: "whisper.nano")!
+            let state = SpeechModelControllerState(
+                selectedLanguage: .english,
+                translationOutputMode: .original,
+                selectedVoiceProviderID: firstModel.providerID,
+                selectedVoiceModelID: firstModel.id,
+                voiceLanguageOverrides: [],
+                voiceProviders: LocalVoiceModelCatalog.availableProviders(),
+                voiceModels: LocalVoiceModelCatalog.availableModels(includeParakeet: true),
+                installedVoiceModelFileNames: [
+                    firstModel.localFileName!, secondModel.localFileName!, "ggml-base.bin",
+                ],
+                voiceModelOperationStates: [:])
+            let refreshGate = ModelRemovalGate()
+            let legacyDiagnosticsKey = "wispr.speech.legacyModelDiagnostics"
+            let previousLegacyDiagnostics = UserDefaults.standard.object(forKey: legacyDiagnosticsKey)
+            defer {
+                UserDefaults.standard.set(previousLegacyDiagnostics, forKey: legacyDiagnosticsKey)
+            }
+            var reportedModelIDs = UserDefaults.standard.stringArray(forKey: legacyDiagnosticsKey) ?? []
+            reportedModelIDs.removeAll { $0 == firstModel.id }
+            UserDefaults.standard.set(reportedModelIDs, forKey: legacyDiagnosticsKey)
+            var firstRefreshStarted = false
+            let operations = SpeechModelRemovalOperations(
+                removeWhisperModel: { _ in },
+                removeNativeModel: { _ in XCTFail("Whisper removal must use the Whisper operation.") },
+                refreshInstalledFileNames: {
+                    if !firstRefreshStarted {
+                        firstRefreshStarted = true
+                        await refreshGate.wait()
+                        return [
+                            firstModel.localFileName!, secondModel.localFileName!, "ggml-base.bin",
+                        ]
+                    }
+                    return [firstModel.localFileName!, "ggml-base.bin"]
+                })
+            let controller = makeController(state: state, removalOperations: operations)
+
+            controller.refreshVoiceModelCatalog()
+            while !firstRefreshStarted { await Task.yield() }
+            await controller.removeVoiceModel(secondModel)
+            await refreshGate.release()
+            while !state.diagnostics.contains(
+                "Speech model from a previous version found on disk: \(firstModel.displayName).") {
+                await Task.yield()
+            }
+
+            XCTAssertEqual(controller.installedVoiceModelFileNames, [firstModel.localFileName!, "ggml-base.bin"])
+            XCTAssertNil(controller.voiceModelOperationStore.states[secondModel.id])
+        }
+
+        func testCatalogScanStartedBeforeUnlinkDoesNotResurrectOptimisticallyRemovedModel() async {
+            let model = LocalVoiceModelCatalog.model(id: "whisper.pro")!
+            let state = removalTestState(proModel: model)
+            let removalGate = ModelRemovalGate()
+            let scanGate = ModelRemovalGate()
+            var removalStarted = false
+            var catalogScanStarted = false
+            var refreshCount = 0
+            let legacyDiagnosticsKey = "wispr.speech.legacyModelDiagnostics"
+            let previousLegacyDiagnostics = UserDefaults.standard.object(forKey: legacyDiagnosticsKey)
+            defer {
+                UserDefaults.standard.set(previousLegacyDiagnostics, forKey: legacyDiagnosticsKey)
+            }
+            let operations = SpeechModelRemovalOperations(
+                removeWhisperModel: { _ in
+                    removalStarted = true
+                    await removalGate.wait()
+                },
+                removeNativeModel: { _ in XCTFail("Whisper removal must use the Whisper operation.") },
+                refreshInstalledFileNames: {
+                    refreshCount += 1
+                    if refreshCount == 1 {
+                        catalogScanStarted = true
+                        await scanGate.wait()
+                        return [model.localFileName!, "ggml-base.bin"]
+                    }
+                    return ["ggml-base.bin"]
+                })
+            let controller = makeController(state: state, removalOperations: operations)
+            let removalTask = Task { await controller.removeVoiceModel(model) }
+            while !removalStarted { await Task.yield() }
+
+            let catalogRefreshTask = controller.refreshVoiceModelCatalog()
+            while !catalogScanStarted { await Task.yield() }
+            await removalGate.release()
+            await removalTask.value
+            await scanGate.release()
+            await catalogRefreshTask.value
+
+            XCTAssertEqual(controller.installedVoiceModelFileNames, ["ggml-base.bin"])
+            XCTAssertFalse(controller.isVoiceModelInstalled(model))
+            XCTAssertNil(controller.voiceModelOperationStore.states[model.id])
+        }
+
         func testRemovalFailureRefreshesActualCatalogAndClearsBusyState() async {
             let proModel = LocalVoiceModelCatalog.model(id: "whisper.pro")!
             let state = removalTestState(proModel: proModel)
@@ -376,6 +546,33 @@
             XCTAssertNil(controller.voiceModelOperationStore.states[proModel.id])
             XCTAssertTrue(state.diagnostics.contains {
                 $0.contains("Speech-Modell \(proModel.displayName) konnte nicht entfernt werden")
+            })
+        }
+
+        func testRemovalFailureRetriesCatalogRefreshAndUsesConfirmedInstalledState() async {
+            let selectedModel = LocalVoiceModelCatalog.model(id: "whisper.pro")!
+            let state = removalTestState(proModel: selectedModel)
+            var refreshCount = 0
+            let operations = SpeechModelRemovalOperations(
+                removeWhisperModel: { _ in throw ModelRemovalTestError.failed },
+                removeNativeModel: { _ in XCTFail("Whisper removal must use the Whisper operation.") },
+                refreshInstalledFileNames: {
+                    refreshCount += 1
+                    if refreshCount == 1 {
+                        throw ModelRemovalTestError.refreshFailed
+                    }
+                    return [selectedModel.localFileName!, "ggml-base.bin"]
+                })
+            let controller = makeController(state: state, removalOperations: operations)
+
+            await controller.removeVoiceModel(selectedModel)
+
+            XCTAssertEqual(refreshCount, 2)
+            XCTAssertTrue(controller.isVoiceModelInstalled(selectedModel))
+            XCTAssertEqual(state.selectedVoiceModelID, selectedModel.id)
+            XCTAssertNil(controller.voiceModelOperationStore.states[selectedModel.id])
+            XCTAssertTrue(state.diagnostics.contains {
+                $0.contains("Speech-Modell \(selectedModel.displayName) konnte nicht entfernt werden")
             })
         }
 
