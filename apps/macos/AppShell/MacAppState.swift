@@ -439,8 +439,12 @@ final class MacAppState: ObservableObject {
     var snippetRules: [SnippetRule] {
         snippetController.snippetRules
     }
-    @Published var dictionaryTerms: [DictionaryTerm] = []
-    @Published var dictionaryReviewQueue: [DictionaryReviewCandidate] = []
+    var dictionaryTerms: [DictionaryTerm] {
+        personalDictionaryController.dictionaryTerms
+    }
+    var dictionaryReviewQueue: [DictionaryReviewCandidate] {
+        personalDictionaryController.dictionaryReviewQueue
+    }
     var transcriptHistory: [TranscriptHistoryEntry] {
         transcriptHistoryController.transcriptHistory
     }
@@ -513,6 +517,7 @@ final class MacAppState: ObservableObject {
     private var aiProviderControllerObservation: AnyCancellable?
     private var speechModelControllerObservation: AnyCancellable?
     private var diagnosticsControllerObservation: AnyCancellable?
+    private var personalDictionaryControllerObservation: AnyCancellable?
 
     private lazy var permissionCoordinator = PermissionCoordinator(
         permissionController: permissionController,
@@ -738,6 +743,16 @@ final class MacAppState: ObservableObject {
             self?.appendAudit(line)
         }
     )
+    private lazy var personalDictionaryController = PersonalDictionaryController(
+        dictionaryStore: dictionaryStore,
+        appendDiagnostic: { [weak self] line in
+            self?.appendDiagnostic(line)
+        },
+        appendAudit: { [weak self] line in
+            self?.appendAudit(line)
+        },
+        fileDialogPresenter: DictionaryFileDialogPresenter()
+    )
     lazy var aiProviderController = AIProviderController(
         aiRemoteProviderSecretStore: aiRemoteProviderSecretStore,
         dictationRuntime: dictationRuntime,
@@ -824,38 +839,7 @@ final class MacAppState: ObservableObject {
         },
         loadHistory: { [unowned self] in
             self.transcriptHistoryController.loadHistory()
-        },
-        loadDictionarySnapshot: { [unowned self] in
-            try self.dictionaryStore.load()
-        },
-        saveDictionarySnapshot: { [unowned self] terms, reviewQueue in
-            try self.dictionaryStore.save(terms: terms, reviewQueue: reviewQueue)
-        },
-        importDictionarySnapshot: { [unowned self] url in
-            try self.dictionaryStore.importSnapshot(from: url)
-        },
-        exportDictionarySnapshot: { [unowned self] snapshot, url in
-            try self.dictionaryStore.exportSnapshot(snapshot, to: url)
-        },
-        currentDictionaryTerms: { [unowned self] in
-            self.dictionaryTerms
-        },
-        setDictionaryTerms: { [unowned self] terms in
-            self.dictionaryTerms = terms
-        },
-        currentDictionaryReviewQueue: { [unowned self] in
-            self.dictionaryReviewQueue
-        },
-        setDictionaryReviewQueue: { [unowned self] reviewQueue in
-            self.dictionaryReviewQueue = reviewQueue
-        },
-        appendDiagnostic: { [unowned self] line in
-            self.appendDiagnostic(line)
-        },
-        appendAudit: { [unowned self] line in
-            self.appendAudit(line)
-        },
-        fileDialogPresenter: DictionaryFileDialogPresenter()
+        }
     )
     lazy var lifecyclePolicyFacade = MacAppStateLifecyclePolicyFacade(
         appConfiguration: self.appConfiguration,
@@ -1009,6 +993,12 @@ final class MacAppState: ObservableObject {
         }
 
         transcriptHistoryControllerObservation = transcriptHistoryController.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.objectWillChange.send()
+            }
+        }
+
+        personalDictionaryControllerObservation = personalDictionaryController.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
                 self?.objectWillChange.send()
             }
@@ -1368,6 +1358,76 @@ final class MacAppState: ObservableObject {
         aiProviderController.rebuildAIProcessingStack(reason: reason)
     }
 
+}
+
+extension MacAppState {
+    func addDictionaryTerm(
+        _ rawTerm: String,
+        category: DictionaryTermCategory,
+        source: DictionaryTermSource = .manual,
+        languageCode: String? = nil
+    ) {
+        personalDictionaryController.addDictionaryTerm(
+            rawTerm,
+            category: category,
+            source: source,
+            languageCode: languageCode
+        )
+    }
+
+    func removeDictionaryTerm(termID: UUID) {
+        personalDictionaryController.removeDictionaryTerm(termID: termID)
+    }
+
+    func updateDictionaryTerm(
+        termID: UUID,
+        term: String,
+        category: DictionaryTermCategory,
+        languageCode: String?
+    ) {
+        personalDictionaryController.updateDictionaryTerm(
+            termID: termID,
+            term: term,
+            category: category,
+            languageCode: languageCode
+        )
+    }
+
+    func queueDictionaryCandidate(
+        _ rawTerm: String,
+        category: DictionaryTermCategory = .custom,
+        languageCode: String? = nil
+    ) {
+        personalDictionaryController.queueDictionaryCandidate(
+            rawTerm,
+            category: category,
+            languageCode: languageCode
+        )
+    }
+
+    func approveDictionaryCandidate(_ candidateID: UUID) {
+        personalDictionaryController.approveDictionaryCandidate(candidateID)
+    }
+
+    func rejectDictionaryCandidate(_ candidateID: UUID) {
+        personalDictionaryController.rejectDictionaryCandidate(candidateID)
+    }
+
+    func importDictionaryFromJSON() {
+        personalDictionaryController.importDictionaryFromJSON()
+    }
+
+    func exportDictionaryToJSON() {
+        personalDictionaryController.exportDictionaryToJSON()
+    }
+
+    func loadDictionary() {
+        personalDictionaryController.loadDictionary()
+    }
+
+    func persistDictionary() {
+        personalDictionaryController.persistDictionary()
+    }
 }
 
 extension DictationRuntime: DictationRuntimeControlling {}

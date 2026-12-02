@@ -419,6 +419,23 @@ final class AppShellCharacterizationTests: XCTestCase {
         withExtendedLifetime(observation) {}
     }
 
+    func testPersonalDictionaryProjectionForwardsControllerPublication() async {
+        let state = makeState()
+        XCTAssertTrue(state.dictionaryTerms.isEmpty)
+        XCTAssertTrue(state.dictionaryReviewQueue.isEmpty)
+
+        let dictionaryUpdate = expectation(description: "MacAppState forwards dictionary publication")
+        dictionaryUpdate.assertForOverFulfill = false
+        let observation = state.objectWillChange.sink { _ in dictionaryUpdate.fulfill() }
+
+        state.addDictionaryTerm("Cortexa", category: .companyJargon, languageCode: "de")
+
+        await fulfillment(of: [dictionaryUpdate], timeout: 1)
+        XCTAssertEqual(state.dictionaryTerms.first?.term, "Cortexa")
+        XCTAssertTrue(state.dictionaryReviewQueue.isEmpty)
+        withExtendedLifetime(observation) {}
+    }
+
     func testMacAppStateConnectsRuntimeThroughInjectedBridge() {
         let permissions = StubPermissionController(
             microphone: .granted,
