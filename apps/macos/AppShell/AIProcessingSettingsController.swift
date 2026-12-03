@@ -13,14 +13,17 @@ struct AIProcessingSettingsSnapshot: Equatable {
 @MainActor
 final class AIProcessingSettingsController: ObservableObject {
     @Published private(set) var settings: AIProcessingSettingsSnapshot
+    @Published private(set) var liveRewriteScope: LiveRewriteScope
 
     private let preferencesStore: MacAppPreferencesStore
 
     init(
         initialSettings: AIProcessingSettingsSnapshot,
+        initialLiveRewriteScope: LiveRewriteScope,
         preferencesStore: MacAppPreferencesStore
     ) {
         self.settings = initialSettings
+        self.liveRewriteScope = initialLiveRewriteScope
         self.preferencesStore = preferencesStore
     }
 
@@ -55,6 +58,12 @@ final class AIProcessingSettingsController: ObservableObject {
         var updated = settings
         updated.enabled = enabled
         commit(updated)
+    }
+
+    func setLiveRewriteScope(_ liveRewriteScope: LiveRewriteScope) {
+        guard self.liveRewriteScope != liveRewriteScope else { return }
+        self.liveRewriteScope = liveRewriteScope
+        preferencesStore.save(liveRewriteScope.rawValue, forKey: MacAppPreferencesStore.Keys.liveRewriteScope)
     }
 
     func setSelectedModelID(_ modelID: String?) {

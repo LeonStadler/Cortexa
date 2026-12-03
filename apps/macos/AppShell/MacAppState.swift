@@ -136,10 +136,9 @@ final class MacAppState: ObservableObject {
         set { textDeliverySettingsController.setClipboardFallbackWhenNoTarget(newValue) }
     }
 
-    @Published var liveRewriteScope: LiveRewriteScope {
-        didSet {
-            preferencesStore.save(liveRewriteScope.rawValue, forKey: MacAppPreferencesStore.Keys.liveRewriteScope)
-        }
+    var liveRewriteScope: LiveRewriteScope {
+        get { aiProcessingSettingsController.liveRewriteScope }
+        set { aiProcessingSettingsController.setLiveRewriteScope(newValue) }
     }
 
     var showMenuBarShortcutHints: Bool {
@@ -826,6 +825,7 @@ final class MacAppState: ObservableObject {
                     revisionGoal: preferences.aiRevisionGoal
                 )
             ),
+            initialLiveRewriteScope: preferences.liveRewriteScope,
             preferencesStore: resolvedPreferencesStore
         )
 
@@ -838,7 +838,6 @@ final class MacAppState: ObservableObject {
         self.selectedVoiceProviderID = preferences.selectedVoiceProviderID
         self.selectedVoiceModelID = preferences.selectedVoiceModelID
         self.voiceLanguageOverrides = preferences.voiceLanguageOverrides
-        self.liveRewriteScope = preferences.liveRewriteScope
         self.voiceModelActiveDuration = preferences.voiceModelActiveDuration
         self.soundEffectsEnabled = preferences.soundEffectsEnabled
         self.soundEffectsVolume = preferences.soundEffectsVolume

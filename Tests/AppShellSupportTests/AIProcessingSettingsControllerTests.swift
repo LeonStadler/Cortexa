@@ -10,7 +10,7 @@ final class AIProcessingSettingsControllerTests: XCTestCase {
         let defaultsName = "AIProcessingSettingsControllerTests.persist.\(UUID().uuidString)"
         let userDefaults = UserDefaults(suiteName: defaultsName)!
         defer { userDefaults.removePersistentDomain(forName: defaultsName) }
-        let controller = makeController(initialSettings: makeSettings(), userDefaults: userDefaults)
+        let controller = makeController(initialSettings: makeSettings(), initialLiveRewriteScope: .currentSentence, userDefaults: userDefaults)
 
         controller.setEnabled(true)
         controller.setSelectedModelID("local-model")
@@ -56,6 +56,24 @@ final class AIProcessingSettingsControllerTests: XCTestCase {
         XCTAssertEqual(controller.settings.selection.revisionGoal, .adaptFormat)
     }
 
+    func testLiveRewriteScopeSetterPersistsPreferenceAndIgnoresNoOp() {
+        let defaultsName = "AIProcessingSettingsControllerTests.live-scope.\(UUID().uuidString)"
+        let userDefaults = UserDefaults(suiteName: defaultsName)!
+        defer { userDefaults.removePersistentDomain(forName: defaultsName) }
+        let controller = makeController(
+            initialSettings: makeSettings(),
+            initialLiveRewriteScope: .currentSentence,
+            userDefaults: userDefaults)
+
+        controller.setLiveRewriteScope(.currentParagraph)
+        controller.setLiveRewriteScope(.currentParagraph)
+
+        XCTAssertEqual(controller.liveRewriteScope, .currentParagraph)
+        XCTAssertEqual(
+            userDefaults.string(forKey: MacAppPreferencesStore.Keys.liveRewriteScope),
+            LiveRewriteScope.currentParagraph.rawValue)
+    }
+
     func testTaskSelectionNormalizationRestoresCleanupAndDerivedRevisionGoal() {
         let defaultsName = "AIProcessingSettingsControllerTests.normalize.\(UUID().uuidString)"
         let userDefaults = UserDefaults(suiteName: defaultsName)!
@@ -77,7 +95,7 @@ final class AIProcessingSettingsControllerTests: XCTestCase {
                 revisionGoal: .adaptFormat
             )
         )
-        let controller = makeController(initialSettings: initialSettings, userDefaults: userDefaults)
+        let controller = makeController(initialSettings: initialSettings, initialLiveRewriteScope: .currentSentence, userDefaults: userDefaults)
 
         controller.setCleanupEnabled(false)
 
@@ -123,7 +141,7 @@ final class AIProcessingSettingsControllerTests: XCTestCase {
                 revisionGoal: .cleanup
             )
         )
-        let controller = makeController(initialSettings: initialSettings, userDefaults: userDefaults)
+        let controller = makeController(initialSettings: initialSettings, initialLiveRewriteScope: .currentSentence, userDefaults: userDefaults)
 
         controller.setFormattingMode(.documentation)
 
@@ -150,7 +168,7 @@ final class AIProcessingSettingsControllerTests: XCTestCase {
         let defaultsName = "AIProcessingSettingsControllerTests.model.\(UUID().uuidString)"
         let userDefaults = UserDefaults(suiteName: defaultsName)!
         defer { userDefaults.removePersistentDomain(forName: defaultsName) }
-        let controller = makeController(initialSettings: makeSettings(), userDefaults: userDefaults)
+        let controller = makeController(initialSettings: makeSettings(), initialLiveRewriteScope: .currentSentence, userDefaults: userDefaults)
 
         controller.setSelectedModelID("model-id")
         XCTAssertEqual(userDefaults.string(forKey: MacAppPreferencesStore.Keys.selectedAIModelID), "model-id")
@@ -181,7 +199,7 @@ final class AIProcessingSettingsControllerTests: XCTestCase {
                 revisionGoal: .cleanup
             )
         )
-        let controller = makeController(initialSettings: initialSettings, userDefaults: userDefaults)
+        let controller = makeController(initialSettings: initialSettings, initialLiveRewriteScope: .currentSentence, userDefaults: userDefaults)
         controller.sanitizeSelections()
 
         let availableConfiguration = controller.processingConfiguration(isSelectedModelAvailable: true)
@@ -209,10 +227,12 @@ final class AIProcessingSettingsControllerTests: XCTestCase {
 
     private func makeController(
         initialSettings: AIProcessingSettingsSnapshot,
+        initialLiveRewriteScope: LiveRewriteScope,
         userDefaults: UserDefaults
     ) -> AIProcessingSettingsController {
         AIProcessingSettingsController(
             initialSettings: initialSettings,
+            initialLiveRewriteScope: initialLiveRewriteScope,
             preferencesStore: MacAppPreferencesStore(userDefaults: userDefaults)
         )
     }

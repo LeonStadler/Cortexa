@@ -126,6 +126,7 @@ final class AppShellCharacterizationTests: XCTestCase {
         state.aiTaskFormatEnabled = true
         state.aiFormattingMode = .documentation
         state.aiCleanupIntensity = 1.5
+        state.liveRewriteScope = .currentParagraph
 
         XCTAssertTrue(state.aiProcessingEnabled)
         XCTAssertTrue(state.aiTaskFormatEnabled)
@@ -133,6 +134,7 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertFalse(state.aiFormattingModeSupportsSalutation)
         XCTAssertEqual(state.aiRevisionGoal, .adaptFormat)
         XCTAssertEqual(state.aiCleanupIntensity, 1)
+        XCTAssertEqual(state.liveRewriteScope, .currentParagraph)
 
         let configuration = state.aiProcessingConfiguration
         XCTAssertEqual(configuration.selectedModelID, state.selectedAIModelID)
