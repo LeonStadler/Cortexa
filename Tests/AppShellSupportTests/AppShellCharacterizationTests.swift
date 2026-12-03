@@ -521,6 +521,22 @@ final class AppShellCharacterizationTests: XCTestCase {
         withExtendedLifetime(observation) {}
     }
 
+    func testDictionaryAutoAddSettingProjectsAndForwardsControllerPublication() async {
+        let state = makeState()
+        await state.waitForStartup()
+        XCTAssertFalse(state.dictionaryAutoAddEnabled)
+
+        let dictionarySettingUpdate = expectation(description: "MacAppState forwards dictionary setting publication")
+        dictionarySettingUpdate.assertForOverFulfill = false
+        let observation = state.objectWillChange.sink { _ in dictionarySettingUpdate.fulfill() }
+
+        state.dictionaryAutoAddEnabled = true
+
+        XCTAssertTrue(state.dictionaryAutoAddEnabled)
+        await fulfillment(of: [dictionarySettingUpdate], timeout: 1)
+        withExtendedLifetime(observation) {}
+    }
+
     func testMacAppStateConnectsRuntimeThroughInjectedBridge() {
         let permissions = StubPermissionController(
             microphone: .granted,

@@ -367,22 +367,6 @@ enum MacAppStateContextSuggestionFacade {
 }
 
 extension MacAppState {
-    func handleDictionaryCandidatesIfNeeded(from event: FinalTranscriptEvent) {
-        MacAppStateContextSuggestionFacade.handleDictionaryCandidatesIfNeeded(
-            isAutoAddEnabled: dictionaryAutoAddEnabled,
-            event: event,
-            currentReviewQueueCount: { [unowned self] in
-                self.dictionaryReviewQueue.count
-            },
-            queueCandidate: { [unowned self] term, category, languageCode in
-                self.queueDictionaryCandidate(term, category: category, languageCode: languageCode)
-            },
-            appendDiagnostic: { [unowned self] line in
-                self.appendDiagnostic(line)
-            }
-        )
-    }
-
     func buildDictionaryHintPrompt(maxCharacters: Int = 320) -> String? {
         MacAppStateContextSuggestionFacade.buildDictionaryHintPrompt(
             selectedLanguage: selectedLanguage,

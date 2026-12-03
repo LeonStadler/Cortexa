@@ -21,6 +21,43 @@ final class PersonalDictionaryControllerTests: XCTestCase {
         XCTAssertEqual(state.events, ["diagnostic:Dictionary geladen: 1 Begriffe, 1 Vorschläge"])
     }
 
+    func testAutoAddSettingPersistsAndControlsCandidateAdmission() {
+        let suiteName = "PersonalDictionaryControllerTests.auto-add.\(UUID().uuidString)"
+        let userDefaults = UserDefaults(suiteName: suiteName)!
+        defer { userDefaults.removePersistentDomain(forName: suiteName) }
+        userDefaults.set(true, forKey: MacAppPreferencesStore.Keys.dictionaryAutoAddEnabled)
+        let state = ControllerTestState()
+        let controller = PersonalDictionaryController(
+            dictionaryStore: StubPersonalDictionaryStore(),
+            preferencesStore: MacAppPreferencesStore(userDefaults: userDefaults),
+            initialDictionaryAutoAddEnabled: true,
+            appendDiagnostic: { state.events.append("diagnostic:\($0)") },
+            appendAudit: { state.events.append("audit:\($0)") },
+            fileDialogPresenter: StubDictionaryFileDialog())
+        let event = FinalTranscriptEvent(
+            text: "Heute traf ich Leon Stadler bei Cortexa.",
+            languageCode: "de",
+            mode: .finalize,
+            deliveryOutcome: .historyOnlyNoTarget)
+
+        controller.setDictionaryAutoAddEnabled(false)
+        controller.handleDictionaryCandidatesIfNeeded(from: event)
+        XCTAssertTrue(controller.dictionaryReviewQueue.isEmpty)
+        XCTAssertEqual(
+            userDefaults.object(forKey: MacAppPreferencesStore.Keys.dictionaryAutoAddEnabled) as? Bool,
+            false)
+
+        controller.setDictionaryAutoAddEnabled(true)
+        controller.handleDictionaryCandidatesIfNeeded(from: event)
+
+        XCTAssertTrue(controller.dictionaryReviewQueue.contains {
+            $0.proposedTerm == "Leon Stadler" && $0.languageCode == "de"
+        })
+        XCTAssertEqual(
+            userDefaults.object(forKey: MacAppPreferencesStore.Keys.dictionaryAutoAddEnabled) as? Bool,
+            true)
+    }
+
     func testLoadFailureClearsBothCollectionsAndReportsDiagnostic() {
         let store = StubPersonalDictionaryStore(
             loadResult: .failure(NSError(domain: "dictionary", code: 1, userInfo: [
@@ -162,6 +199,8 @@ final class PersonalDictionaryControllerTests: XCTestCase {
     ) -> PersonalDictionaryController {
         PersonalDictionaryController(
             dictionaryStore: store,
+            preferencesStore: MacAppPreferencesStore(userDefaults: .standard),
+            initialDictionaryAutoAddEnabled: false,
             appendDiagnostic: { state.events.append("diagnostic:\($0)") },
             appendAudit: { state.events.append("audit:\($0)") },
             fileDialogPresenter: dialog ?? StubDictionaryFileDialog()

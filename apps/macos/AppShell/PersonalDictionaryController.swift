@@ -37,22 +37,49 @@ struct DictionaryFileDialogPresenter: DictionaryFileDialogPresenting {
 final class PersonalDictionaryController: ObservableObject {
     @Published private(set) var dictionaryTerms: [DictionaryTerm] = []
     @Published private(set) var dictionaryReviewQueue: [DictionaryReviewCandidate] = []
+    @Published private(set) var dictionaryAutoAddEnabled: Bool
 
     private let dictionaryStore: PersonalDictionaryStoring
+    private let preferencesStore: MacAppPreferencesStore
     private let appendDiagnostic: (String) -> Void
     private let appendAudit: (String) -> Void
     private let fileDialogPresenter: DictionaryFileDialogPresenting
 
     init(
         dictionaryStore: PersonalDictionaryStoring,
+        preferencesStore: MacAppPreferencesStore,
+        initialDictionaryAutoAddEnabled: Bool,
         appendDiagnostic: @escaping (String) -> Void,
         appendAudit: @escaping (String) -> Void,
         fileDialogPresenter: DictionaryFileDialogPresenting
     ) {
         self.dictionaryStore = dictionaryStore
+        self.preferencesStore = preferencesStore
+        self.dictionaryAutoAddEnabled = initialDictionaryAutoAddEnabled
         self.appendDiagnostic = appendDiagnostic
         self.appendAudit = appendAudit
         self.fileDialogPresenter = fileDialogPresenter
+    }
+
+    func setDictionaryAutoAddEnabled(_ isEnabled: Bool) {
+        dictionaryAutoAddEnabled = isEnabled
+        preferencesStore.save(isEnabled, forKey: MacAppPreferencesStore.Keys.dictionaryAutoAddEnabled)
+    }
+
+    func handleDictionaryCandidatesIfNeeded(from event: FinalTranscriptEvent) {
+        MacAppStateContextSuggestionFacade.handleDictionaryCandidatesIfNeeded(
+            isAutoAddEnabled: dictionaryAutoAddEnabled,
+            event: event,
+            currentReviewQueueCount: { [unowned self] in
+                self.dictionaryReviewQueue.count
+            },
+            queueCandidate: { [unowned self] term, category, languageCode in
+                self.queueDictionaryCandidate(term, category: category, languageCode: languageCode)
+            },
+            appendDiagnostic: { [unowned self] line in
+                self.appendDiagnostic(line)
+            }
+        )
     }
 
     func addDictionaryTerm(

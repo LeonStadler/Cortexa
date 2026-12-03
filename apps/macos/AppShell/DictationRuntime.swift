@@ -231,6 +231,27 @@ final class DictationRuntime: @unchecked Sendable {
                     currentReprocessingTask: { [weak self] in self?.activeReprocessTask }))
         }
     }
+    private let sessionSetupCoordinatorStore =
+        SynchronizedLazyValue<DictationSessionSetupCoordinator>()
+    private var sessionSetupCoordinator: DictationSessionSetupCoordinator {
+        sessionSetupCoordinatorStore.value {
+            DictationSessionSetupCoordinator(
+                sessionLock: sessionLock,
+                sessionState: sessionState,
+                configurationResolver: speechRuntimeConfigurationResolver,
+                operations: DictationSessionSetupOperations(
+                    resetPausedPlayers: { [weak self] in
+                        self?.mediaPlaybackService.resetPausedPlayers()
+                    },
+                    resetAudioAnalysis: { [weak self] in
+                        self?.audioProcessingCoordinator.reset()
+                    },
+                    configureTranscriptStabilizer: { [weak self] stabilizer in
+                        self?.liveInsertionLifecycleCoordinator.configureTranscriptUpdates(
+                            stabilizer: stabilizer)
+                    }))
+        }
+    }
     private let speechRuntimeLifecycleCoordinatorStore =
         SynchronizedLazyValue<DictationSpeechRuntimeLifecycleCoordinator>()
     private var speechRuntimeLifecycleCoordinator: DictationSpeechRuntimeLifecycleCoordinator {
@@ -1551,19 +1572,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func prepareRuntimeSession(attempt: EffectiveDictationAttempt) throws {
-        try withSessionLock {
-            guard sessionState.snapshot().sessionID == attempt.sessionID else {
-                throw CancellationError()
-            }
-            let context = ActiveDictationSessionContext(attempt: attempt)
-            sessionState.install(context)
-            mediaPlaybackService.resetPausedPlayers()
-            audioProcessingCoordinator.reset()
-            liveInsertionLifecycleCoordinator.configureTranscriptUpdates(
-                stabilizer: speechRuntimeConfigurationResolver.makeStreamingCommitStabilizer(
-                    for: attempt.options,
-                    runtimeMode: attempt.runtimeMode))
-        }
+        try sessionSetupCoordinator.prepare(attempt: attempt)
     }
 
     private func markRecordingStarted(sessionID: UUID) -> Bool {

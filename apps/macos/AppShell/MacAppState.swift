@@ -228,11 +228,9 @@ final class MacAppState: ObservableObject {
         }
     }
 
-    @Published var dictionaryAutoAddEnabled: Bool {
-        didSet {
-            preferencesStore.save(
-                dictionaryAutoAddEnabled, forKey: MacAppPreferencesStore.Keys.dictionaryAutoAddEnabled)
-        }
+    var dictionaryAutoAddEnabled: Bool {
+        get { personalDictionaryController.dictionaryAutoAddEnabled }
+        set { personalDictionaryController.setDictionaryAutoAddEnabled(newValue) }
     }
 
     @Published var selectedSettingsTab: SettingsTab = .general
@@ -304,6 +302,7 @@ final class MacAppState: ObservableObject {
     private let preferencesStore: MacAppPreferencesStore
     private let initialSpeechModelSelection: SpeechModelSelectionSettingsSnapshot
     private let initialDebugModeEnabled: Bool
+    private let initialDictionaryAutoAddEnabled: Bool
     let dictationModeSettingsController: DictationModeSettingsController
     let hotkeySettingsController: HotkeySettingsController
     let audioProcessingSettingsController: AudioProcessingSettingsController
@@ -400,7 +399,7 @@ final class MacAppState: ObservableObject {
                 self.transcriptHistoryController.handleFinalTranscript(event)
             },
             handleDictionaryCandidates: { [unowned self] event in
-                self.handleDictionaryCandidatesIfNeeded(from: event)
+                self.personalDictionaryController.handleDictionaryCandidatesIfNeeded(from: event)
             }))
 
     private lazy var permissionCoordinator = PermissionCoordinator(
@@ -613,6 +612,8 @@ final class MacAppState: ObservableObject {
     )
     private lazy var personalDictionaryController = PersonalDictionaryController(
         dictionaryStore: dictionaryStore,
+        preferencesStore: preferencesStore,
+        initialDictionaryAutoAddEnabled: initialDictionaryAutoAddEnabled,
         appendDiagnostic: { [weak self] line in
             self?.appendDiagnostic(line)
         },
@@ -757,6 +758,7 @@ final class MacAppState: ObservableObject {
             selectedVoiceModelID: preferences.selectedVoiceModelID,
             voiceLanguageOverrides: preferences.voiceLanguageOverrides)
         self.initialDebugModeEnabled = preferences.debugModeEnabled
+        self.initialDictionaryAutoAddEnabled = preferences.dictionaryAutoAddEnabled
         self.soundFeedbackSettingsController = SoundFeedbackSettingsController(
             initialSettings: SoundFeedbackSettingsSnapshot(preferences: preferences),
             preferencesStore: resolvedPreferencesStore)
@@ -806,7 +808,6 @@ final class MacAppState: ObservableObject {
         self.audioRetentionPolicy = preferences.audioRetentionPolicy
         self.muteMusicWhileDictating = preferences.muteMusicWhileDictating
         self.contextAwarenessMode = preferences.contextAwarenessMode
-        self.dictionaryAutoAddEnabled = preferences.dictionaryAutoAddEnabled
         self.aiProviderControllerInitialSettings = AIProviderControllerInitialSettings(
             remoteProviders: preferences.remoteProviders,
             selectedRemoteProviderID: preferences.selectedRemoteProviderID)
