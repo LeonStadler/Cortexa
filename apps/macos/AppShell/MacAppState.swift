@@ -17,10 +17,9 @@ import UniformTypeIdentifiers
 final class MacAppState: ObservableObject {
     var voiceSelectionRevision: UInt64 { speechModelController.voiceSelectionRevision }
 
-    @Published var streamingEnabled: Bool {
-        didSet {
-            preferencesStore.save(streamingEnabled, forKey: MacAppPreferencesStore.Keys.streamingEnabled)
-        }
+    var streamingEnabled: Bool {
+        get { dictationModeSettingsController.settings.streamingEnabled }
+        set { dictationModeSettingsController.setStreamingEnabled(newValue) }
     }
 
     var selectedLanguage: DictationLanguage {
@@ -28,10 +27,10 @@ final class MacAppState: ObservableObject {
         set { speechModelController.setSelectedLanguage(newValue) }
     }
 
-    @Published var translationOutputMode: TranslationOutputMode {
-        didSet {
-            preferencesStore.save(
-                translationOutputMode.rawValue, forKey: MacAppPreferencesStore.Keys.translationOutputMode)
+    var translationOutputMode: TranslationOutputMode {
+        get { dictationModeSettingsController.settings.translationOutputMode }
+        set {
+            dictationModeSettingsController.setTranslationOutputMode(newValue)
             sanitizeSpeechModelSelections()
         }
     }
@@ -41,19 +40,14 @@ final class MacAppState: ObservableObject {
         set { menuBarPresentationSettingsController.setVisibleLanguages(newValue) }
     }
 
-    @Published var performanceProfile: DictationPerformance {
-        didSet {
-            preferencesStore.save(
-                performanceProfile.rawValue, forKey: MacAppPreferencesStore.Keys.performanceProfile)
-        }
+    var performanceProfile: DictationPerformance {
+        get { dictationModeSettingsController.settings.performanceProfile }
+        set { dictationModeSettingsController.setPerformanceProfile(newValue) }
     }
 
-    @Published var autoResolveVoiceModelConflicts: Bool {
-        didSet {
-            preferencesStore.save(
-                autoResolveVoiceModelConflicts,
-                forKey: MacAppPreferencesStore.Keys.autoResolveVoiceModelConflicts)
-        }
+    var autoResolveVoiceModelConflicts: Bool {
+        get { dictationModeSettingsController.settings.autoResolveVoiceModelConflicts }
+        set { dictationModeSettingsController.setAutoResolveVoiceModelConflicts(newValue) }
     }
 
     var selectedVoiceProviderID: String {
@@ -312,6 +306,7 @@ final class MacAppState: ObservableObject {
     private let preferencesStore: MacAppPreferencesStore
     private let initialSpeechModelSelection: SpeechModelSelectionSettingsSnapshot
     private let initialDebugModeEnabled: Bool
+    let dictationModeSettingsController: DictationModeSettingsController
     let hotkeySettingsController: HotkeySettingsController
     let audioProcessingSettingsController: AudioProcessingSettingsController
     let textDeliverySettingsController: TextDeliverySettingsController
@@ -342,6 +337,7 @@ final class MacAppState: ObservableObject {
     private var recoverableDictationsCoordinatorObservation: AnyCancellable?
     private var aiProviderControllerObservation: AnyCancellable?
     private var aiProcessingSettingsControllerObservation: AnyCancellable?
+    private var dictationModeSettingsControllerObservation: AnyCancellable?
     private var speechModelControllerObservation: AnyCancellable?
     private var diagnosticsControllerObservation: AnyCancellable?
     private var personalDictionaryControllerObservation: AnyCancellable?
@@ -799,10 +795,9 @@ final class MacAppState: ObservableObject {
             preferencesStore: resolvedPreferencesStore
         )
 
-        self.streamingEnabled = preferences.streamingEnabled
-        self.translationOutputMode = preferences.translationOutputMode
-        self.performanceProfile = preferences.performanceProfile
-        self.autoResolveVoiceModelConflicts = preferences.autoResolveVoiceModelConflicts
+        self.dictationModeSettingsController = DictationModeSettingsController(
+            initialSettings: DictationModeSettingsSnapshot(preferences: preferences),
+            preferencesStore: resolvedPreferencesStore)
         self.voiceModelActiveDuration = preferences.voiceModelActiveDuration
         self.soundEffectsEnabled = preferences.soundEffectsEnabled
         self.soundEffectsVolume = preferences.soundEffectsVolume
@@ -1022,6 +1017,12 @@ final class MacAppState: ObservableObject {
             }
         aiProcessingSettingsControllerObservation =
             aiProcessingSettingsController.objectWillChange.sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    self?.objectWillChange.send()
+                }
+            }
+        dictationModeSettingsControllerObservation =
+            dictationModeSettingsController.objectWillChange.sink { [weak self] _ in
                 DispatchQueue.main.async { [weak self] in
                     self?.objectWillChange.send()
                 }

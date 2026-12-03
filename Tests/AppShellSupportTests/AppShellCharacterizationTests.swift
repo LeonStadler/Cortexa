@@ -150,6 +150,25 @@ final class AppShellCharacterizationTests: XCTestCase {
         withExtendedLifetime(observation) {}
     }
 
+    func testDictationModeSettingsProjectToUIAndNotifyChanges() async {
+        let state = makeState()
+        var observedChanges = 0
+        let observation = state.objectWillChange.sink { _ in observedChanges += 1 }
+        defer { observation.cancel() }
+
+        state.streamingEnabled = false
+        state.translationOutputMode = .english
+        state.performanceProfile = .fast
+        state.autoResolveVoiceModelConflicts = true
+
+        XCTAssertFalse(state.streamingEnabled)
+        XCTAssertEqual(state.translationOutputMode, .english)
+        XCTAssertEqual(state.performanceProfile, .fast)
+        XCTAssertTrue(state.autoResolveVoiceModelConflicts)
+        let projectedChange = await eventually { observedChanges > 0 }
+        XCTAssertTrue(projectedChange)
+    }
+
     func testRecoveryProjectionAndReprocessingUseSeparatePorts() async {
         let runtime = StubDictationRuntime()
         let jobs = AppShellTestDictationJobPersistence()

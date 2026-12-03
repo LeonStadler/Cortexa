@@ -300,19 +300,40 @@ private final class RecoveryCallCounter: @unchecked Sendable {
 }
 
 private final class RecoveryLoadPause: @unchecked Sendable {
-    private let started = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
     private let releaseGate = DispatchSemaphore(value: 0)
+    private var hasStarted = false
+    private var startedWaiters: [CheckedContinuation<Void, Never>] = []
 
     func waitUntilReleased() {
-        started.signal()
+        let waiters = withLock { () -> [CheckedContinuation<Void, Never>] in
+            hasStarted = true
+            let waiters = startedWaiters
+            startedWaiters.removeAll()
+            return waiters
+        }
+        waiters.forEach { $0.resume() }
         releaseGate.wait()
     }
 
     func waitUntilStarted() async {
-        _ = await Task.detached { self.started.wait() }.value
+        await withCheckedContinuation { continuation in
+            let shouldResume = withLock { () -> Bool in
+                guard !hasStarted else { return true }
+                startedWaiters.append(continuation)
+                return false
+            }
+            if shouldResume { continuation.resume() }
+        }
     }
 
     func release() {
         releaseGate.signal()
+    }
+
+    private func withLock<Value>(_ operation: () -> Value) -> Value {
+        lock.lock()
+        defer { lock.unlock() }
+        return operation()
     }
 }
