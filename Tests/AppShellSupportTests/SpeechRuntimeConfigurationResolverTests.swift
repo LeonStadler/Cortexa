@@ -228,7 +228,8 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
         XCTAssertTrue(SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: .whisperCpp))
         XCTAssertFalse(SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: .fluidAudio))
         XCTAssertFalse(SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: .nemoSpeech))
-        XCTAssertTrue(SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: .unregistered))
+        XCTAssertFalse(SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: .unregistered))
+        XCTAssertFalse(SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: .unsupported("future-runtime")))
         XCTAssertTrue(SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: nil))
     }
 

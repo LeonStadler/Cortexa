@@ -262,7 +262,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             modelsDirectoryURL.appendingPathComponent("ggml-base.bin"))
     }
 
-    func testUnknownAndUnregisteredRuntimesResolveThroughWhisperFallback() async throws {
+    func testUnknownAndUnregisteredRuntimesFailInsteadOfUsingWhisperFallback() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let modelsDirectoryURL = root.appendingPathComponent("models", isDirectory: true)
@@ -298,16 +298,18 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             installState: .unavailable)
 
         for selectedModel in [unsupportedModel, unregisteredModel] {
-            let preparation = try await registry.resolve(SpeechModelRuntimeAdapterRequest(
-                options: makeOptions(modelID: selectedModel.id),
-                sessionID: UUID(),
-                requestedModel: selectedModel,
-                unavailableModelIDs: []))
-
-            XCTAssertEqual(preparation.artifact.modelDescriptor.id, LocalVoiceModelCatalog.defaultModelID)
-            XCTAssertEqual(preparation.artifact.modelDescriptor.runtime, .whisperCpp)
-            XCTAssertEqual(preparation.artifact.artifactURL, modelsDirectoryURL.appendingPathComponent("ggml-base.bin"))
-            XCTAssertFalse(preparation.usesManagedRuntime)
+            do {
+                _ = try await registry.resolve(SpeechModelRuntimeAdapterRequest(
+                    options: makeOptions(modelID: selectedModel.id),
+                    sessionID: UUID(),
+                    requestedModel: selectedModel,
+                    unavailableModelIDs: []))
+                XCTFail("Unknown runtime \(selectedModel.runtimeID ?? "nil") must not use Whisper.")
+            } catch let error as ASREngineError {
+                guard case .backendUnavailable = error else {
+                    return XCTFail("Expected a typed unavailable-backend error, got \(error).")
+                }
+            }
         }
     }
 

@@ -348,8 +348,10 @@ enum SpeechRuntimeBootstrapPolicy {
         switch runtime {
         case .fluidAudio, .nemoSpeech:
             return false
-        case .whisperCpp, .unregistered, .unsupported, nil:
+        case .whisperCpp, nil:
             return true
+        case .unregistered, .unsupported:
+            return false
         }
     }
 }

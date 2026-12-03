@@ -99,8 +99,14 @@ struct SpeechModelRuntimeAdapterRegistry {
                 return preparation
             }
             return try await whisperCLI.resolve(request)
-        case .whisperCpp, .unsupported, .unregistered, nil:
+        case .whisperCpp, nil:
             return try await whisperCLI.resolve(request)
+        case .unsupported(let runtimeID):
+            throw ASREngineError.backendUnavailable(
+                "The selected speech model uses unsupported runtime \(runtimeID).")
+        case .unregistered:
+            throw ASREngineError.backendUnavailable(
+                "The selected speech model has no registered runtime adapter.")
         }
     }
 
