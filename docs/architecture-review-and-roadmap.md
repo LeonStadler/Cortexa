@@ -1,6 +1,6 @@
 # Cortexa Architektur-Review und Fundamentplan
 
-Stand: 2026-12-03; geprüfter Ausgangsstand `main`: `a8d5247` (inklusive PR #36); Integrationsbranch enthält diesen Stand.
+Stand: 2026-12-03; geprüfter Ausgangsstand des lokalen `main`: `4dbc918` (Code-Stand `a8d5247` inklusive PR #36, danach Dokumentationsmerge `4dbc918`); der Integrationsbranch baut darauf auf.
 Status: Umsetzungsplan mit laufender Implementierung. Produktentscheidungen sind mit dem Nutzer abgestimmt; Mess- und Abnahmenachweise werden paketweise ergänzt.
 
 ## Aktueller Implementierungsstand
