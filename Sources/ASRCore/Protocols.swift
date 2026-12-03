@@ -31,12 +31,6 @@ public protocol SpeechRecognitionEngine: AnyObject {
     var onFinalSegment: ((FinalSegment) -> Void)? { get set }
 }
 
-public extension SpeechRecognitionEngine {
-    func cancelStreamingAndWait() async {
-        cancelStreaming()
-    }
-}
-
 public protocol AudioCapture: AnyObject {
     func requestPermissions() async -> Bool
     func start() throws

@@ -631,6 +631,7 @@ private final class RuntimeControllerTestEngine: SpeechRecognitionEngine, @unche
     }
     func resetStreaming() {}
     func cancelStreaming() {}
+    func cancelStreamingAndWait() async { cancelStreaming() }
 
     func releaseResources() {
         lock.lock()

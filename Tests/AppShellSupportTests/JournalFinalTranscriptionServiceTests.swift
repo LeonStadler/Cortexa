@@ -57,6 +57,7 @@ private final class JournalFinalTranscriptionTestEngine: SpeechRecognitionEngine
     func stopStreaming() async throws -> FinalTranscript { FinalTranscript(text: "unused", segments: [], language: nil) }
     func resetStreaming() {}
     func cancelStreaming() {}
+    func cancelStreamingAndWait() async { cancelStreaming() }
     func releaseResources() {}
 
     func transcribeFile(url: URL) async throws -> FinalTranscript {

@@ -284,6 +284,7 @@ private final class RecordingSpeechRecognitionEngine: SpeechRecognitionEngine, @
     }
     func resetStreaming() {}
     func cancelStreaming() {}
+    func cancelStreamingAndWait() async { cancelStreaming() }
     func releaseResources() {}
     func transcribeFile(url: URL) async throws -> FinalTranscript {
         FinalTranscript(text: "", segments: [], language: nil)

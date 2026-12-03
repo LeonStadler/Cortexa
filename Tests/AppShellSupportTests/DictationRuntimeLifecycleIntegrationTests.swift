@@ -719,6 +719,7 @@ private final class RuntimeLifecycleTestEngine: SpeechRecognitionEngine, @unchec
         storedDidCancelStreaming = true
         lock.unlock()
     }
+    func cancelStreamingAndWait() async { cancelStreaming() }
     func releaseResources() {}
     func transcribeFile(url: URL) async throws -> FinalTranscript {
         FinalTranscript(text: resultText, segments: [], language: nil)

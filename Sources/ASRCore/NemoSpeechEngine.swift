@@ -158,6 +158,11 @@ public final class NemoSpeechEngine: SpeechRecognitionEngine {
         resetStreaming()
     }
 
+    /// NeMo does not run live partial inference, so clearing the streaming capture state drains it immediately.
+    public func cancelStreamingAndWait() async {
+        cancelStreaming()
+    }
+
     public func releaseResources() {
         withLock {
             isStreaming = false

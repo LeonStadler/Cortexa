@@ -5,7 +5,11 @@ final class DictationSessionCleanupCoordinatorTests: XCTestCase {
     func testCleanupRunsOrderedResourceReleaseAndContinuesAfterCaptureStopError() async {
         let sessionID = UUID()
         let steps = CleanupSteps()
-        let coordinator = makeCoordinator(steps: steps, captureStopError: true, resetGeneration: 4)
+        let coordinator = makeCoordinator(
+            steps: steps,
+            captureStopError: true,
+            resetGeneration: 4,
+            drainStreaming: {})
 
         let didCleanup = await coordinator.cleanup(sessionID: sessionID)
 
@@ -35,7 +39,11 @@ final class DictationSessionCleanupCoordinatorTests: XCTestCase {
 
     func testCleanupReleasesAdmissionWhenSessionStateWasAlreadyReset() async {
         let steps = CleanupSteps()
-        let coordinator = makeCoordinator(steps: steps, captureStopError: false, resetGeneration: nil)
+        let coordinator = makeCoordinator(
+            steps: steps,
+            captureStopError: false,
+            resetGeneration: nil,
+            drainStreaming: {})
 
         let didCleanup = await coordinator.cleanup(sessionID: UUID())
 
@@ -58,7 +66,8 @@ final class DictationSessionCleanupCoordinatorTests: XCTestCase {
             steps: steps,
             captureStopError: false,
             resetGeneration: 1,
-            claimGranted: false)
+            claimGranted: false,
+            drainStreaming: {})
 
         let didCleanup = await coordinator.cleanup(sessionID: UUID())
 
@@ -66,11 +75,36 @@ final class DictationSessionCleanupCoordinatorTests: XCTestCase {
         XCTAssertEqual(steps.snapshot(), ["claim"])
     }
 
+    func testCleanupWaitsForStreamingEngineDrainBeforeReleasingCleanup() async {
+        let steps = CleanupSteps()
+        let drainGate = CleanupDrainGate()
+        let coordinator = makeCoordinator(
+            steps: steps,
+            captureStopError: false,
+            resetGeneration: 4,
+            drainStreaming: { await drainGate.suspend() })
+
+        let cleanupTask = Task { await coordinator.cleanup(sessionID: UUID()) }
+        await drainGate.waitUntilEntered()
+
+        XCTAssertEqual(steps.snapshot().last, "cancel-drain-streaming-engine")
+        XCTAssertFalse(steps.snapshot().contains("release-cleanup"))
+
+        await drainGate.resume()
+        let didCleanup = await cleanupTask.value
+
+        XCTAssertTrue(didCleanup)
+        XCTAssertLessThan(
+            try XCTUnwrap(steps.snapshot().firstIndex(of: "cancel-drain-streaming-engine")),
+            try XCTUnwrap(steps.snapshot().firstIndex(of: "release-cleanup")))
+    }
+
     private func makeCoordinator(
         steps: CleanupSteps,
         captureStopError: Bool,
         resetGeneration: UInt64?,
-        claimGranted: Bool = true
+        claimGranted: Bool = true,
+        drainStreaming: @escaping () async -> Void
     ) -> DictationSessionCleanupCoordinator {
         DictationSessionCleanupCoordinator(
             operations: DictationSessionCleanupOperations(
@@ -90,13 +124,40 @@ final class DictationSessionCleanupCoordinatorTests: XCTestCase {
                 cancelStartTask: { _ in steps.append("cancel-start-task") },
                 cancelPendingStreamingInsertion: { steps.append("cancel-pending-insertion") },
                 invalidateLiveInsertion: { _ in steps.append("invalidate-live-insertion") },
-                cancelStreamingAndWait: { steps.append("cancel-drain-streaming-engine") },
+                cancelStreamingAndWait: {
+                    steps.append("cancel-drain-streaming-engine")
+                    await drainStreaming()
+                },
                 resumePausedPlayback: { steps.append("resume-playback") },
                 resetTranscriptStabilizer: { steps.append("reset-stabilizer") },
                 publishSessionActivity: { _ in steps.append("publish-session-inactive") },
                 scheduleRuntimeUnload: { steps.append("schedule-runtime-unload") },
                 releaseCleanup: { _ in steps.append("release-cleanup") },
                 publishDiagnostic: { _ in steps.append("diagnostic-capture-error") }))
+    }
+}
+
+private actor CleanupDrainGate {
+    private var hasEntered = false
+    private var entryWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    func suspend() async {
+        hasEntered = true
+        let waiters = entryWaiters
+        entryWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+        await withCheckedContinuation { releaseContinuation = $0 }
+    }
+
+    func waitUntilEntered() async {
+        guard !hasEntered else { return }
+        await withCheckedContinuation { entryWaiters.append($0) }
+    }
+
+    func resume() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
     }
 }
 

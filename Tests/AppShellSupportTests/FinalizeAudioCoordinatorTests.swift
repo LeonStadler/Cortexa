@@ -209,6 +209,7 @@ private final class FinalizeAudioTestEngine: SpeechRecognitionEngine {
     }
     func resetStreaming() {}
     func cancelStreaming() {}
+    func cancelStreamingAndWait() async { cancelStreaming() }
     func releaseResources() {}
     func transcribeFile(url: URL) async throws -> FinalTranscript {
         try beforeTranscription?()
