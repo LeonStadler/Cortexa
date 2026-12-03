@@ -35,6 +35,9 @@ struct SpeechEngineConfigurationCoordinator {
             installedNemoModelURLProvider: { fileName in
                 try? VoiceModelInstaller.parakeetModelURL(fileName: fileName)
             },
+            nemoRuntimeIsAvailable: {
+                VoiceModelInstaller.nemoRuntimeStatusSnapshot().isAvailable
+            },
             publishStatus: publishStatus,
             publishDiagnostic: publishDiagnostic,
             publishDebug: publishDebug)

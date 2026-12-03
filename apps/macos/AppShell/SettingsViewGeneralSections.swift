@@ -50,32 +50,36 @@ extension SettingsView {
                     )
                 }
             }
-            let runtime = VoiceModelInstaller.nemoRuntimeStatusSnapshot()
             LabeledContent("NeMo-Speech Runtime") {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(runtime.isAvailable
-                        ? text(
-                            "\(runtime.isManaged ? "Cortexa-verwaltet" : "Extern erkannt") · Version \(runtime.version ?? "unbekannt")",
-                            "\(runtime.isManaged ? "Managed by Cortexa" : "External runtime detected") · version \(runtime.version ?? "unknown")"
-                        )
-                        : text(
-                            "Keine kompatible Runtime · wird bei der Parakeet-Installation eingerichtet",
-                            "No compatible runtime · Cortexa installs it with Parakeet"
-                        ))
-                        .font(.footnote)
-                        .foregroundStyle(runtime.isAvailable ? Color.secondary : Color.orange)
-                    if let diagnostic = runtime.diagnostic {
-                        Text(diagnostic).font(.caption).foregroundStyle(.secondary)
-                    }
-                    let hasRuntimeDependentModel = appState.allVoiceModels.contains {
-                        $0.runtime == .nemoSpeech && appState.isVoiceModelInstalled($0)
-                    }
-                    if runtime.isManaged && !hasRuntimeDependentModel {
-                        Button(text("Nicht mehr benötigte Runtime bereinigen", "Remove unused runtime")) {
-                            appState.retryUnusedNemoRuntimeCleanup()
+                if let runtime = nemoRuntimeStatus {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(runtime.isAvailable
+                            ? text(
+                                "\(runtime.isManaged ? "Cortexa-verwaltet" : "Extern erkannt") · Version \(runtime.version ?? "unbekannt")",
+                                "\(runtime.isManaged ? "Managed by Cortexa" : "External runtime detected") · version \(runtime.version ?? "unknown")"
+                            )
+                            : text(
+                                "Keine kompatible Runtime · wird bei der Parakeet-Installation eingerichtet",
+                                "No compatible runtime · Cortexa installs it with Parakeet"
+                            ))
+                            .font(.footnote)
+                            .foregroundStyle(runtime.isAvailable ? Color.secondary : Color.orange)
+                        if let diagnostic = runtime.diagnostic {
+                            Text(diagnostic).font(.caption).foregroundStyle(.secondary)
                         }
-                        .font(.footnote)
+                        let hasRuntimeDependentModel = appState.allVoiceModels.contains {
+                            $0.runtime == .nemoSpeech && appState.isVoiceModelInstalled($0)
+                        }
+                        if runtime.isManaged && !hasRuntimeDependentModel {
+                            Button(text("Nicht mehr benötigte Runtime bereinigen", "Remove unused runtime")) {
+                                appState.retryUnusedNemoRuntimeCleanup()
+                            }
+                            .font(.footnote)
+                        }
                     }
+                } else {
+                    ProgressView(text("Runtime wird geprüft …", "Checking runtime …"))
+                        .controlSize(.small)
                 }
             }
         }

@@ -17,6 +17,10 @@ import UniformTypeIdentifiers
 final class MacAppState: ObservableObject {
     var voiceSelectionRevision: UInt64 { speechModelController.voiceSelectionRevision }
 
+    func nemoSpeechRuntimeStatus() async -> NemoSpeechRuntimeStatus {
+        await voiceModelInstaller.nemoRuntimeStatus()
+    }
+
     var streamingEnabled: Bool {
         get { dictationModeSettingsController.settings.streamingEnabled }
         set { dictationModeSettingsController.setStreamingEnabled(newValue) }

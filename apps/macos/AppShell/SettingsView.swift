@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State var newSnippetTrigger: String = ""
     @State var newSnippetReplacement: String = ""
     @State private var searchText: String = ""
+    @State var nemoRuntimeStatus: NemoSpeechRuntimeStatus?
     @State private var splitColumnVisibility: NavigationSplitViewVisibility = .all
     @AppStorage("cortexa.settings.selected-tab") private var persistedSettingsTabID = SettingsTab.general.persistenceID
     @State var selectedRemoteProviderPreset: AIRemoteProviderPreset?
@@ -42,6 +43,18 @@ struct SettingsView: View {
 
     var appBuildNumber: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+    }
+
+    private var voiceModelOperationStatusKey: [String] {
+        voiceModelOperationStore.states.keys.sorted().compactMap { modelID in
+            guard let operation = voiceModelOperationStore.states[modelID] else { return nil }
+            switch operation {
+            case .installing:
+                return "\(modelID):installing"
+            case .removing:
+                return "\(modelID):removing"
+            }
+        }
     }
 
     /// Suchergebnisse: App-Metadaten nur bei passenden Suchbegriffen, damit die Liste nicht aufgebläht wird.
@@ -311,6 +324,9 @@ struct SettingsView: View {
         }
         .onAppear {
             appState.selectedSettingsTab = SettingsTab(rawValue: persistedSettingsTabID) ?? .general
+        }
+        .task(id: voiceModelOperationStatusKey) {
+            nemoRuntimeStatus = await appState.nemoSpeechRuntimeStatus()
         }
         .onChange(of: currentSelectedTab) { _, tab in
             persistedSettingsTabID = tab.persistenceID

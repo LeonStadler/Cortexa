@@ -1,5 +1,8 @@
 import Foundation
 import CryptoKit
+#if canImport(Darwin)
+import Darwin
+#endif
 
 public enum VoiceModelInstallerError: Error, LocalizedError {
     case unsupportedProvider(String)
@@ -142,17 +145,22 @@ public actor VoiceModelInstaller {
         self.suppressionStore = suppressionStore
     }
 
-    public func nemoRuntimeStatus() -> NemoSpeechRuntimeStatus {
-        NemoSpeechRuntimeManager.status(fileManager: fileManager)
+    public func nemoRuntimeStatus() async -> NemoSpeechRuntimeStatus {
+        let runtimeFileManager = fileManager
+        return await Task.detached(priority: .utility) {
+            NemoSpeechRuntimeManager.cachedStatus(fileManager: runtimeFileManager)
+        }.value
     }
 
     public func installNemoRuntime(
         progressHandler: (@Sendable (VoiceModelInstallProgress) -> Void)? = nil
     ) async throws -> URL {
-        try await NemoSpeechRuntimeManager.install(fileManager: fileManager, progressHandler: progressHandler)
+        defer { NemoSpeechRuntimeManager.invalidateStatusCache() }
+        return try await NemoSpeechRuntimeManager.install(fileManager: fileManager, progressHandler: progressHandler)
     }
 
     public func cleanupUnusedNemoRuntime() throws {
+        defer { NemoSpeechRuntimeManager.invalidateStatusCache() }
         try NemoSpeechRuntimeManager.removeManagedRuntimeIfUnused(fileManager: fileManager)
     }
 
@@ -278,6 +286,7 @@ public actor VoiceModelInstaller {
     }
 
     public func removeParakeet(_ descriptor: VoiceModelDescriptor) throws {
+        defer { NemoSpeechRuntimeManager.invalidateStatusCache() }
         guard descriptor.providerID == VoiceProviderID.nvidiaParakeet.rawValue,
             let localFileName = descriptor.localFileName
         else { throw VoiceModelInstallerError.unsupportedProvider(descriptor.providerID) }
@@ -299,6 +308,7 @@ public actor VoiceModelInstaller {
         _ descriptor: VoiceModelDescriptor,
         progressHandler: (@Sendable (VoiceModelInstallProgress) -> Void)?
     ) async throws -> InstalledWhisperRuntime {
+        defer { NemoSpeechRuntimeManager.invalidateStatusCache() }
         guard descriptor.installState != .unavailable else {
             throw VoiceModelInstallerError.modelNotDownloadable(descriptor.id)
         }
@@ -373,11 +383,11 @@ public actor VoiceModelInstaller {
     }
 
     public static func resolveNemoSpeechCLI() -> URL? {
-        NemoSpeechRuntimeManager.status(fileManager: .default).cliURL
+        NemoSpeechRuntimeManager.cachedStatus(fileManager: .default).cliURL
     }
 
     public static func nemoRuntimeStatusSnapshot() -> NemoSpeechRuntimeStatus {
-        NemoSpeechRuntimeManager.status(fileManager: .default)
+        NemoSpeechRuntimeManager.cachedStatus(fileManager: .default)
     }
 
     public func remove(_ descriptor: VoiceModelDescriptor, appName: String = "WisprLocal") throws
@@ -446,6 +456,62 @@ enum NemoSpeechRuntimeManager {
     static let version = "0.1.0"
     static let expectedSHA256 = "f1dff4f9dd9c96214f8cb78b982812459132df8a4ad1a42409fd94de4a366244"
     static let archiveURL = URL(string: "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.1.0/nemo-speech-0.1.0-macos-aarch64-metal.tar.gz")!
+    private static let statusCacheLock = NSLock()
+    private struct CachedStatus {
+        let status: NemoSpeechRuntimeStatus
+        let checkedAt: Date
+        let executableFingerprint: String?
+    }
+
+    private static var cachedStatusValue: CachedStatus?
+    private static var statusCacheGeneration: UInt64 = 0
+
+    static func cachedStatus(fileManager: FileManager) -> NemoSpeechRuntimeStatus {
+        statusCacheLock.lock()
+        let cached = cachedStatusValue
+        let generation = statusCacheGeneration
+        statusCacheLock.unlock()
+        if let cached,
+           Date().timeIntervalSince(cached.checkedAt) < 30,
+           cached.status.cliURL.map({ cli in
+               fileManager.isExecutableFile(atPath: cli.path)
+                   && executableFingerprint(cli, fileManager: fileManager) == cached.executableFingerprint
+           }) ?? true {
+            return cached.status
+        }
+        let current = status(fileManager: fileManager)
+        let updated = CachedStatus(
+            status: current,
+            checkedAt: Date(),
+            executableFingerprint: current.cliURL.flatMap {
+                executableFingerprint($0, fileManager: fileManager)
+            })
+        statusCacheLock.lock()
+        if statusCacheGeneration == generation {
+            cachedStatusValue = updated
+        }
+        statusCacheLock.unlock()
+        return current
+    }
+
+    static func invalidateStatusCache() {
+        statusCacheLock.lock()
+        defer { statusCacheLock.unlock() }
+        statusCacheGeneration &+= 1
+        cachedStatusValue = nil
+    }
+
+    private static func executableFingerprint(
+        _ url: URL,
+        fileManager: FileManager
+    ) -> String? {
+        guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
+              let modificationDate = attributes[.modificationDate] as? Date,
+              let fileSize = attributes[.size] as? NSNumber else {
+            return nil
+        }
+        return "\(modificationDate.timeIntervalSince1970):\(fileSize.uint64Value)"
+    }
 
     private struct Manifest: Codable {
         let managedBy: String
@@ -633,7 +699,7 @@ enum NemoSpeechRuntimeManager {
 
     private static func runtimeVersion(_ cli: URL) -> String? {
         #if os(macOS)
-        guard let output = try? run(cli.path, ["--version"]) else { return nil }
+        guard let output = try? runVersionCheck(cli.path) else { return nil }
         guard let token = output.split(whereSeparator: { $0.isWhitespace }).last else { return nil }
         return token.trimmingCharacters(in: CharacterSet(charactersIn: "v"))
         #else
@@ -647,6 +713,35 @@ enum NemoSpeechRuntimeManager {
     }
 
 #if os(macOS)
+    private static func runVersionCheck(_ executable: String) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = ["--version"]
+        let output = Pipe()
+        let errors = Pipe()
+        process.standardOutput = output
+        process.standardError = errors
+        let terminated = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in terminated.signal() }
+        try process.run()
+        guard terminated.wait(timeout: .now() + .seconds(3)) == .success else {
+            process.terminate()
+            if terminated.wait(timeout: .now() + .seconds(1)) != .success,
+               process.isRunning {
+                _ = Darwin.kill(process.processIdentifier, SIGKILL)
+                _ = terminated.wait(timeout: .now() + .seconds(1))
+            }
+            throw VoiceModelInstallerError.runtimeInstallFailed("Runtime version check timed out after 3 seconds.")
+        }
+        let outData = output.fileHandleForReading.readDataToEndOfFile()
+        let errorData = errors.fileHandleForReading.readDataToEndOfFile()
+        guard process.terminationStatus == 0 else {
+            throw VoiceModelInstallerError.runtimeInstallFailed(
+                String(data: errorData, encoding: .utf8) ?? "Runtime version command failed.")
+        }
+        return String(data: outData, encoding: .utf8) ?? ""
+    }
+
     private static func run(_ executable: String, _ arguments: [String]) throws -> String {
         let process = Process(); process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
         let output = Pipe(); let errors = Pipe(); process.standardOutput = output; process.standardError = errors

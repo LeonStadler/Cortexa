@@ -125,6 +125,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             modelsDirectoryURL: root,
             nativeModelURL: nativeModelURL,
             installedNemoModelURL: nil,
+            nemoRuntimeAvailable: true,
             prepareOperation: { XCTFail("Fluid resolution must not prepare the Whisper CLI."); throw CancellationError() })
 
         let preparation = try await registry.resolve(request(
@@ -140,12 +141,13 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
     func testInstalledNemoAdapterResolvesItsModelWithoutWhisperCLI() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let nemoModelURL = root.appendingPathComponent("parakeet.gguf")
+        let nemoModelURL = root.appendingPathComponent("parakeet-tdt-0.6b-v3.q8_0.gguf")
         try Data().write(to: nemoModelURL)
         let registry = makeRegistry(
             modelsDirectoryURL: root,
             nativeModelURL: root.appendingPathComponent("unused-fluid-model"),
             installedNemoModelURL: nemoModelURL,
+            nemoRuntimeAvailable: true,
             prepareOperation: { XCTFail("Installed NeMo must not prepare the Whisper CLI."); throw CancellationError() })
 
         let preparation = try await registry.resolve(request(
@@ -169,6 +171,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             modelsDirectoryURL: modelsDirectoryURL,
             nativeModelURL: root.appendingPathComponent("unused-fluid-model"),
             installedNemoModelURL: missingNemoURL,
+            nemoRuntimeAvailable: true,
             prepareOperation: { self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
 
         let preparation = try await registry.resolve(request(
@@ -179,6 +182,32 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
         XCTAssertEqual(preparation.artifact.modelDescriptor.runtime, .whisperCpp)
         XCTAssertEqual(preparation.artifact.artifactURL, modelsDirectoryURL.appendingPathComponent("ggml-base.bin"))
         XCTAssertFalse(preparation.usesManagedRuntime)
+    }
+
+    func testInstalledNemoModelFallsBackWhenItsRuntimeIsNoLongerAvailable() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let modelsDirectoryURL = root.appendingPathComponent("models", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelsDirectoryURL, withIntermediateDirectories: true)
+        try Data().write(to: modelsDirectoryURL.appendingPathComponent("ggml-base.bin"))
+        let installedNemoURL = root.appendingPathComponent("parakeet-tdt-0.6b-v3.q8_0.gguf")
+        try Data().write(to: installedNemoURL)
+        let registry = makeRegistry(
+            modelsDirectoryURL: modelsDirectoryURL,
+            nativeModelURL: root.appendingPathComponent("unused-fluid-model"),
+            installedNemoModelURL: installedNemoURL,
+            nemoRuntimeAvailable: false,
+            prepareOperation: { self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
+
+        let preparation = try await registry.resolve(request(
+            options: makeOptions(modelID: "parakeet.multilingual"),
+            requestedModelID: "parakeet.multilingual"))
+
+        XCTAssertEqual(preparation.artifact.modelDescriptor.id, LocalVoiceModelCatalog.defaultModelID)
+        XCTAssertEqual(preparation.artifact.modelDescriptor.runtime, .whisperCpp)
+        XCTAssertEqual(
+            preparation.artifact.artifactURL,
+            modelsDirectoryURL.appendingPathComponent("ggml-base.bin"))
     }
 
     func testNemoArtifactLocationFailureDoesNotBecomeAWhisperFallback() async throws {
@@ -198,6 +227,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             bundledRuntimeCoordinator: BundledWhisperCLIRuntimeCoordinator(
                 prepareOperation: { runtime }),
             installedNemoModelURLProvider: { _ in root.appendingPathComponent("parakeet.gguf") },
+            nemoRuntimeIsAvailable: { true },
             publishStatus: { _, _ in },
             publishDiagnostic: { _ in },
             publishDebug: { _ in })
@@ -222,6 +252,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             modelsDirectoryURL: modelsDirectoryURL,
             nativeModelURL: root.appendingPathComponent("unused-fluid-model"),
             installedNemoModelURL: nil,
+            nemoRuntimeAvailable: true,
             prepareOperation: { self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
 
         let preparation = try await registry.resolve(request(
@@ -244,6 +275,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             modelsDirectoryURL: modelsDirectoryURL,
             nativeModelURL: root.appendingPathComponent("unused-fluid-model"),
             installedNemoModelURL: nil,
+            nemoRuntimeAvailable: true,
             prepareOperation: { self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
         let options = makeOptions(modelID: "whisper.pro")
         let request = SpeechModelRuntimeAdapterRequest(
@@ -272,6 +304,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             modelsDirectoryURL: modelsDirectoryURL,
             nativeModelURL: root.appendingPathComponent("unused-fluid-model"),
             installedNemoModelURL: nil,
+            nemoRuntimeAvailable: true,
             prepareOperation: { self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
         let unsupportedModel = VoiceModelDescriptor(
             id: "unknown-runtime-model",
@@ -317,6 +350,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
         modelsDirectoryURL: URL,
         nativeModelURL: URL,
         installedNemoModelURL: URL?,
+        nemoRuntimeAvailable: Bool,
         prepareOperation: @escaping BundledWhisperCLIRuntimeCoordinator.PrepareOperation
     ) -> SpeechModelRuntimeAdapterRegistry {
         SpeechModelRuntimeAdapterRegistry(
@@ -331,6 +365,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             bundledRuntimeCoordinator: BundledWhisperCLIRuntimeCoordinator(
                 prepareOperation: prepareOperation),
             installedNemoModelURLProvider: { _ in installedNemoModelURL },
+            nemoRuntimeIsAvailable: { nemoRuntimeAvailable },
             publishStatus: { _, _ in },
             publishDiagnostic: { _ in },
             publishDebug: { _ in })

@@ -48,6 +48,7 @@ protocol InstalledNemoSpeechModelRuntimeAdapting: SpeechModelRuntimeAdapting {
 /// require a compile-time decision here instead of inheriting a broad fallback branch.
 struct SpeechModelRuntimeAdapterRegistry {
     typealias InstalledNemoModelURLProvider = (String) -> URL?
+    typealias NemoRuntimeAvailabilityProvider = () -> Bool
 
     private let fluid: any SpeechModelRuntimeAdapting
     private let nemo: any InstalledNemoSpeechModelRuntimeAdapting
@@ -59,6 +60,7 @@ struct SpeechModelRuntimeAdapterRegistry {
         artifactLocator: SpeechModelArtifactLocator,
         bundledRuntimeCoordinator: BundledWhisperCLIRuntimeCoordinator,
         installedNemoModelURLProvider: @escaping InstalledNemoModelURLProvider,
+        nemoRuntimeIsAvailable: @escaping NemoRuntimeAvailabilityProvider,
         publishStatus: @escaping @Sendable (DictationRuntimeStatus, UUID) -> Void,
         publishDiagnostic: @escaping @Sendable (String) -> Void,
         publishDebug: @escaping @Sendable (String) -> Void
@@ -71,12 +73,14 @@ struct SpeechModelRuntimeAdapterRegistry {
             publishDiagnostic: publishDiagnostic)
         nemo = InstalledNemoSpeechModelRuntimeAdapter(
             configurationResolver: configurationResolver,
-            artifactLocator: artifactLocator)
+            artifactLocator: artifactLocator,
+            nemoRuntimeIsAvailable: nemoRuntimeIsAvailable)
         whisperCLI = WhisperCLISpeechModelRuntimeAdapter(
             configurationResolver: configurationResolver,
             artifactLocator: artifactLocator,
             bundledRuntimeCoordinator: bundledRuntimeCoordinator,
             installedNemoModelURLProvider: installedNemoModelURLProvider,
+            nemoRuntimeIsAvailable: nemoRuntimeIsAvailable,
             publishDiagnostic: publishDiagnostic,
             publishDebug: publishDebug)
     }
@@ -161,6 +165,7 @@ private struct FluidSpeechModelRuntimeAdapter: SpeechModelRuntimeAdapting {
 private struct InstalledNemoSpeechModelRuntimeAdapter: InstalledNemoSpeechModelRuntimeAdapting {
     let configurationResolver: SpeechRuntimeConfigurationResolver
     let artifactLocator: SpeechModelArtifactLocator
+    let nemoRuntimeIsAvailable: SpeechModelRuntimeAdapterRegistry.NemoRuntimeAvailabilityProvider
 
     func resolve(
         _ request: SpeechModelRuntimeAdapterRequest
@@ -174,6 +179,7 @@ private struct InstalledNemoSpeechModelRuntimeAdapter: InstalledNemoSpeechModelR
     func resolveIfInstalled(
         _ request: SpeechModelRuntimeAdapterRequest
     ) throws -> SpeechModelRuntimeResolution? {
+        guard nemoRuntimeIsAvailable() else { return nil }
         guard let requestedModel = request.requestedModel,
               let fileName = requestedModel.localFileName else {
             return nil
@@ -208,6 +214,7 @@ private struct WhisperCLISpeechModelRuntimeAdapter: SpeechModelRuntimeAdapting, 
     let artifactLocator: SpeechModelArtifactLocator
     let bundledRuntimeCoordinator: BundledWhisperCLIRuntimeCoordinator
     let installedNemoModelURLProvider: SpeechModelRuntimeAdapterRegistry.InstalledNemoModelURLProvider
+    let nemoRuntimeIsAvailable: SpeechModelRuntimeAdapterRegistry.NemoRuntimeAvailabilityProvider
     let publishDiagnostic: @Sendable (String) -> Void
     let publishDebug: @Sendable (String) -> Void
 
@@ -225,7 +232,8 @@ private struct WhisperCLISpeechModelRuntimeAdapter: SpeechModelRuntimeAdapting, 
 
         var availableModelFiles = try installedWhisperModelFileNames(
             in: runtime.modelsDirectoryURL)
-        if let parakeetModel = installedNemoModelURLProvider(
+        if nemoRuntimeIsAvailable(),
+           let parakeetModel = installedNemoModelURLProvider(
             "parakeet-tdt-0.6b-v3.q8_0.gguf"),
             FileManager.default.fileExists(atPath: parakeetModel.path) {
             availableModelFiles.insert(parakeetModel.lastPathComponent)
