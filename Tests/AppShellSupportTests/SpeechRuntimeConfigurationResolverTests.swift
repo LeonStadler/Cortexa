@@ -214,6 +214,44 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
         }
     }
 
+    func testInitialPromptProjectionUsesModelCapabilityOverrides() {
+        let whisperWithoutPrompt = VoiceModelDescriptor(
+            id: "whisper-no-prompt",
+            providerID: "whisper",
+            displayName: "Whisper without prompt support",
+            languageCode: nil,
+            languageScope: .all,
+            supportsTranslationToEnglish: false,
+            speedScore: 1,
+            accuracyScore: 1,
+            sizeLabel: "unknown",
+            installState: .unavailable,
+            runtimeID: "whisper.cpp",
+            supportsInitialPrompt: false)
+        let futureRuntimeWithPrompt = VoiceModelDescriptor(
+            id: "future-model",
+            providerID: "future-provider",
+            displayName: "Future model",
+            languageCode: nil,
+            languageScope: .all,
+            supportsTranslationToEnglish: false,
+            speedScore: 1,
+            accuracyScore: 1,
+            sizeLabel: "unknown",
+            installState: .unavailable,
+            runtimeID: "future-runtime",
+            supportsInitialPrompt: true)
+
+        XCTAssertNil(SpeechRuntimeOptionProjection.resolve(
+            for: whisperWithoutPrompt,
+            translationOutput: .original,
+            initialPrompt: "Cortexa vocabulary").initialPrompt)
+        XCTAssertEqual(SpeechRuntimeOptionProjection.resolve(
+            for: futureRuntimeWithPrompt,
+            translationOutput: .original,
+            initialPrompt: "Cortexa vocabulary").initialPrompt, "Cortexa vocabulary")
+    }
+
     func testBootstrapConfigurationUsesStableCatalogModelIdentity() {
         let configuration = resolver.bootstrapConfiguration(
             modelID: LocalVoiceModelCatalog.defaultModelID,

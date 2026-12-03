@@ -42,6 +42,53 @@ final class VoiceModelCatalogTests: XCTestCase {
         XCTAssertEqual(decoded.runtime, .whisperCpp)
     }
 
+    func testInitialPromptCapabilityIsModelSpecificAndBackwardCompatible() throws {
+        let legacyWhisper = model(
+            id: "legacy-whisper", providerID: VoiceProviderID.whisperCpp.rawValue,
+            runtimeID: "whisper.cpp")
+        let promptUnsupportedWhisper = VoiceModelDescriptor(
+            id: "whisper-without-prompt",
+            providerID: VoiceProviderID.whisperCpp.rawValue,
+            displayName: "Whisper without prompt support",
+            languageCode: nil,
+            languageScope: .all,
+            supportsTranslationToEnglish: false,
+            speedScore: 1,
+            accuracyScore: 1,
+            sizeLabel: "unknown",
+            installState: .unavailable,
+            runtimeID: "whisper.cpp",
+            supportsInitialPrompt: false)
+        let futureRuntimeWithPrompt = VoiceModelDescriptor(
+            id: "future-model",
+            providerID: "future-provider",
+            displayName: "Future model",
+            languageCode: nil,
+            languageScope: .all,
+            supportsTranslationToEnglish: false,
+            speedScore: 1,
+            accuracyScore: 1,
+            sizeLabel: "unknown",
+            installState: .unavailable,
+            runtimeID: "future-runtime",
+            supportsInitialPrompt: true)
+
+        XCTAssertTrue(legacyWhisper.supportsInitialPrompt)
+        XCTAssertFalse(promptUnsupportedWhisper.supportsInitialPrompt)
+        XCTAssertTrue(futureRuntimeWithPrompt.supportsInitialPrompt)
+
+        let legacyData = try JSONEncoder().encode(legacyWhisper)
+        var legacyObject = try XCTUnwrap(JSONSerialization.jsonObject(with: legacyData) as? [String: Any])
+        legacyObject.removeValue(forKey: "supportsInitialPromptOverride")
+        let decodedLegacyData = try JSONSerialization.data(withJSONObject: legacyObject)
+        let decodedLegacy = try JSONDecoder().decode(VoiceModelDescriptor.self, from: decodedLegacyData)
+        XCTAssertTrue(decodedLegacy.supportsInitialPrompt)
+
+        let explicitData = try JSONEncoder().encode(promptUnsupportedWhisper)
+        let decodedExplicit = try JSONDecoder().decode(VoiceModelDescriptor.self, from: explicitData)
+        XCTAssertFalse(decodedExplicit.supportsInitialPrompt)
+    }
+
     private func model(id: String, providerID: String, runtimeID: String?) -> VoiceModelDescriptor {
         VoiceModelDescriptor(
             id: id, providerID: providerID, displayName: id, languageCode: nil,
