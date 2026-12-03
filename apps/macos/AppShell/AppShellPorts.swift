@@ -22,7 +22,7 @@ protocol DictationReprocessingControlling: AnyObject {
 }
 
 protocol DictationRuntimeControlling: AnyObject {
-    var hasActiveCommandSession: Bool { get }
+    var isSessionRunning: Bool { get }
     var onStatus: ((DictationRuntimeStatus) -> Void)? { get set }
     var onDiagnostic: ((String) -> Void)? { get set }
     var onDebugEvent: ((String) -> Void)? { get set }
@@ -48,7 +48,7 @@ protocol DictationRuntimeControlling: AnyObject {
 }
 
 extension DictationRuntimeControlling {
-    var hasActiveCommandSession: Bool { false }
+    var isSessionRunning: Bool { false }
 }
 
 protocol GlobalHotkeyRegistering: AnyObject {

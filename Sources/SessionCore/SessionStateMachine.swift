@@ -73,9 +73,9 @@ public struct SessionSnapshot: Sendable {
     public let committedText: String
     public let uncommittedTail: String
 
-    /// True while a start is being prepared or a running session can accept a user command.
-    public var hasActiveCommandSession: Bool {
-        state.isStarting || state.isRunning
+    /// Mirrors the runtime activity event while remaining independent of UI publication timing.
+    public var isSessionRunning: Bool {
+        state.isRunning
     }
 
     public func acceptsStartTask(sessionID: UUID) -> Bool {
