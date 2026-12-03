@@ -355,12 +355,7 @@ extension MacAppState {
     }
 
     var audioProcessingConfiguration: AudioProcessingConfiguration {
-        AudioProcessingConfiguration(
-            inputLevelCompensationEnabled: automaticMicrophoneGainBoost,
-            silenceRemovalEnabled: silenceRemovalEnabled,
-            dynamicNormalizationEnabled: dynamicNormalizationEnabled,
-            noiseSuppressionLevel: Float(noiseSuppressionLevel)
-        )
+        audioProcessingSettingsController.processingConfiguration
     }
 
     var soundFeedbackConfiguration: SoundFeedbackConfiguration {

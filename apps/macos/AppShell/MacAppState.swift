@@ -204,30 +204,24 @@ final class MacAppState: ObservableObject {
         }
     }
 
-    @Published var automaticMicrophoneGainBoost: Bool {
-        didSet {
-            preferencesStore.save(
-                automaticMicrophoneGainBoost, forKey: MacAppPreferencesStore.Keys.automaticMicrophoneGainBoost)
-        }
+    var automaticMicrophoneGainBoost: Bool {
+        get { audioProcessingSettingsController.settings.automaticMicrophoneGainBoost }
+        set { audioProcessingSettingsController.setAutomaticMicrophoneGainBoost(newValue) }
     }
 
-    @Published var silenceRemovalEnabled: Bool {
-        didSet {
-            preferencesStore.save(silenceRemovalEnabled, forKey: MacAppPreferencesStore.Keys.silenceRemovalEnabled)
-        }
+    var silenceRemovalEnabled: Bool {
+        get { audioProcessingSettingsController.settings.silenceRemovalEnabled }
+        set { audioProcessingSettingsController.setSilenceRemovalEnabled(newValue) }
     }
 
-    @Published var dynamicNormalizationEnabled: Bool {
-        didSet {
-            preferencesStore.save(
-                dynamicNormalizationEnabled, forKey: MacAppPreferencesStore.Keys.dynamicNormalizationEnabled)
-        }
+    var dynamicNormalizationEnabled: Bool {
+        get { audioProcessingSettingsController.settings.dynamicNormalizationEnabled }
+        set { audioProcessingSettingsController.setDynamicNormalizationEnabled(newValue) }
     }
 
-    @Published var noiseSuppressionLevel: Double {
-        didSet {
-            preferencesStore.save(noiseSuppressionLevel, forKey: MacAppPreferencesStore.Keys.noiseSuppressionLevel)
-        }
+    var noiseSuppressionLevel: Double {
+        get { audioProcessingSettingsController.settings.noiseSuppressionLevel }
+        set { audioProcessingSettingsController.setNoiseSuppressionLevel(newValue) }
     }
 
     @Published var soundEffectsEnabled: Bool {
@@ -362,6 +356,7 @@ final class MacAppState: ObservableObject {
 
     private let preferencesStore: MacAppPreferencesStore
     let hotkeySettingsController: HotkeySettingsController
+    let audioProcessingSettingsController: AudioProcessingSettingsController
     private let hotkeyManager: GlobalHotkeyRegistering
     let dictationRuntime: DictationRuntimeControlling
     let dictationJobs: DictationJobPersistenceControlling
@@ -391,6 +386,7 @@ final class MacAppState: ObservableObject {
     private var diagnosticsControllerObservation: AnyCancellable?
     private var personalDictionaryControllerObservation: AnyCancellable?
     private var hotkeySettingsControllerObservation: AnyCancellable?
+    private var audioProcessingSettingsControllerObservation: AnyCancellable?
 
     private lazy var dictationStartOptionsProvider = DictationStartOptionsProvider(
         settingsSnapshot: { [unowned self] in
@@ -837,6 +833,9 @@ final class MacAppState: ObservableObject {
             initialSettings: HotkeySettingsSnapshot(preferences: preferences),
             preferencesStore: resolvedPreferencesStore,
             onRegistrationRequested: { _ in })
+        self.audioProcessingSettingsController = AudioProcessingSettingsController(
+            initialSettings: AudioProcessingSettingsSnapshot(preferences: preferences),
+            preferencesStore: resolvedPreferencesStore)
         self.aiProcessingSettingsController = AIProcessingSettingsController(
             initialSettings: AIProcessingSettingsSnapshot(
                 enabled: preferences.aiProcessingEnabled,
@@ -877,10 +876,6 @@ final class MacAppState: ObservableObject {
         self.automaticallyCheckForUpdates = preferences.automaticallyCheckForUpdates
         self.debugModeEnabled = preferences.debugModeEnabled
         self.voiceModelActiveDuration = preferences.voiceModelActiveDuration
-        self.automaticMicrophoneGainBoost = preferences.automaticMicrophoneGainBoost
-        self.silenceRemovalEnabled = preferences.silenceRemovalEnabled
-        self.dynamicNormalizationEnabled = preferences.dynamicNormalizationEnabled
-        self.noiseSuppressionLevel = preferences.noiseSuppressionLevel
         self.soundEffectsEnabled = preferences.soundEffectsEnabled
         self.soundEffectsVolume = preferences.soundEffectsVolume
         self.historyRetentionPolicy = preferences.historyRetentionPolicy
@@ -993,6 +988,11 @@ final class MacAppState: ObservableObject {
             self?.registerSelectedHotkey(force: true, settings: settings)
         }
         hotkeySettingsControllerObservation = hotkeySettingsController.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.objectWillChange.send()
+            }
+        }
+        audioProcessingSettingsControllerObservation = audioProcessingSettingsController.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
                 self?.objectWillChange.send()
             }

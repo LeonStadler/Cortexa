@@ -2,6 +2,7 @@
 import AVFoundation
 import AIProcessingCore
 import ASRCore
+import AudioCore
 import Combine
 import Foundation
 import XCTest
@@ -743,6 +744,29 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertEqual(hotkeyManager.registerCalls.count, 2)
         XCTAssertEqual(hotkeyManager.registerCalls.last?.shortcut, .optionShiftSpace)
         XCTAssertTrue(hotkeyManager.registerCalls.last?.force == true)
+        let projectedChange = await eventually { observedChanges > 0 }
+        XCTAssertTrue(projectedChange)
+    }
+
+    func testAudioProcessingSettingsProjectIntoImmutableStartConfiguration() async {
+        let state = makeState()
+        var observedChanges = 0
+        let observation = state.objectWillChange.sink { _ in observedChanges += 1 }
+        defer { observation.cancel() }
+
+        let capturedConfiguration = state.audioProcessingConfiguration
+        state.automaticMicrophoneGainBoost = true
+        state.silenceRemovalEnabled = true
+        state.dynamicNormalizationEnabled = true
+        state.noiseSuppressionLevel = 0.6
+
+        XCTAssertTrue(state.automaticMicrophoneGainBoost)
+        XCTAssertTrue(state.silenceRemovalEnabled)
+        XCTAssertTrue(state.dynamicNormalizationEnabled)
+        XCTAssertEqual(state.audioProcessingConfiguration.noiseSuppressionLevel, Float(0.6))
+        XCTAssertEqual(
+            capturedConfiguration,
+            AudioProcessingConfiguration(noiseSuppressionLevel: 0.35))
         let projectedChange = await eventually { observedChanges > 0 }
         XCTAssertTrue(projectedChange)
     }
