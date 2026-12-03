@@ -368,17 +368,13 @@ final class DictationRuntime: @unchecked Sendable {
 
     private let audioProcessingCoordinator = DictationAudioProcessingCoordinator()
     private let sessionState = SynchronizedSessionState()
-    private var sessionExecutionContext: ActiveDictationSessionContext?
+    private let sessionExecutionContextStore = ActiveDictationSessionContextStore()
     private var activeAttempt: EffectiveDictationAttempt? {
-        sessionExecutionContext?.attempt
+        sessionExecutionContextStore.activeAttempt
     }
 
     private func executionContext(for sessionID: UUID) -> ActiveDictationSessionContext? {
-        guard let sessionExecutionContext,
-              sessionExecutionContext.matches(sessionID: sessionID) else {
-            return nil
-        }
-        return sessionExecutionContext
+        sessionExecutionContextStore.context(for: sessionID)
     }
 
     private let liveTextDeliveryCoordinatorStore = SynchronizedLazyValue<LiveTextDeliveryCoordinator>()
@@ -761,7 +757,7 @@ final class DictationRuntime: @unchecked Sendable {
                         return self.withSessionLock {
                             guard self.sessionState.snapshot().sessionID == sessionID else { return nil }
                             self.sessionState.reset()
-                            self.sessionExecutionContext = nil
+                            _ = self.sessionExecutionContextStore.clear(sessionID: sessionID)
                             self.liveTextDeliveryCoordinator.reset()
                             let generation = self.liveInsertionLifecycleCoordinator
                                 .invalidateTranscriptUpdates()
@@ -1528,7 +1524,7 @@ final class DictationRuntime: @unchecked Sendable {
                 throw CancellationError()
             }
             let context = ActiveDictationSessionContext(attempt: attempt)
-            sessionExecutionContext = context
+            sessionExecutionContextStore.install(context)
             mediaPlaybackService.resetPausedPlayers()
             audioProcessingCoordinator.reset()
             liveInsertionLifecycleCoordinator.configureTranscriptUpdates(

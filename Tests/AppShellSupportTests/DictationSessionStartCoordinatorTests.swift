@@ -24,6 +24,68 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
         XCTAssertFalse(context.matches(sessionID: UUID()))
     }
 
+    func testActiveContextStoreKeepsSessionOwnershipAcrossReplacementAndCleanup() {
+        let store = ActiveDictationSessionContextStore()
+        let firstSessionID = UUID()
+        let firstAttempt = makeAttempt(
+            sessionID: firstSessionID,
+            options: makeOptions(muteMusicWhileDictating: false),
+            runtimeMode: .streaming)
+        let firstContext = ActiveDictationSessionContext(attempt: firstAttempt)
+
+        store.install(firstContext)
+
+        XCTAssertNil(store.context(for: UUID()))
+        XCTAssertEqual(store.context(for: firstSessionID)?.sessionID, firstSessionID)
+        XCTAssertEqual(store.activeAttempt?.sessionID, firstSessionID)
+
+        let replacementSessionID = UUID()
+        let replacementAttempt = makeAttempt(
+            sessionID: replacementSessionID,
+            options: makeOptions(muteMusicWhileDictating: true),
+            runtimeMode: .finalize)
+        store.install(ActiveDictationSessionContext(attempt: replacementAttempt))
+
+        XCTAssertNil(store.context(for: firstSessionID))
+        XCTAssertEqual(store.context(for: replacementSessionID)?.sessionID, replacementSessionID)
+        XCTAssertEqual(store.activeAttempt?.sessionID, replacementSessionID)
+
+        XCTAssertFalse(store.clear(sessionID: firstSessionID))
+        XCTAssertEqual(store.context(for: replacementSessionID)?.sessionID, replacementSessionID)
+
+        let contextReadBeforeCleanup = store.context(for: replacementSessionID)
+        XCTAssertTrue(store.clear(sessionID: replacementSessionID))
+        XCTAssertEqual(contextReadBeforeCleanup?.sessionID, replacementSessionID)
+        XCTAssertNil(store.context(for: replacementSessionID))
+        XCTAssertNil(store.activeAttempt)
+        XCTAssertFalse(store.clear(sessionID: replacementSessionID))
+    }
+
+    func testActiveContextStoreStaleClearCannotRaceWithReplacement() {
+        let store = ActiveDictationSessionContextStore()
+        let previousSessionID = UUID()
+        let nextSessionID = UUID()
+        store.install(ActiveDictationSessionContext(attempt: makeAttempt(
+            sessionID: previousSessionID,
+            options: makeOptions(muteMusicWhileDictating: false),
+            runtimeMode: .streaming)))
+        let nextContext = ActiveDictationSessionContext(attempt: makeAttempt(
+            sessionID: nextSessionID,
+            options: makeOptions(muteMusicWhileDictating: true),
+            runtimeMode: .finalize))
+
+        DispatchQueue.concurrentPerform(iterations: 2) { operationIndex in
+            if operationIndex == 0 {
+                store.install(nextContext)
+            } else {
+                _ = store.clear(sessionID: previousSessionID)
+            }
+        }
+
+        XCTAssertEqual(store.context(for: nextSessionID)?.sessionID, nextSessionID)
+        XCTAssertNil(store.context(for: previousSessionID))
+    }
+
     func testStartAdmissionAcceptsOnlyOneConcurrentRequest() {
         let sessionState = SynchronizedSessionState()
         let trace = LockedStartAdmissionTrace()
