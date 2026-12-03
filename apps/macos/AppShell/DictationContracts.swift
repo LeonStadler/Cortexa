@@ -259,6 +259,24 @@ enum FinalTranscriptDeliveryOutcome: Equatable {
     case copiedToClipboard
     case historyOnlyNoTarget
     case failed(String)
+
+    var persistedStatus: DictationDeliveryStatus {
+        switch self {
+        case .inserted:
+            return .inserted
+        case .copiedToClipboard:
+            return .copiedToClipboard
+        case .historyOnlyNoTarget:
+            return .notRequested
+        case .failed:
+            return .failed
+        }
+    }
+
+    var persistedFailureDetail: String? {
+        guard case .failed(let reason) = self else { return nil }
+        return reason
+    }
 }
 
 struct FinalTranscriptEvent {

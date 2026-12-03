@@ -1042,6 +1042,13 @@ final class DictationRuntime: @unchecked Sendable {
                         guard let self else { throw CancellationError() }
                         return try self.persistFinalResult(text, sessionID: sessionID)
                     },
+                    finalizeDeliveryStatus: { [weak self] revisionID, status, failureDetail in
+                        guard let self else { throw CancellationError() }
+                        try self.sessionJobOperations.finalizeDeliveryStatus(
+                            revisionID: revisionID,
+                            status: status,
+                            failureDetail: failureDetail)
+                    },
                     deliverFinalText: { [weak self] text in
                         await self?.deliverFinalText(text) ?? .failed("Diktat-Runtime ist nicht mehr verfügbar.")
                     },
@@ -1347,7 +1354,7 @@ final class DictationRuntime: @unchecked Sendable {
             failureMessage: failureMessage)
     }
 
-    private func persistFinalResult(_ transcript: String, sessionID: UUID) throws -> UUID? {
+    private func persistFinalResult(_ transcript: String, sessionID: UUID) throws -> DictationResultRevision? {
         try sessionJobOperations.persistFinalResult(transcript, sessionID: sessionID)
     }
 

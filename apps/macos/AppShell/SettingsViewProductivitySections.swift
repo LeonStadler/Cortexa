@@ -1,3 +1,4 @@
+import JobPersistence
 import SwiftUI
 
 extension SettingsView {
@@ -343,6 +344,13 @@ extension SettingsView {
                         .textSelection(.enabled)
                 }
                 .width(min: 100, ideal: 120)
+                TableColumn(text("Zustellung", "Delivery")) { entry in
+                    Text(deliveryStatusLabel(entry.deliveryStatus))
+                        .help(entry.deliveryFailureDetail ?? deliveryStatusLabel(entry.deliveryStatus))
+                        .foregroundStyle(entry.deliveryStatus == .failed ? .orange : .secondary)
+                        .font(.caption)
+                }
+                .width(min: 105, ideal: 120)
                 TableColumn(text("Vorschau", "Preview")) { entry in
                     Text(entry.text)
                         .lineLimit(2)
@@ -385,6 +393,21 @@ extension SettingsView {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    func deliveryStatusLabel(_ status: DictationDeliveryStatus) -> String {
+        switch status {
+        case .unknown, .pending:
+            return text("Ausgang unklar", "Outcome unclear")
+        case .notRequested:
+            return text("Nur Verlauf", "History only")
+        case .inserted:
+            return text("Eingefügt", "Inserted")
+        case .copiedToClipboard:
+            return text("Kopiert", "Copied")
+        case .failed:
+            return text("Fehlgeschlagen", "Failed")
         }
     }
 

@@ -1,5 +1,6 @@
 import AIProcessingCore
 import Foundation
+import JobPersistence
 
 struct DictationStopRecoveryCandidate {
     let mode: DictationMode?
@@ -15,7 +16,8 @@ struct DictationSessionStopOperations {
     let isSessionCurrent: (UUID) -> Bool
     let shouldDiscardTranscript: (String) -> Bool
     let discardDurableJob: (UUID) throws -> Void
-    let persistFinalResult: (String, UUID) throws -> UUID?
+    let persistFinalResult: (String, UUID) throws -> DictationResultRevision?
+    let finalizeDeliveryStatus: (UUID, DictationDeliveryStatus, String?) throws -> Void
     let deliverFinalText: (String) async -> FinalTranscriptDeliveryOutcome
     let finishSessionDelivery: (FinalTranscriptDeliveryOutcome, UUID) -> Void
     let publishTranscript: (String) -> Void
@@ -67,8 +69,19 @@ final class DictationSessionStopCoordinator {
             }
 
             try operations.ensureSessionActive(sessionID)
-            let durableJobID = try operations.persistFinalResult(finalText, sessionID)
+            let resultRevision = try operations.persistFinalResult(finalText, sessionID)
             let deliveryOutcome = await operations.deliverFinalText(finalText)
+            if let resultRevision {
+                do {
+                    try operations.finalizeDeliveryStatus(
+                        resultRevision.id,
+                        deliveryOutcome.persistedStatus,
+                        deliveryOutcome.persistedFailureDetail)
+                } catch {
+                    operations.publishDiagnostic(
+                        "Zustellergebnis konnte nicht dauerhaft gespeichert werden. Es wird nach Neustart als unklar angezeigt: \(error.localizedDescription)")
+                }
+            }
             try operations.ensureSessionActive(sessionID)
             operations.finishSessionDelivery(deliveryOutcome, sessionID)
 
@@ -81,7 +94,7 @@ final class DictationSessionStopCoordinator {
                     languageCode: finalProcessing.languageCode,
                     mode: mode,
                     deliveryOutcome: deliveryOutcome,
-                    jobID: durableJobID))
+                    jobID: resultRevision?.jobID))
             operations.publishStatusIdle(sessionID)
             operations.publishDiagnostic("Letztes Transkript verarbeitet.")
             operations.playStoppedSound(operations.currentSoundFeedback(sessionID))
@@ -127,13 +140,21 @@ final class DictationSessionStopCoordinator {
         let text = candidate.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
 
-        let durableJobID: UUID?
+        let resultRevision: DictationResultRevision?
         do {
-            durableJobID = try operations.persistFinalResult(text, sessionID)
+            resultRevision = try operations.persistFinalResult(text, sessionID)
         } catch {
             operations.publishDiagnostic(
                 "Geretteter Text konnte nicht in SQLite gesichert werden: \(error.localizedDescription)")
-            durableJobID = operations.activeJobID(sessionID)
+            resultRevision = nil
+        }
+        if let resultRevision {
+            do {
+                try operations.finalizeDeliveryStatus(resultRevision.id, .notRequested, nil)
+            } catch {
+                operations.publishDiagnostic(
+                    "Der gerettete Text ist gespeichert, aber sein Zustand 'Nur Verlauf' konnte nicht abgeschlossen werden; nach Neustart wird der Zustellausgang als unklar angezeigt: \(error.localizedDescription)")
+            }
         }
 
         operations.publishTranscript(text)
@@ -142,8 +163,8 @@ final class DictationSessionStopCoordinator {
                 text: text,
                 languageCode: candidate.languageCode,
                 mode: .streaming,
-                deliveryOutcome: .failed(error.localizedDescription),
-                jobID: durableJobID))
+                deliveryOutcome: .historyOnlyNoTarget,
+                jobID: resultRevision?.jobID ?? operations.activeJobID(sessionID)))
         operations.publishStatusIdle(sessionID)
         operations.publishDiagnostic(
             "ASR-Finalisierung fehlgeschlagen. Letzter stabiler Live-Text wurde in der History gesichert.")

@@ -35,6 +35,18 @@ public protocol DictationJobRepository: Sendable {
         transcript: String,
         createdAt: Date
     ) throws -> DictationResultRevision
+    func appendPendingDeliveryResultRevision(
+        jobID: UUID,
+        attemptID: UUID,
+        transcript: String,
+        createdAt: Date
+    ) throws -> DictationResultRevision
+    func finalizeDeliveryStatus(
+        revisionID: UUID,
+        status: DictationDeliveryStatus,
+        failureDetail: String?,
+        updatedAt: Date
+    ) throws
     func resultRevisions(jobID: UUID) throws -> [DictationResultRevision]
     func importLegacyHistory(_ records: [LegacyTranscriptRecord]) throws -> Int
     func didImportLegacyHistory() throws -> Bool
@@ -339,7 +351,8 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         try withLock {
             let statement = try prepare("""
                 SELECT jobs.id, result_revisions.created_at, result_revisions.transcript,
-                       attempts.pipeline, attempts.config_snapshot
+                       attempts.pipeline, attempts.config_snapshot,
+                       result_revisions.delivery_status, result_revisions.delivery_failure_detail
                 FROM jobs JOIN result_revisions
                     ON result_revisions.id = jobs.active_result_revision_id
                     AND result_revisions.job_id = jobs.id AND result_revisions.is_active = 1
@@ -371,9 +384,14 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 } else {
                     language = "auto"
                 }
+                guard let deliveryStatusRaw = text(statement, column: 5),
+                      let deliveryStatus = DictationDeliveryStatus(rawValue: deliveryStatusRaw) else {
+                    throw JobPersistenceError.invalidData("Ungültiger Zustellstatus im History-Ergebnis.")
+                }
                 entries.append(StoredHistoryResult(
                     jobID: id, createdAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
-                    transcript: transcript, languageCode: language, pipeline: pipeline))
+                    transcript: transcript, languageCode: language, pipeline: pipeline,
+                    deliveryStatus: deliveryStatus, deliveryFailureDetail: text(statement, column: 6)))
             }
             return entries
         }
@@ -626,6 +644,35 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         transcript: String,
         createdAt: Date
     ) throws -> DictationResultRevision {
+        try appendResultRevision(
+            jobID: jobID,
+            attemptID: attemptID,
+            transcript: transcript,
+            createdAt: createdAt,
+            deliveryStatus: .notRequested)
+    }
+
+    public func appendPendingDeliveryResultRevision(
+        jobID: UUID,
+        attemptID: UUID,
+        transcript: String,
+        createdAt: Date
+    ) throws -> DictationResultRevision {
+        try appendResultRevision(
+            jobID: jobID,
+            attemptID: attemptID,
+            transcript: transcript,
+            createdAt: createdAt,
+            deliveryStatus: .pending)
+    }
+
+    private func appendResultRevision(
+        jobID: UUID,
+        attemptID: UUID,
+        transcript: String,
+        createdAt: Date,
+        deliveryStatus: DictationDeliveryStatus
+    ) throws -> DictationResultRevision {
         try withLock {
             try execute("BEGIN IMMEDIATE", operation: "begin result revision")
             do {
@@ -654,7 +701,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 try stepDone(deactivateStatement, operation: "deactivate prior result")
 
                 let revisionID = UUID()
-                let insertStatement = try prepare("INSERT INTO result_revisions(id, job_id, attempt_id, version, transcript, created_at, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)")
+                let insertStatement = try prepare("INSERT INTO result_revisions(id, job_id, attempt_id, version, transcript, created_at, is_active, delivery_status, delivery_failure_detail) VALUES (?, ?, ?, ?, ?, ?, 1, ?, NULL)")
                 defer { sqlite3_finalize(insertStatement) }
                 try bind(revisionID.uuidString, at: 1, to: insertStatement, operation: "insert revision id")
                 try bind(jobID.uuidString, at: 2, to: insertStatement, operation: "insert revision job id")
@@ -662,6 +709,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 sqlite3_bind_int64(insertStatement, 4, Int64(version))
                 try bind(transcript, at: 5, to: insertStatement, operation: "insert result text")
                 sqlite3_bind_double(insertStatement, 6, createdAt.timeIntervalSince1970)
+                try bind(deliveryStatus.rawValue, at: 7, to: insertStatement, operation: "insert delivery status")
                 try stepDone(insertStatement, operation: "insert result revision")
 
                 let updateJob = try prepare("UPDATE jobs SET state = ?, updated_at = ?, active_result_revision_id = ? WHERE id = ?")
@@ -701,7 +749,9 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                     version: version,
                     transcript: transcript,
                     createdAt: createdAt,
-                    isActive: true
+                    isActive: true,
+                    deliveryStatus: deliveryStatus,
+                    deliveryFailureDetail: nil
                 )
             } catch let operationError {
                 do {
@@ -717,9 +767,73 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         }
     }
 
+    public func finalizeDeliveryStatus(
+        revisionID: UUID,
+        status: DictationDeliveryStatus,
+        failureDetail: String?,
+        updatedAt: Date
+    ) throws {
+        guard status != .unknown, status != .pending else {
+            throw JobPersistenceError.invalidData("Ein Zustellversuch kann nicht mit \(status.rawValue) abgeschlossen werden.")
+        }
+        if status != .failed && failureDetail != nil {
+            throw JobPersistenceError.invalidData("Fehlerdetails sind nur für fehlgeschlagene Zustellung zulässig.")
+        }
+
+        try withLock {
+            try execute("BEGIN IMMEDIATE", operation: "begin delivery status finalization")
+            do {
+                let query = try prepare("SELECT delivery_status, delivery_failure_detail FROM result_revisions WHERE id = ?")
+                defer { sqlite3_finalize(query) }
+                try bind(revisionID.uuidString, at: 1, to: query, operation: "find delivery revision")
+                guard sqlite3_step(query) == SQLITE_ROW,
+                      let currentRaw = text(query, column: 0),
+                      let current = DictationDeliveryStatus(rawValue: currentRaw) else {
+                    throw JobPersistenceError.notFound(entity: "result revision", id: revisionID)
+                }
+                let currentDetail = text(query, column: 1)
+                if current == status && currentDetail == failureDetail {
+                    try execute("COMMIT", operation: "finish idempotent delivery status finalization")
+                    return
+                }
+                guard current == .pending else {
+                    throw JobPersistenceError.idempotencyConflict(entity: "delivery status", id: revisionID)
+                }
+                let update = try prepare("UPDATE result_revisions SET delivery_status = ?, delivery_failure_detail = ? WHERE id = ? AND delivery_status = 'pending'")
+                defer { sqlite3_finalize(update) }
+                try bind(status.rawValue, at: 1, to: update, operation: "set final delivery status")
+                if let failureDetail {
+                    try bind(failureDetail, at: 2, to: update, operation: "set delivery failure detail")
+                } else {
+                    sqlite3_bind_null(update, 2)
+                }
+                try bind(revisionID.uuidString, at: 3, to: update, operation: "update delivery revision")
+                try stepDone(update, operation: "finalize delivery status")
+                guard sqlite3_changes(database) == 1 else {
+                    throw JobPersistenceError.idempotencyConflict(entity: "delivery status", id: revisionID)
+                }
+                let touchJob = try prepare("UPDATE jobs SET updated_at = MAX(updated_at, ?) WHERE id = (SELECT job_id FROM result_revisions WHERE id = ?)")
+                defer { sqlite3_finalize(touchJob) }
+                sqlite3_bind_double(touchJob, 1, updatedAt.timeIntervalSince1970)
+                try bind(revisionID.uuidString, at: 2, to: touchJob, operation: "update delivery job timestamp")
+                try stepDone(touchJob, operation: "update delivery job timestamp")
+                try execute("COMMIT", operation: "commit delivery status finalization")
+            } catch let operationError {
+                do {
+                    try execute("ROLLBACK", operation: "rollback delivery status finalization")
+                } catch let rollbackError {
+                    throw JobPersistenceError.transactionRollbackFailed(
+                        originalError: String(describing: operationError),
+                        rollbackError: String(describing: rollbackError))
+                }
+                throw operationError
+            }
+        }
+    }
+
     public func resultRevisions(jobID: UUID) throws -> [DictationResultRevision] {
         try withLock {
-            let statement = try prepare("SELECT id, job_id, attempt_id, version, transcript, created_at, is_active FROM result_revisions WHERE job_id = ? ORDER BY version")
+            let statement = try prepare("SELECT id, job_id, attempt_id, version, transcript, created_at, is_active, delivery_status, delivery_failure_detail FROM result_revisions WHERE job_id = ? ORDER BY version")
             defer { sqlite3_finalize(statement) }
             try bind(jobID.uuidString, at: 1, to: statement, operation: "find result job id")
             var values: [DictationResultRevision] = []
@@ -731,11 +845,17 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                       let attemptID = uuid(statement, column: 2), let transcript = text(statement, column: 4) else {
                     throw JobPersistenceError.invalidData("Malformed result revision row.")
                 }
+                guard let deliveryStatusRaw = text(statement, column: 7),
+                      let deliveryStatus = DictationDeliveryStatus(rawValue: deliveryStatusRaw) else {
+                    throw JobPersistenceError.invalidData("Malformed delivery status in result revision row.")
+                }
                 values.append(DictationResultRevision(
                     id: id, jobID: relatedJob, attemptID: attemptID,
                     version: Int(sqlite3_column_int64(statement, 3)), transcript: transcript,
                     createdAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 5)),
-                    isActive: sqlite3_column_int(statement, 6) == 1
+                    isActive: sqlite3_column_int(statement, 6) == 1,
+                    deliveryStatus: deliveryStatus,
+                    deliveryFailureDetail: text(statement, column: 8)
                 ))
             }
             return values
@@ -806,14 +926,14 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 guard sqlite3_step(statement) == SQLITE_ROW else { throw databaseError("read schema version") }
                 return Int(sqlite3_column_int(statement, 0))
             }()
-            guard version <= 7 else {
+            guard version <= 8 else {
                 throw JobPersistenceError.invalidData("Database schema version \(version) is newer than this app supports.")
             }
             try verifyDatabaseIntegrity()
             try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
             try verifyForeignKeyIntegrity()
 
-            if version > 0 && version < 7 {
+            if version > 0 && version < 8 {
                 let directory = schemaMigrationBackupDirectory()
                 let backupURL = directory.appendingPathComponent("schema-v\(version)-\(UUID().uuidString).sqlite")
                 do {
@@ -956,6 +1076,19 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                     COMMIT;
                     """, operation: "migrate jobs v7")
                 version = 7
+            }
+
+            if version == 7 {
+                try execute("PRAGMA secure_delete = ON", operation: "enable secure deletion for delivery status migration")
+                try execute("""
+                    BEGIN IMMEDIATE;
+                    ALTER TABLE result_revisions ADD COLUMN delivery_status TEXT NOT NULL DEFAULT 'unknown'
+                        CHECK(delivery_status IN ('unknown','pending','notRequested','inserted','copiedToClipboard','failed'));
+                    ALTER TABLE result_revisions ADD COLUMN delivery_failure_detail TEXT;
+                    PRAGMA user_version = 8;
+                    COMMIT;
+                    """, operation: "migrate jobs v8")
+                version = 8
             }
         }
     }
@@ -1600,7 +1733,7 @@ private enum SQLiteDatabaseSnapshot {
             throw JobPersistenceError.invalidData("Database snapshot has no schema version.")
         }
         let version = Int(sqlite3_column_int(versionStatement, 0))
-        guard version > 0, version <= 7 else {
+        guard version > 0, version <= 8 else {
             throw JobPersistenceError.invalidData("Database snapshot has unsupported schema version \(version).")
         }
     }

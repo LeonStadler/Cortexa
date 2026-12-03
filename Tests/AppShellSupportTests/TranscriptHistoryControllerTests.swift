@@ -8,6 +8,22 @@ import XCTest
 
 @MainActor
 final class TranscriptHistoryControllerTests: XCTestCase {
+    func testHistoryEntryWithoutDeliveryFieldsDecodesAsUnknown() throws {
+        let entry = TranscriptHistoryEntry(
+            id: UUID(), text: "legacy entry", languageCode: "de", mode: "finalize")
+        let encoded = try JSONEncoder().encode(entry)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        object.removeValue(forKey: "deliveryStatus")
+        object.removeValue(forKey: "deliveryFailureDetail")
+        let legacyData = try JSONSerialization.data(withJSONObject: object)
+
+        let decoded = try JSONDecoder().decode(TranscriptHistoryEntry.self, from: legacyData)
+
+        XCTAssertEqual(decoded.deliveryStatus, .unknown)
+        XCTAssertNil(decoded.deliveryFailureDetail)
+        XCTAssertEqual(decoded.text, "legacy entry")
+    }
+
     func testLoadHistoryPrunesExpiredEntriesAfterLegacyImport() async {
         let oldEntry = TranscriptHistoryEntry(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
@@ -257,6 +273,41 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertEqual(controller.transcriptHistory.first?.text, "new result")
         XCTAssertTrue(controller.transcriptHistory.contains(where: { $0.id == persisted.id }))
         XCTAssertEqual(controller.transcriptHistory.map(\.text), ["new result", "older result"])
+    }
+
+    func testLateDeliveryOutcomeWinsOverStaleHistoryLoadForSameRevision() async {
+        let revisionID = UUID()
+        let stalePendingEntry = TranscriptHistoryEntry(
+            id: revisionID,
+            createdAt: Date().addingTimeInterval(-10),
+            text: "old result",
+            languageCode: "de",
+            mode: "finalize",
+            deliveryStatus: .pending,
+            deliveryFailureDetail: nil)
+        let gate = BlockingHistoryOperation()
+        let controller = makeController(
+            loadPersistentHistory: {
+                gate.waitUntilReleased()
+                return [stalePendingEntry]
+            }
+        )
+
+        let load = Task { await controller.loadHistory() }
+        await gate.waitUntilStarted()
+        controller.handleFinalTranscript(FinalTranscriptEvent(
+            text: "new result",
+            languageCode: stalePendingEntry.languageCode,
+            mode: .finalize,
+            deliveryOutcome: .copiedToClipboard,
+            jobID: revisionID))
+        gate.release()
+        await load.value
+
+        XCTAssertEqual(controller.transcriptHistory.count, 1)
+        XCTAssertEqual(controller.transcriptHistory[0].id, revisionID)
+        XCTAssertEqual(controller.transcriptHistory[0].text, "new result")
+        XCTAssertEqual(controller.transcriptHistory[0].deliveryStatus, .copiedToClipboard)
     }
 
     func testLoadRetentionDeletionRunsOffMainActorAndFailedDeletionStaysVisible() async {

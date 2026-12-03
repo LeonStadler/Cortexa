@@ -122,7 +122,9 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
                 createdAt: result.createdAt,
                 text: result.transcript,
                 languageCode: result.languageCode,
-                mode: result.pipeline == .live ? "streaming" : "finalize")
+                mode: result.pipeline == .live ? "streaming" : "finalize",
+                deliveryStatus: result.deliveryStatus,
+                deliveryFailureDetail: result.deliveryFailureDetail)
         }
     }
 

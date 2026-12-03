@@ -356,6 +356,8 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
         XCTAssertEqual(persistedEntries.count, 1)
         XCTAssertEqual(persistedEntries.first?.id, finalEvent.value?.jobID)
         XCTAssertEqual(persistedEntries.first?.text, "final transcript from runtime")
+        XCTAssertEqual(persistedEntries.first?.deliveryStatus, .copiedToClipboard)
+        XCTAssertNil(persistedEntries.first?.deliveryFailureDetail)
     }
 
     private func makeRuntime(
@@ -633,11 +635,22 @@ private final class BlockingBeginDictationSessionJobStore: DictationSessionJobSt
         _ transcript: String,
         sessionID: UUID,
         onAudioRemovalFailure: (Error) -> Void
-    ) throws -> UUID? {
+    ) throws -> DictationResultRevision? {
         try base.persistFinalResult(
             transcript,
             sessionID: sessionID,
             onAudioRemovalFailure: onAudioRemovalFailure)
+    }
+
+    func finalizeDeliveryStatus(
+        revisionID: UUID,
+        status: DictationDeliveryStatus,
+        failureDetail: String?
+    ) throws {
+        try base.finalizeDeliveryStatus(
+            revisionID: revisionID,
+            status: status,
+            failureDetail: failureDetail)
     }
 
     func discardActiveJob(

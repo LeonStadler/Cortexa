@@ -1,5 +1,6 @@
 import AIProcessingCore
 import Foundation
+import JobPersistence
 import XCTest
 @testable import AppShellSupport
 
@@ -16,7 +17,7 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(recorder.values, [
             "admit-stop", "stop-begin", "finalize", "ensure", "discard-check", "ensure",
-            "persist", "deliver", "ensure",
+            "persist", "deliver", "finalize-delivery", "ensure",
             "finish-delivery", "transcript", "processing-diagnostic", "final-event", "idle",
             "diagnostic", "sound", "debug", "cleanup"
         ])
@@ -75,7 +76,7 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
         XCTAssertEqual(recorder.values, [
             "admit-stop", "stop-begin", "finalize", "current", "mark-failed", "persist-failure",
             "recovery-candidate",
-            "persist", "transcript", "final-event", "idle", "diagnostic", "sound", "debug",
+            "persist", "finalize-delivery", "transcript", "final-event", "idle", "diagnostic", "sound", "debug",
             "cleanup", "finish-journal"
         ])
     }
@@ -110,7 +111,7 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(recorder.values, [
             "admit-stop", "stop-begin", "finalize", "ensure", "discard-check", "ensure", "persist",
-            "deliver", "ensure", "current"
+            "deliver", "finalize-delivery", "ensure", "current"
         ])
     }
 
@@ -171,8 +172,12 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
             discardDurableJob: { _ in recorder.append("discard") },
             persistFinalResult: { _, _ in
                 recorder.append("persist")
-                return UUID()
+                return DictationResultRevision(
+                    id: UUID(), jobID: UUID(), attemptID: UUID(), version: 1,
+                    transcript: "final text", createdAt: Date(), isActive: true,
+                    deliveryStatus: .pending, deliveryFailureDetail: nil)
             },
+            finalizeDeliveryStatus: { _, _, _ in recorder.append("finalize-delivery") },
             deliverFinalText: { _ in
                 recorder.append("deliver")
                 return .copiedToClipboard

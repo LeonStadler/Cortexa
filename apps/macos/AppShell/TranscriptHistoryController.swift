@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import JobPersistence
 
 protocol HistoryClipboardWriting: AnyObject {
     @discardableResult
@@ -81,10 +82,7 @@ final class TranscriptHistoryController: ObservableObject {
             now: Date()
         )
         guard requestedGeneration == historyLoadGeneration else { return }
-        let persistedIDs = Set(result.entries.map(\.id))
-        unconfirmedFinalEntries = unconfirmedFinalEntries.filter {
-            !persistedIDs.contains($0.key) && !result.deletedEntryIDs.contains($0.key)
-        }
+        unconfirmedFinalEntries = unconfirmedFinalEntries.filter { !result.deletedEntryIDs.contains($0.key) }
         transcriptHistory = Self.merging(
             canonicalEntries: result.entries,
             recentEntries: Array(unconfirmedFinalEntries.values)
@@ -106,7 +104,9 @@ final class TranscriptHistoryController: ObservableObject {
             id: event.jobID ?? UUID(),
             text: trimmed,
             languageCode: event.languageCode,
-            mode: event.mode == .streaming ? "streaming" : "finalize"
+            mode: event.mode == .streaming ? "streaming" : "finalize",
+            deliveryStatus: event.deliveryOutcome.persistedStatus,
+            deliveryFailureDetail: event.deliveryOutcome.persistedFailureDetail
         )
 
         var entries = transcriptHistory
@@ -278,7 +278,20 @@ final class TranscriptHistoryController: ObservableObject {
         recentEntries: [TranscriptHistoryEntry]
     ) -> [TranscriptHistoryEntry] {
         let canonicalIDs = Set(canonicalEntries.map(\.id))
-        return (canonicalEntries + recentEntries.filter { !canonicalIDs.contains($0.id) })
+        let recentByID = Dictionary(uniqueKeysWithValues: recentEntries.map { ($0.id, $0) })
+        let canonicalWithRecentDelivery = canonicalEntries.map { canonical in
+            guard let recent = recentByID[canonical.id] else { return canonical }
+            guard recent.createdAt >= canonical.createdAt else { return canonical }
+            return TranscriptHistoryEntry(
+                id: canonical.id,
+                createdAt: recent.createdAt,
+                text: recent.text,
+                languageCode: recent.languageCode,
+                mode: recent.mode,
+                deliveryStatus: recent.deliveryStatus,
+                deliveryFailureDetail: recent.deliveryFailureDetail)
+        }
+        return (canonicalWithRecentDelivery + recentEntries.filter { !canonicalIDs.contains($0.id) })
             .sorted {
                 if $0.createdAt == $1.createdAt { return $0.id.uuidString < $1.id.uuidString }
                 return $0.createdAt > $1.createdAt

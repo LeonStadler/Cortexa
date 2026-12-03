@@ -16,7 +16,8 @@ final class DictationRuntimeSessionJobOperationsTests: XCTestCase {
         let resultID = try operations.persistFinalResult("final transcript", sessionID: sessionID)
         try operations.discardActiveJob(sessionID: sessionID)
 
-        XCTAssertEqual(resultID, store.resultID)
+        XCTAssertEqual(resultID?.id, store.resultID)
+        XCTAssertEqual(resultID?.deliveryStatus, .pending)
         XCTAssertEqual(store.persistedTranscript, "final transcript")
         XCTAssertEqual(store.persistedSessionID, sessionID)
         XCTAssertEqual(store.discardedSessionID, sessionID)
@@ -105,7 +106,7 @@ private final class SessionJobOperationsStoreSpy: DictationSessionJobStoring, @u
         _ transcript: String,
         sessionID: UUID,
         onAudioRemovalFailure: (Error) -> Void
-    ) throws -> UUID? {
+    ) throws -> DictationResultRevision? {
         lock.synchronized {
             storedPersistedTranscript = transcript
             storedPersistedSessionID = sessionID
@@ -113,8 +114,13 @@ private final class SessionJobOperationsStoreSpy: DictationSessionJobStoring, @u
         onAudioRemovalFailure(NSError(domain: "SessionJobOperationsTests", code: 1, userInfo: [
             NSLocalizedDescriptionKey: "audio removal failed"
         ]))
-        return storedResultID
+        return DictationResultRevision(
+            id: storedResultID, jobID: storedResultID, attemptID: storedResultID,
+            version: 1, transcript: transcript, createdAt: Date(), isActive: true,
+            deliveryStatus: .pending, deliveryFailureDetail: nil)
     }
+
+    func finalizeDeliveryStatus(revisionID: UUID, status: DictationDeliveryStatus, failureDetail: String?) throws {}
 
     func discardActiveJob(sessionID: UUID, onAudioRemovalFailure: (Error) -> Void) throws {
         lock.synchronized { storedDiscardedSessionID = sessionID }

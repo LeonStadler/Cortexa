@@ -251,9 +251,9 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         _ transcript: String,
         sessionID: UUID,
         onAudioRemovalFailure: (Error) -> Void
-    ) throws -> UUID? {
+    ) throws -> DictationResultRevision? {
         guard let job = activeJob, job.sessionID == sessionID else { throw CancellationError() }
-        _ = try job.repository.appendResultRevision(
+        let revision = try job.repository.appendPendingDeliveryResultRevision(
             jobID: job.jobID,
             attemptID: job.attemptID,
             transcript: transcript,
@@ -265,7 +265,19 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
                 activeJobValue = nil
             }
         }
-        return job.jobID
+        return revision
+    }
+
+    func finalizeDeliveryStatus(
+        revisionID: UUID,
+        status: DictationDeliveryStatus,
+        failureDetail: String?
+    ) throws {
+        try openRepository().finalizeDeliveryStatus(
+            revisionID: revisionID,
+            status: status,
+            failureDetail: failureDetail,
+            updatedAt: Date())
     }
 
     func discardActiveJob(

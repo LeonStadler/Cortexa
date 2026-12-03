@@ -25,6 +25,15 @@ public enum ProcessingAttemptState: String, Codable, Sendable {
     case cancelled
 }
 
+public enum DictationDeliveryStatus: String, Codable, Sendable {
+    case unknown
+    case pending
+    case notRequested
+    case inserted
+    case copiedToClipboard
+    case failed
+}
+
 public enum DictationProcessingCheckpointStage: String, Codable, Sendable {
     case capture = "capture"
     case audio = "audio"
@@ -441,6 +450,8 @@ public struct DictationResultRevision: Equatable, Sendable {
     public let transcript: String
     public let createdAt: Date
     public let isActive: Bool
+    public let deliveryStatus: DictationDeliveryStatus
+    public let deliveryFailureDetail: String?
 
     public init(
         id: UUID,
@@ -451,6 +462,30 @@ public struct DictationResultRevision: Equatable, Sendable {
         createdAt: Date,
         isActive: Bool
     ) {
+        self.init(
+            id: id,
+            jobID: jobID,
+            attemptID: attemptID,
+            version: version,
+            transcript: transcript,
+            createdAt: createdAt,
+            isActive: isActive,
+            deliveryStatus: .notRequested,
+            deliveryFailureDetail: nil
+        )
+    }
+
+    public init(
+        id: UUID,
+        jobID: UUID,
+        attemptID: UUID,
+        version: Int,
+        transcript: String,
+        createdAt: Date,
+        isActive: Bool,
+        deliveryStatus: DictationDeliveryStatus,
+        deliveryFailureDetail: String?
+    ) {
         self.id = id
         self.jobID = jobID
         self.attemptID = attemptID
@@ -458,6 +493,8 @@ public struct DictationResultRevision: Equatable, Sendable {
         self.transcript = transcript
         self.createdAt = createdAt
         self.isActive = isActive
+        self.deliveryStatus = deliveryStatus
+        self.deliveryFailureDetail = deliveryFailureDetail
     }
 }
 
@@ -467,6 +504,8 @@ public struct StoredHistoryResult: Equatable, Sendable {
     public let transcript: String
     public let languageCode: String
     public let pipeline: DictationPipeline?
+    public let deliveryStatus: DictationDeliveryStatus
+    public let deliveryFailureDetail: String?
 }
 
 /// A completed entry read from the pre-SQLite macOS history file.

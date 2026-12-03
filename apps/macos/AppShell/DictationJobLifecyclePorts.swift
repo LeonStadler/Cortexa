@@ -36,7 +36,12 @@ protocol DictationSessionJobStoring: Sendable {
         _ transcript: String,
         sessionID: UUID,
         onAudioRemovalFailure: (Error) -> Void
-    ) throws -> UUID?
+    ) throws -> DictationResultRevision?
+    func finalizeDeliveryStatus(
+        revisionID: UUID,
+        status: DictationDeliveryStatus,
+        failureDetail: String?
+    ) throws
     func discardActiveJob(sessionID: UUID, onAudioRemovalFailure: (Error) -> Void) throws
 }
 

@@ -1,6 +1,7 @@
 import AVFoundation
 import ASRCore
 import Foundation
+import JobPersistence
 import SwiftUI
 
 
@@ -10,6 +11,26 @@ struct TranscriptHistoryEntry: Identifiable, Codable, Equatable, Sendable {
     let text: String
     let languageCode: String
     let mode: String
+    let deliveryStatus: DictationDeliveryStatus
+    let deliveryFailureDetail: String?
+
+    init(
+        id: UUID = UUID(),
+        createdAt: Date = Date(),
+        text: String,
+        languageCode: String,
+        mode: String,
+        deliveryStatus: DictationDeliveryStatus,
+        deliveryFailureDetail: String?
+    ) {
+        self.id = id
+        self.createdAt = createdAt
+        self.text = text
+        self.languageCode = languageCode
+        self.mode = mode
+        self.deliveryStatus = deliveryStatus
+        self.deliveryFailureDetail = deliveryFailureDetail
+    }
 
     init(
         id: UUID = UUID(),
@@ -18,11 +39,35 @@ struct TranscriptHistoryEntry: Identifiable, Codable, Equatable, Sendable {
         languageCode: String,
         mode: String
     ) {
-        self.id = id
-        self.createdAt = createdAt
-        self.text = text
-        self.languageCode = languageCode
-        self.mode = mode
+        self.init(
+            id: id,
+            createdAt: createdAt,
+            text: text,
+            languageCode: languageCode,
+            mode: mode,
+            deliveryStatus: .unknown,
+            deliveryFailureDetail: nil)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case createdAt
+        case text
+        case languageCode
+        case mode
+        case deliveryStatus
+        case deliveryFailureDetail
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        text = try container.decode(String.self, forKey: .text)
+        languageCode = try container.decode(String.self, forKey: .languageCode)
+        mode = try container.decode(String.self, forKey: .mode)
+        deliveryStatus = try container.decodeIfPresent(DictationDeliveryStatus.self, forKey: .deliveryStatus) ?? .unknown
+        deliveryFailureDetail = try container.decodeIfPresent(String.self, forKey: .deliveryFailureDetail)
     }
 }
 

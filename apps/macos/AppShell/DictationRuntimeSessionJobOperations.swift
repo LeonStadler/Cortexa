@@ -48,10 +48,21 @@ struct DictationRuntimeSessionJobOperations {
             failureMessage: failureMessage)
     }
 
-    func persistFinalResult(_ transcript: String, sessionID: UUID) throws -> UUID? {
+    func persistFinalResult(_ transcript: String, sessionID: UUID) throws -> DictationResultRevision? {
         try store.persistFinalResult(transcript, sessionID: sessionID) { [publishDiagnostic] error in
             publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
         }
+    }
+
+    func finalizeDeliveryStatus(
+        revisionID: UUID,
+        status: DictationDeliveryStatus,
+        failureDetail: String?
+    ) throws {
+        try store.finalizeDeliveryStatus(
+            revisionID: revisionID,
+            status: status,
+            failureDetail: failureDetail)
     }
 
     func discardActiveJob(sessionID: UUID) throws {
