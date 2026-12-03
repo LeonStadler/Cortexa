@@ -231,8 +231,40 @@ final class DictationRuntime: @unchecked Sendable {
                     currentReprocessingTask: { [weak self] in self?.activeReprocessTask }))
         }
     }
-    private let runtimeRetentionCoordinator = SpeechRuntimeRetentionCoordinator(
-        sleep: { nanoseconds in try await Task.sleep(nanoseconds: nanoseconds) })
+    private let speechRuntimeLifecycleCoordinatorStore =
+        SynchronizedLazyValue<DictationSpeechRuntimeLifecycleCoordinator>()
+    private var speechRuntimeLifecycleCoordinator: DictationSpeechRuntimeLifecycleCoordinator {
+        speechRuntimeLifecycleCoordinatorStore.value {
+            DictationSpeechRuntimeLifecycleCoordinator(
+                operations: DictationSpeechRuntimeLifecycleOperations(
+                    retentionTimeoutIfPrepared: { [weak self] in
+                        guard let self else { return nil }
+                        return self.withSessionLock {
+                            guard self.runtimePrepared else { return nil }
+                            return self.voiceModelActiveDuration.seconds
+                        }
+                    },
+                    unloadAdmission: { [weak self] in
+                        guard let self else { return .notPrepared }
+                        return self.withSessionLock {
+                            guard self.runtimePrepared else { return .notPrepared }
+                            let session = self.sessionState.snapshot()
+                            guard !self.isRunning(state: session.state), !self.isStarting(state: session.state) else {
+                                return .sessionActive
+                            }
+                            return .admitted
+                        }
+                    },
+                    unloadRuntime: { [weak self] in
+                        guard let self else { throw CancellationError() }
+                        try self.speechEngineConfigurationCoordinator.unloadToDefault()
+                    },
+                    rebindCallbacks: { [weak self] in self?.bindEngineCallbacks(forSessionID: nil) },
+                    publishDiagnostic: { [weak self] in self?.publishDiagnostic($0) },
+                    publishDebug: { [weak self] in self?.publishDebug($0) }),
+                sleep: { nanoseconds in try await Task.sleep(nanoseconds: nanoseconds) })
+        }
+    }
     private let permissionService = RuntimePermissionService()
     private let focusedTextTargetService = FocusedTextTargetService()
     private let streamingTextInsertionService = StreamingTextInsertionService()
@@ -1577,7 +1609,7 @@ final class DictationRuntime: @unchecked Sendable {
         publishDebug(
             "dictation.start.requested mode=\(options.mode == .streaming ? "streaming" : "finalize") language=\(options.language.rawValue) translation=\(options.translationOutput.rawValue) performance=\(options.performance.rawValue)"
         )
-        await cancelRuntimeUnloadTaskAndWait()
+        await speechRuntimeLifecycleCoordinator.cancelPendingUnloadAndWait()
         let startAdmission = sessionStartAdmissionCoordinator.admit(options: options)
 
         guard case let .accepted(sessionID, reprocessingTask) = startAdmission else {
@@ -1883,61 +1915,15 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func scheduleRuntimeUnloadIfNeeded() {
-        guard withSessionLock({ runtimePrepared }) else {
-            cancelRuntimeUnloadTask()
-            return
-        }
-
-        let timeout = withSessionLock { voiceModelActiveDuration.seconds }
-        runtimeRetentionCoordinator.schedule(
-            after: timeout,
-            attempt: { [weak self] in
-                self?.unloadPreparedRuntimeIfNeeded() ?? .notPrepared
-            },
-            onRetry: { [weak self] message in
-                self?.publishDiagnostic(message)
-            },
-            onScheduled: { [weak self] timeout in
-                self?.publishDebug("runtime.unload.scheduled after=\(Int(timeout))s")
-            })
+        speechRuntimeLifecycleCoordinator.scheduleUnloadIfNeeded()
     }
 
     private func cancelRuntimeUnloadTask() {
-        runtimeRetentionCoordinator.cancel()
+        speechRuntimeLifecycleCoordinator.cancelPendingUnload()
     }
 
     private func cancelRuntimeUnloadTaskAndWait() async {
-        await runtimeRetentionCoordinator.cancelAndWait()
-    }
-
-    private func unloadPreparedRuntimeIfNeeded() -> SpeechRuntimeRetentionOutcome {
-        let shouldUnload: Bool? = withSessionLock {
-            guard runtimePrepared else { return nil }
-            let session = sessionState.snapshot()
-            guard !isRunning(state: session.state), !isStarting(state: session.state) else {
-                return false
-            }
-            return true
-        }
-
-        guard let shouldUnload else {
-            return .notPrepared
-        }
-        guard shouldUnload else {
-            return .deferUntilIdle
-        }
-
-        do {
-            try speechEngineConfigurationCoordinator.unloadToDefault()
-        } catch {
-            return .retry("ASR-Modell konnte nicht freigegeben werden: \(error.localizedDescription)")
-        }
-        bindEngineCallbacks(forSessionID: nil)
-        publishDiagnostic(
-            "ASR runtime war im Leerlauf zu lange inaktiv und wird beim nächsten Start neu geladen."
-        )
-        publishDebug("runtime.unload.completed")
-        return .unloaded
+        await speechRuntimeLifecycleCoordinator.cancelPendingUnloadAndWait()
     }
 
     private func abortSession(reason: String) async {
