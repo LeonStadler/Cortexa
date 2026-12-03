@@ -217,7 +217,11 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
             let engine = FluidSpeechEngine()
             let config = ASRConfig(languageHint: "en", initialPrompt: nil, translationMode: .original,
                 modelID: modelID, latencyProfile: .streaming)
+            let preparationStarted = ProcessInfo.processInfo.systemUptime
             try await engine.prepare(modelAt: url, config: config)
+            let preparationDuration = ProcessInfo.processInfo.systemUptime - preparationStarted
+            let formattedPreparationDuration = String(format: "%.3f", preparationDuration)
+            print("\(modelID) model prepare: \(formattedPreparationDuration)s")
             let file = try AVAudioFile(forReading: URL(fileURLWithPath: audio))
             XCTAssertEqual(file.processingFormat.sampleRate, 16_000)
             XCTAssertEqual(file.processingFormat.channelCount, 1)
