@@ -303,6 +303,7 @@ final class JournalCrashRecoveryTests: XCTestCase {
             audioArtifacts: jobStore.audioJournalArtifactStore,
             speechModelArtifactLocator: SpeechModelArtifactLocator(),
             textProcessor: DictationTextProcessor(),
+            finalTextProcessing: FinalTextPipeline(),
             aiServiceProvider: { AIProcessingService() },
             publishFinalTranscript: { _ in },
             publishDiagnostic: { _ in },

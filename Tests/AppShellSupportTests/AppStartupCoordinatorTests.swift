@@ -48,7 +48,7 @@ final class AppStartupCoordinatorTests: XCTestCase {
             voiceModelActiveDuration: .oneMinute,
             mode: .isolatedTest))
 
-        XCTAssertTrue(unknownModelRecorder.steps.contains("prepare-runtime"))
+        XCTAssertFalse(unknownModelRecorder.steps.contains("prepare-runtime"))
         XCTAssertFalse(unknownModelRecorder.steps.contains("prepare-model-if-available"))
 
         let fluidModelRecorder = StartupStepRecorder()

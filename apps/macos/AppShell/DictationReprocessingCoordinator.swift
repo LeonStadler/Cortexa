@@ -20,6 +20,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
     private let audioArtifacts: any AudioJournalArtifactAccessing
     private let speechModelArtifactLocator: SpeechModelArtifactLocator
     private let textProcessor: DictationTextProcessor
+    private let finalTextProcessing: any FinalTextProcessing
     private let aiServiceProvider: AIServiceProvider
     private let publishFinalTranscript: FinalTranscriptPublisher
     private let publishDiagnostic: DiagnosticPublisher
@@ -34,6 +35,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         audioArtifacts: any AudioJournalArtifactAccessing,
         speechModelArtifactLocator: SpeechModelArtifactLocator,
         textProcessor: DictationTextProcessor,
+        finalTextProcessing: any FinalTextProcessing,
         aiServiceProvider: @escaping AIServiceProvider,
         publishFinalTranscript: @escaping FinalTranscriptPublisher,
         publishDiagnostic: @escaping DiagnosticPublisher,
@@ -45,6 +47,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         self.audioArtifacts = audioArtifacts
         self.speechModelArtifactLocator = speechModelArtifactLocator
         self.textProcessor = textProcessor
+        self.finalTextProcessing = finalTextProcessing
         self.aiServiceProvider = aiServiceProvider
         self.publishFinalTranscript = publishFinalTranscript
         self.publishDiagnostic = publishDiagnostic
@@ -242,7 +245,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                         localeIdentifier: $0.localeIdentifier)
                 })
             let aiSettings = try reprocessingAIConfiguration(snapshot)
-            let processed = await FinalTextPipeline().process(
+            let processed = await finalTextProcessing.process(
                 text: transcript,
                 input: FinalTextPipelineInput(
                     locale: locale,

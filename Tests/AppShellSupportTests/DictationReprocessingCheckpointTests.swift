@@ -49,6 +49,7 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
             audioArtifacts: jobStore.audioJournalArtifactStore,
             speechModelArtifactLocator: SpeechModelArtifactLocator(),
             textProcessor: DictationTextProcessor(),
+            finalTextProcessing: FinalTextPipeline(),
             aiServiceProvider: { AIProcessingService() },
             publishFinalTranscript: { event in tracker.recordPublishedTranscript(event.text) },
             publishDiagnostic: { _ in },
@@ -121,11 +122,13 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
             audioProcessingQueue: AudioProcessingQueue(
                 label: "cortexa.test.reprocess-legacy-snapshot",
                 qos: .userInitiated))
+        let finalTextProcessing = RecordingFinalTextProcessing()
         let coordinator = DictationReprocessingCoordinator(
             jobStore: jobStore,
             audioArtifacts: jobStore.audioJournalArtifactStore,
             speechModelArtifactLocator: SpeechModelArtifactLocator(),
             textProcessor: DictationTextProcessor(),
+            finalTextProcessing: finalTextProcessing,
             aiServiceProvider: { AIProcessingService() },
             publishFinalTranscript: { event in tracker.recordPublishedTranscript(event.text) },
             publishDiagnostic: { _ in },
@@ -176,6 +179,7 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         XCTAssertEqual(tracker.transcriptionCount, 0)
         XCTAssertEqual(tracker.publishedTranscript, "Gesichertes Alttranskript")
         XCTAssertEqual(try repository.listAttempts(jobID: textJobID).count, 2)
+        XCTAssertEqual(finalTextProcessing.callCount, 1)
     }
 
     func testAudioReprocessingPersistsASRCheckpointAndRetrySkipsRecognition() async throws {
@@ -224,6 +228,7 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
             audioArtifacts: jobStore.audioJournalArtifactStore,
             speechModelArtifactLocator: SpeechModelArtifactLocator(),
             textProcessor: DictationTextProcessor(),
+            finalTextProcessing: FinalTextPipeline(),
             aiServiceProvider: {
                 if tracker.recordAIProviderCall() == 1 {
                     let latestAttempt = try XCTUnwrap(
@@ -316,6 +321,28 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
     }
 
     private struct SimulatedTextPipelineInterruption: Error {}
+
+    private final class RecordingFinalTextProcessing: FinalTextProcessing, @unchecked Sendable {
+        private let lock = NSLock()
+        private var storedCallCount = 0
+
+        var callCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return storedCallCount
+        }
+
+        func process(text: String, input: FinalTextPipelineInput) async -> FinalTextPipelineResult {
+            recordCall()
+            return await FinalTextPipeline().process(text: text, input: input)
+        }
+
+        private func recordCall() {
+            lock.lock()
+            defer { lock.unlock() }
+            storedCallCount += 1
+        }
+    }
 
     private final class ReprocessingTracker: @unchecked Sendable {
         private let lock = NSLock()

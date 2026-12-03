@@ -631,6 +631,7 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
     private let textProcessor = DictationTextProcessor()
+    private let finalTextPipeline = FinalTextPipeline()
     private let reprocessingCoordinatorStore = SynchronizedLazyValue<DictationReprocessingCoordinator>()
     private var reprocessingCoordinator: DictationReprocessingCoordinator {
         reprocessingCoordinatorStore.value {
@@ -639,6 +640,7 @@ final class DictationRuntime: @unchecked Sendable {
                 audioArtifacts: audioJournalArtifactAccess,
                 speechModelArtifactLocator: speechModelArtifactLocator,
                 textProcessor: textProcessor,
+                finalTextProcessing: finalTextPipeline,
                 aiServiceProvider: { [weak self] in
                     guard let self else { throw DictationRuntimeError.invalidAudioPipeline }
                     return self.aiProcessingServiceSessionStore.configured()
@@ -689,7 +691,7 @@ final class DictationRuntime: @unchecked Sendable {
         finalTextUseCaseStore.value {
             DictationFinalTextUseCase(
                 sessionState: sessionState,
-                textPipeline: FinalTextPipeline())
+                textPipeline: finalTextPipeline)
         }
     }
     private let sessionStartCoordinatorStore = SynchronizedLazyValue<DictationSessionStartCoordinator>()
