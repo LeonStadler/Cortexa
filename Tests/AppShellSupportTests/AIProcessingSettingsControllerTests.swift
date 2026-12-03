@@ -10,7 +10,11 @@ final class AIProcessingSettingsControllerTests: XCTestCase {
         let defaultsName = "AIProcessingSettingsControllerTests.persist.\(UUID().uuidString)"
         let userDefaults = UserDefaults(suiteName: defaultsName)!
         defer { userDefaults.removePersistentDomain(forName: defaultsName) }
-        let controller = makeController(initialSettings: makeSettings(), initialLiveRewriteScope: .currentSentence, userDefaults: userDefaults)
+        let controller = makeController(
+            initialSettings: makeSettings(),
+            initialLiveRewriteScope: .currentSentence,
+            initialContextAwarenessMode: .finalOnly,
+            userDefaults: userDefaults)
 
         controller.setEnabled(true)
         controller.setSelectedModelID("local-model")
@@ -63,6 +67,7 @@ final class AIProcessingSettingsControllerTests: XCTestCase {
         let controller = makeController(
             initialSettings: makeSettings(),
             initialLiveRewriteScope: .currentSentence,
+            initialContextAwarenessMode: .finalOnly,
             userDefaults: userDefaults)
 
         controller.setLiveRewriteScope(.currentParagraph)
@@ -72,6 +77,25 @@ final class AIProcessingSettingsControllerTests: XCTestCase {
         XCTAssertEqual(
             userDefaults.string(forKey: MacAppPreferencesStore.Keys.liveRewriteScope),
             LiveRewriteScope.currentParagraph.rawValue)
+    }
+
+    func testContextAwarenessModeSetterPersistsPreferenceAndIgnoresNoOp() {
+        let defaultsName = "AIProcessingSettingsControllerTests.context-awareness.\(UUID().uuidString)"
+        let userDefaults = UserDefaults(suiteName: defaultsName)!
+        defer { userDefaults.removePersistentDomain(forName: defaultsName) }
+        let controller = makeController(
+            initialSettings: makeSettings(),
+            initialLiveRewriteScope: .currentSentence,
+            initialContextAwarenessMode: .finalOnly,
+            userDefaults: userDefaults)
+
+        controller.setContextAwarenessMode(.liveAndFinal)
+        controller.setContextAwarenessMode(.liveAndFinal)
+
+        XCTAssertEqual(controller.contextAwarenessMode, .liveAndFinal)
+        XCTAssertEqual(
+            userDefaults.string(forKey: MacAppPreferencesStore.Keys.contextAwarenessMode),
+            ContextAwarenessMode.liveAndFinal.rawValue)
     }
 
     func testTaskSelectionNormalizationRestoresCleanupAndDerivedRevisionGoal() {
@@ -95,7 +119,11 @@ final class AIProcessingSettingsControllerTests: XCTestCase {
                 revisionGoal: .adaptFormat
             )
         )
-        let controller = makeController(initialSettings: initialSettings, initialLiveRewriteScope: .currentSentence, userDefaults: userDefaults)
+        let controller = makeController(
+            initialSettings: initialSettings,
+            initialLiveRewriteScope: .currentSentence,
+            initialContextAwarenessMode: .finalOnly,
+            userDefaults: userDefaults)
 
         controller.setCleanupEnabled(false)
 
@@ -141,7 +169,11 @@ final class AIProcessingSettingsControllerTests: XCTestCase {
                 revisionGoal: .cleanup
             )
         )
-        let controller = makeController(initialSettings: initialSettings, initialLiveRewriteScope: .currentSentence, userDefaults: userDefaults)
+        let controller = makeController(
+            initialSettings: initialSettings,
+            initialLiveRewriteScope: .currentSentence,
+            initialContextAwarenessMode: .finalOnly,
+            userDefaults: userDefaults)
 
         controller.setFormattingMode(.documentation)
 
@@ -168,7 +200,11 @@ final class AIProcessingSettingsControllerTests: XCTestCase {
         let defaultsName = "AIProcessingSettingsControllerTests.model.\(UUID().uuidString)"
         let userDefaults = UserDefaults(suiteName: defaultsName)!
         defer { userDefaults.removePersistentDomain(forName: defaultsName) }
-        let controller = makeController(initialSettings: makeSettings(), initialLiveRewriteScope: .currentSentence, userDefaults: userDefaults)
+        let controller = makeController(
+            initialSettings: makeSettings(),
+            initialLiveRewriteScope: .currentSentence,
+            initialContextAwarenessMode: .finalOnly,
+            userDefaults: userDefaults)
 
         controller.setSelectedModelID("model-id")
         XCTAssertEqual(userDefaults.string(forKey: MacAppPreferencesStore.Keys.selectedAIModelID), "model-id")
@@ -199,7 +235,11 @@ final class AIProcessingSettingsControllerTests: XCTestCase {
                 revisionGoal: .cleanup
             )
         )
-        let controller = makeController(initialSettings: initialSettings, initialLiveRewriteScope: .currentSentence, userDefaults: userDefaults)
+        let controller = makeController(
+            initialSettings: initialSettings,
+            initialLiveRewriteScope: .currentSentence,
+            initialContextAwarenessMode: .finalOnly,
+            userDefaults: userDefaults)
         controller.sanitizeSelections()
 
         let availableConfiguration = controller.processingConfiguration(isSelectedModelAvailable: true)
@@ -228,11 +268,13 @@ final class AIProcessingSettingsControllerTests: XCTestCase {
     private func makeController(
         initialSettings: AIProcessingSettingsSnapshot,
         initialLiveRewriteScope: LiveRewriteScope,
+        initialContextAwarenessMode: ContextAwarenessMode,
         userDefaults: UserDefaults
     ) -> AIProcessingSettingsController {
         AIProcessingSettingsController(
             initialSettings: initialSettings,
             initialLiveRewriteScope: initialLiveRewriteScope,
+            initialContextAwarenessMode: initialContextAwarenessMode,
             preferencesStore: MacAppPreferencesStore(userDefaults: userDefaults)
         )
     }

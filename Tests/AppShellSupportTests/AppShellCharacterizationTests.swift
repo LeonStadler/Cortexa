@@ -150,6 +150,30 @@ final class AppShellCharacterizationTests: XCTestCase {
         withExtendedLifetime(observation) {}
     }
 
+    func testAIContextSettingsInvalidateStateBeforeStartupCompletes() async {
+        let runtime = StubDictationRuntime()
+        let startupGate = DispatchSemaphore(value: 0)
+        runtime.startupMaintenanceGate = startupGate
+        let state = makeState(runtime: runtime)
+        defer { startupGate.signal() }
+
+        let reachedStartupGate = await eventually { runtime.hasReachedStartupMaintenanceGate }
+        XCTAssertTrue(reachedStartupGate)
+
+        let stateUpdate = expectation(description: "AI context setting invalidates MacAppState")
+        stateUpdate.assertForOverFulfill = false
+        let observation = state.objectWillChange.sink { _ in stateUpdate.fulfill() }
+
+        state.contextAwarenessMode = .off
+
+        await fulfillment(of: [stateUpdate], timeout: 1)
+        XCTAssertEqual(state.contextAwarenessMode, .off)
+        XCTAssertTrue(runtime.hasReachedStartupMaintenanceGate)
+        withExtendedLifetime(observation) {}
+        startupGate.signal()
+        await state.waitForStartup()
+    }
+
     func testDictationModeSettingsProjectToUIAndNotifyChanges() async {
         let state = makeState()
         var observedChanges = 0
@@ -1100,6 +1124,26 @@ private final class StubDictationRuntime: DictationRuntimeControlling, Dictation
     private(set) var loadRecoverableDictationsCallCount = 0
     var pendingDeletionCleanupError: Error?
     var pendingDeletionIDs: [UUID] = []
+    private let startupMaintenanceGateLock = NSLock()
+    private var startupMaintenanceGateStorage: DispatchSemaphore?
+    private var hasReachedStartupMaintenanceGateStorage = false
+    var startupMaintenanceGate: DispatchSemaphore? {
+        get {
+            startupMaintenanceGateLock.lock()
+            defer { startupMaintenanceGateLock.unlock() }
+            return startupMaintenanceGateStorage
+        }
+        set {
+            startupMaintenanceGateLock.lock()
+            defer { startupMaintenanceGateLock.unlock() }
+            startupMaintenanceGateStorage = newValue
+        }
+    }
+    var hasReachedStartupMaintenanceGate: Bool {
+        startupMaintenanceGateLock.lock()
+        defer { startupMaintenanceGateLock.unlock() }
+        return hasReachedStartupMaintenanceGateStorage
+    }
     var orphanedAudioCount = 0
     var interruptedJobIDs: [UUID] = []
     private(set) var startupMaintenanceOrder: [String] = []
@@ -1128,6 +1172,13 @@ private final class StubDictationRuntime: DictationRuntimeControlling, Dictation
         appliedAudioRetentionPolicy = policy
     }
     func cleanupPendingJobDeletions() throws -> [UUID] {
+        startupMaintenanceGateLock.lock()
+        let startupMaintenanceGate = startupMaintenanceGateStorage
+        if startupMaintenanceGate != nil {
+            hasReachedStartupMaintenanceGateStorage = true
+        }
+        startupMaintenanceGateLock.unlock()
+        startupMaintenanceGate?.wait()
         startupMaintenanceOrder.append("pending-deletions")
         if let pendingDeletionCleanupError { throw pendingDeletionCleanupError }
         return pendingDeletionIDs

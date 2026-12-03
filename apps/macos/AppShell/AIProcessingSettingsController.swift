@@ -14,16 +14,19 @@ struct AIProcessingSettingsSnapshot: Equatable {
 final class AIProcessingSettingsController: ObservableObject {
     @Published private(set) var settings: AIProcessingSettingsSnapshot
     @Published private(set) var liveRewriteScope: LiveRewriteScope
+    @Published private(set) var contextAwarenessMode: ContextAwarenessMode
 
     private let preferencesStore: MacAppPreferencesStore
 
     init(
         initialSettings: AIProcessingSettingsSnapshot,
         initialLiveRewriteScope: LiveRewriteScope,
+        initialContextAwarenessMode: ContextAwarenessMode,
         preferencesStore: MacAppPreferencesStore
     ) {
         self.settings = initialSettings
         self.liveRewriteScope = initialLiveRewriteScope
+        self.contextAwarenessMode = initialContextAwarenessMode
         self.preferencesStore = preferencesStore
     }
 
@@ -64,6 +67,14 @@ final class AIProcessingSettingsController: ObservableObject {
         guard self.liveRewriteScope != liveRewriteScope else { return }
         self.liveRewriteScope = liveRewriteScope
         preferencesStore.save(liveRewriteScope.rawValue, forKey: MacAppPreferencesStore.Keys.liveRewriteScope)
+    }
+
+    func setContextAwarenessMode(_ contextAwarenessMode: ContextAwarenessMode) {
+        guard self.contextAwarenessMode != contextAwarenessMode else { return }
+        self.contextAwarenessMode = contextAwarenessMode
+        preferencesStore.save(
+            contextAwarenessMode.rawValue,
+            forKey: MacAppPreferencesStore.Keys.contextAwarenessMode)
     }
 
     func setSelectedModelID(_ modelID: String?) {

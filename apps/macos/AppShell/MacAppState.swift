@@ -221,11 +221,9 @@ final class MacAppState: ObservableObject {
         }
     }
 
-    @Published var contextAwarenessMode: ContextAwarenessMode {
-        didSet {
-            preferencesStore.save(
-                contextAwarenessMode.rawValue, forKey: MacAppPreferencesStore.Keys.contextAwarenessMode)
-        }
+    var contextAwarenessMode: ContextAwarenessMode {
+        get { aiProcessingSettingsController.contextAwarenessMode }
+        set { aiProcessingSettingsController.setContextAwarenessMode(newValue) }
     }
 
     var dictionaryAutoAddEnabled: Bool {
@@ -805,6 +803,7 @@ final class MacAppState: ObservableObject {
                 )
             ),
             initialLiveRewriteScope: preferences.liveRewriteScope,
+            initialContextAwarenessMode: preferences.contextAwarenessMode,
             preferencesStore: resolvedPreferencesStore
         )
 
@@ -815,7 +814,6 @@ final class MacAppState: ObservableObject {
         self.historyRetentionPolicy = preferences.historyRetentionPolicy
         self.audioRetentionPolicy = preferences.audioRetentionPolicy
         self.muteMusicWhileDictating = preferences.muteMusicWhileDictating
-        self.contextAwarenessMode = preferences.contextAwarenessMode
         self.aiProviderControllerInitialSettings = AIProviderControllerInitialSettings(
             remoteProviders: preferences.remoteProviders,
             selectedRemoteProviderID: preferences.selectedRemoteProviderID)
@@ -967,6 +965,7 @@ final class MacAppState: ObservableObject {
                 self?.objectWillChange.send()
             }
         }
+        observeAIProcessingSettingsController()
 
         let startupCoordinator = AppStartupCoordinator(
             operations: AppStartupOperations(
@@ -1040,12 +1039,6 @@ final class MacAppState: ObservableObject {
                     self?.objectWillChange.send()
                 }
             }
-        aiProcessingSettingsControllerObservation =
-            aiProcessingSettingsController.objectWillChange.sink { [weak self] _ in
-                DispatchQueue.main.async { [weak self] in
-                    self?.objectWillChange.send()
-                }
-            }
         dictationModeSettingsControllerObservation =
             dictationModeSettingsController.objectWillChange.sink { [weak self] _ in
                 DispatchQueue.main.async { [weak self] in
@@ -1062,6 +1055,15 @@ final class MacAppState: ObservableObject {
                 self?.objectWillChange.send()
             }
         }
+    }
+
+    private func observeAIProcessingSettingsController() {
+        aiProcessingSettingsControllerObservation =
+            aiProcessingSettingsController.objectWillChange.sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    self?.objectWillChange.send()
+                }
+            }
     }
 
     deinit {
