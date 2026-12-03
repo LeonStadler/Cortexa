@@ -117,9 +117,35 @@ final class AppStartupCoordinatorTests: XCTestCase {
         XCTAssertLessThan(historyIndex, recoveryIndex)
     }
 
+    func testStartupAwaitsRecoveryAfterHistoryAndIndependentWork() async {
+        let recorder = StartupStepRecorder()
+        let pause = StartupRecoveryPause()
+        let coordinator = makeCoordinator(recorder: recorder, recoveryPause: pause)
+        let startup = Task { @MainActor in
+            await coordinator.start(configuration: AppStartupConfiguration(
+                audioRetentionPolicy: .forever,
+                selectedModelRuntime: .unregistered,
+                onboardingIsComplete: false,
+                voiceModelActiveDuration: .forever,
+                mode: .isolatedTest))
+        }
+
+        await pause.waitUntilStarted()
+        XCTAssertTrue(recorder.steps.contains("load-history"))
+        XCTAssertTrue(recorder.steps.contains("refresh-recoverable"))
+        XCTAssertTrue(recorder.steps.contains("observe-controllers"))
+        XCTAssertTrue(recorder.steps.contains("refresh-permissions"))
+        let historyIndex = try! XCTUnwrap(recorder.steps.firstIndex(of: "load-history"))
+        let recoveryIndex = try! XCTUnwrap(recorder.steps.firstIndex(of: "refresh-recoverable"))
+        XCTAssertLessThan(historyIndex, recoveryIndex)
+        await pause.resume()
+        await startup.value
+    }
+
     private func makeCoordinator(
         recorder: StartupStepRecorder,
-        historyPause: StartupHistoryPause? = nil
+        historyPause: StartupHistoryPause? = nil,
+        recoveryPause: StartupRecoveryPause? = nil
     ) -> AppStartupCoordinator {
         let data = AppStartupDataOperations(
             loadSnippets: { recorder.record("load-snippets") },
@@ -134,7 +160,10 @@ final class AppStartupCoordinatorTests: XCTestCase {
                 recorder.record("load-history")
                 if let historyPause { await historyPause.wait() }
             },
-            refreshRecoverableDictations: { recorder.record("refresh-recoverable") },
+            refreshRecoverableDictations: {
+                recorder.record("refresh-recoverable")
+                if let recoveryPause { await recoveryPause.wait() }
+            },
             updateCapabilitySummary: { recorder.record("capabilities") },
             rebuildAIProcessingStack: { recorder.record("ai:\($0)") },
             updateUpdaterState: { recorder.record("updater") })
@@ -154,6 +183,33 @@ final class AppStartupCoordinatorTests: XCTestCase {
             data: data,
             runtime: runtime,
             lifecycle: lifecycle))
+    }
+}
+
+private actor StartupRecoveryPause {
+    private var started = false
+    private var startedWaiter: CheckedContinuation<Void, Never>?
+    private var resumeWaiter: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        started = true
+        startedWaiter?.resume()
+        startedWaiter = nil
+        await withCheckedContinuation { continuation in
+            resumeWaiter = continuation
+        }
+    }
+
+    func waitUntilStarted() async {
+        guard !started else { return }
+        await withCheckedContinuation { continuation in
+            startedWaiter = continuation
+        }
+    }
+
+    func resume() {
+        resumeWaiter?.resume()
+        resumeWaiter = nil
     }
 }
 

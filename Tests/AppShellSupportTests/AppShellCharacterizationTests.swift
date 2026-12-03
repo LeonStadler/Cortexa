@@ -216,7 +216,7 @@ final class AppShellCharacterizationTests: XCTestCase {
         let observation = state.objectWillChange.sink { _ in recoveryUpdate.fulfill() }
 
         jobs.recoverableDictations = [dictation]
-        state.refreshRecoverableDictations()
+        await state.refreshRecoverableDictations()
 
         XCTAssertEqual(state.recoverableDictations.map(\.id), [dictation.id])
         await fulfillment(of: [recoveryUpdate], timeout: 1)

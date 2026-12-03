@@ -1,22 +1,35 @@
 import Combine
 import Foundation
 
+private actor RecoverableDictationsLoader {
+    private let loadOperation: @Sendable () throws -> [RecoverableDictationSummary]
+
+    init(loadOperation: @escaping @Sendable () throws -> [RecoverableDictationSummary]) {
+        self.loadOperation = loadOperation
+    }
+
+    func load() throws -> [RecoverableDictationSummary] {
+        try loadOperation()
+    }
+}
+
 @MainActor
 final class RecoverableDictationsCoordinator: ObservableObject {
     @Published private(set) var recoverableDictations: [RecoverableDictationSummary] = []
     @Published private(set) var recoverableDictationsLoadError: String?
     @Published private(set) var reprocessingDictationID: UUID?
 
-    private let loadRecoverableDictations: () throws -> [RecoverableDictationSummary]
+    private let recoverableDictationsLoader: RecoverableDictationsLoader
     private let reprocessDictation: (UUID) async throws -> Void
     private let deleteDictation: (UUID) throws -> Void
     private let currentHistory: () -> [TranscriptHistoryEntry]
     private let reloadHistory: () async -> Void
     private let copyHistoryEntry: (TranscriptHistoryEntry) -> Void
     private let appendDiagnostic: (String) -> Void
+    private var recoveryLoadGeneration: UInt64 = 0
 
     init(
-        loadRecoverableDictations: @escaping () throws -> [RecoverableDictationSummary],
+        loadRecoverableDictations: @escaping @Sendable () throws -> [RecoverableDictationSummary],
         reprocessDictation: @escaping (UUID) async throws -> Void,
         deleteDictation: @escaping (UUID) throws -> Void,
         currentHistory: @escaping () -> [TranscriptHistoryEntry],
@@ -24,7 +37,7 @@ final class RecoverableDictationsCoordinator: ObservableObject {
         copyHistoryEntry: @escaping (TranscriptHistoryEntry) -> Void,
         appendDiagnostic: @escaping (String) -> Void
     ) {
-        self.loadRecoverableDictations = loadRecoverableDictations
+        self.recoverableDictationsLoader = RecoverableDictationsLoader(loadOperation: loadRecoverableDictations)
         self.reprocessDictation = reprocessDictation
         self.deleteDictation = deleteDictation
         self.currentHistory = currentHistory
@@ -33,11 +46,16 @@ final class RecoverableDictationsCoordinator: ObservableObject {
         self.appendDiagnostic = appendDiagnostic
     }
 
-    func refresh() {
+    func refresh() async {
+        recoveryLoadGeneration &+= 1
+        let requestedGeneration = recoveryLoadGeneration
         do {
-            recoverableDictations = try loadRecoverableDictations()
+            let entries = try await recoverableDictationsLoader.load()
+            guard requestedGeneration == recoveryLoadGeneration else { return }
+            recoverableDictations = entries
             recoverableDictationsLoadError = nil
         } catch {
+            guard requestedGeneration == recoveryLoadGeneration else { return }
             recoverableDictationsLoadError = error.localizedDescription
             appendDiagnostic(
                 "Wiederherstellbare Diktate konnten nicht geladen werden: \(error.localizedDescription)")
@@ -46,22 +64,23 @@ final class RecoverableDictationsCoordinator: ObservableObject {
 
     func reprocess(_ jobID: UUID) {
         guard reprocessingDictationID == nil else { return }
+        recoveryLoadGeneration &+= 1
         reprocessingDictationID = jobID
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.reprocessingDictationID = nil }
             do {
                 try await self.reprocessDictation(jobID)
-                self.refresh()
+                await self.refresh()
                 await self.reloadHistory()
             } catch is CancellationError {
                 self.appendDiagnostic(
                     "Die Wiederverarbeitung wurde unterbrochen und kann erneut gestartet werden.")
-                self.refresh()
+                await self.refresh()
             } catch {
                 self.appendDiagnostic(
                     "Diktat konnte nicht erneut verarbeitet werden: \(error.localizedDescription)")
-                self.refresh()
+                await self.refresh()
             }
         }
     }
@@ -75,6 +94,7 @@ final class RecoverableDictationsCoordinator: ObservableObject {
     }
 
     func discard(_ jobID: UUID) {
+        recoveryLoadGeneration &+= 1
         do {
             try deleteDictation(jobID)
             recoverableDictations.removeAll { $0.id == jobID }

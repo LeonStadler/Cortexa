@@ -53,8 +53,8 @@ extension MacAppState {
         sessionEntryController.cancelRuntime()
     }
 
-    func refreshRecoverableDictations() {
-        recoverableDictationsCoordinator.refresh()
+    func refreshRecoverableDictations() async {
+        await recoverableDictationsCoordinator.refresh()
     }
 
     func reprocessDictation(_ jobID: UUID) {

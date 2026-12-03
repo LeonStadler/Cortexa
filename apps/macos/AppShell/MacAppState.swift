@@ -590,9 +590,8 @@ final class MacAppState: ObservableObject {
         }
     )
     lazy var recoverableDictationsCoordinator = RecoverableDictationsCoordinator(
-        loadRecoverableDictations: { [weak self] in
-            guard let self else { throw CancellationError() }
-            return try self.dictationJobs.loadRecoverableDictations()
+        loadRecoverableDictations: { [jobs = dictationJobs] in
+            try jobs.loadRecoverableDictations()
         },
         reprocessDictation: { [weak self] jobID in
             guard let self else { throw CancellationError() }
@@ -1002,7 +1001,7 @@ final class MacAppState: ObservableObject {
                     },
                     appendDiagnostic: { self.appendDiagnostic($0) },
                     loadHistory: { await self.transcriptHistoryController.loadHistory() },
-                    refreshRecoverableDictations: { self.refreshRecoverableDictations() },
+                    refreshRecoverableDictations: { await self.refreshRecoverableDictations() },
                     updateCapabilitySummary: { self.updateCapabilitySummary() },
                     rebuildAIProcessingStack: { self.rebuildAIProcessingStack(reason: $0) },
                     updateUpdaterState: { self.updateUpdaterState() }),

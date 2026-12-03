@@ -21,7 +21,7 @@ struct AppStartupDataOperations {
     let performMaintenance: (AudioRetentionPolicy) -> AppStartupMaintenanceReport
     let appendDiagnostic: (String) -> Void
     let loadHistory: () async -> Void
-    let refreshRecoverableDictations: () -> Void
+    let refreshRecoverableDictations: () async -> Void
     let updateCapabilitySummary: () -> Void
     let rebuildAIProcessingStack: (String) -> Void
     let updateUpdaterState: () -> Void
@@ -93,6 +93,6 @@ final class AppStartupCoordinator {
         }
 
         await operations.data.loadHistory()
-        operations.data.refreshRecoverableDictations()
+        await operations.data.refreshRecoverableDictations()
     }
 }
