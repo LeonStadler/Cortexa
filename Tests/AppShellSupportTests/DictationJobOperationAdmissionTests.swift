@@ -106,13 +106,43 @@ final class DictationJobOperationAdmissionTests: XCTestCase {
             reprocessingOperation: nil,
             microphonePermissionOperation: nil,
             adapters: .live())
+        let jobs = makeJobPersistenceAdapter(for: runtime)
 
-        XCTAssertThrowsError(try runtime.cleanupOrphanedAudioArtifacts())
-        XCTAssertNoThrow(try runtime.cleanupOrphanedAudioArtifacts())
+        XCTAssertThrowsError(try jobs.cleanupOrphanedAudioArtifacts())
+        XCTAssertNoThrow(try jobs.cleanupOrphanedAudioArtifacts())
 
         let jobID = UUID()
-        XCTAssertThrowsError(try runtime.deleteHistoryJob(id: jobID))
-        XCTAssertNoThrow(try runtime.deleteHistoryJob(id: jobID))
+        XCTAssertThrowsError(try jobs.deleteHistoryJob(id: jobID))
+        XCTAssertNoThrow(try jobs.deleteHistoryJob(id: jobID))
+    }
+
+    func testRetentionFailureIsReportedThroughRuntimeDiagnostics() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("job-maintenance-retention-diagnostic-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let infrastructure = DictationRuntimeFactory.makeInfrastructure(storageRootDirectory: root)
+        let failingMaintenanceStore = FailingOnceDictationJobMaintenanceStore(
+            base: infrastructure.maintenanceStore)
+        let runtime = DictationRuntime(
+            audioProcessingQueue: infrastructure.audioProcessingQueue,
+            sessionJobStore: infrastructure.durableJobCoordinator,
+            audioJournalStore: infrastructure.durableJobCoordinator,
+            jobMaintenanceStore: failingMaintenanceStore,
+            reprocessingJobStore: infrastructure.durableJobCoordinator,
+            audioJournalArtifactAccess: infrastructure.audioJournalArtifactStore,
+            finalizationJobAccess: infrastructure.durableJobCoordinator,
+            reprocessingOperation: nil,
+            microphonePermissionOperation: nil,
+            adapters: .live())
+        let diagnosticPublished = expectation(description: "retention failure reaches runtime diagnostics")
+        runtime.onDiagnostic = { message in
+            if message.contains("injected retention failure") { diagnosticPublished.fulfill() }
+        }
+
+        let jobs = makeJobPersistenceAdapter(for: runtime)
+        jobs.setAudioRetentionPolicy(.immediately)
+
+        await fulfillment(of: [diagnosticPublished], timeout: 2)
     }
 }
 
@@ -121,6 +151,7 @@ private final class FailingOnceDictationJobMaintenanceStore: DictationJobMainten
     private let lock = NSLock()
     private var shouldFailCleanup = true
     private var shouldFailDeletion = true
+    private var shouldFailRetentionCleanup = true
 
     init(base: any DictationJobMaintenanceStoring) {
         self.base = base
@@ -153,6 +184,11 @@ private final class FailingOnceDictationJobMaintenanceStore: DictationJobMainten
     }
     func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy) { base.setAudioRetentionPolicy(policy) }
     func cleanupCompletedAudioJournals(policy: AudioRetentionPolicy, now: Date) throws {
+        let shouldFail = withLock {
+            defer { shouldFailRetentionCleanup = false }
+            return shouldFailRetentionCleanup
+        }
+        if shouldFail { throw JobPersistenceError.invalidData("injected retention failure") }
         try base.cleanupCompletedAudioJournals(policy: policy, now: now)
     }
     func applyAudioRetention(jobID: UUID, onFailure: (Error) -> Void) {

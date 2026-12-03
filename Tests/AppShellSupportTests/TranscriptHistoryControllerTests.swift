@@ -942,8 +942,10 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             )
         }
 
-        try DictationRuntime(storageRootDirectory: root)
-            .cleanupCompletedAudioJournals(policy: .sevenDays, now: now)
+        let maintenanceStore = DictationRuntimeFactory
+            .makeInfrastructure(storageRootDirectory: root)
+            .maintenanceStore
+        try maintenanceStore.cleanupCompletedAudioJournals(policy: .sevenDays, now: now)
 
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: audioDirectory.appendingPathComponent("\(oldCompletedID.uuidString).f32").path

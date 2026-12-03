@@ -316,46 +316,6 @@ final class DictationRuntime: @unchecked Sendable {
     }
     private let audioJournalStore: any DictationAudioJournalControlling
     let jobMaintenanceStore: any DictationJobMaintenanceStoring
-    private let jobMaintenanceCoordinatorLock = NSLock()
-    private var storedJobMaintenanceCoordinator: DictationJobMaintenanceCoordinator?
-    private var jobMaintenanceCoordinator: DictationJobMaintenanceCoordinator {
-        jobMaintenanceCoordinatorLock.lock()
-        defer { jobMaintenanceCoordinatorLock.unlock() }
-        if let storedJobMaintenanceCoordinator { return storedJobMaintenanceCoordinator }
-        let coordinator = DictationJobMaintenanceCoordinator(
-            store: jobMaintenanceStore,
-            reserveAudioCleanup: { [weak self] in
-                guard let self else { return false }
-                return self.withSessionLock {
-                    let session = self.sessionState.snapshot()
-                    return self.jobOperationAdmission.beginAudioCleanup(
-                        canRun: !self.isRunning(state: session.state)
-                            && !self.isStarting(state: session.state)
-                            && self.activeJobID == nil
-                            && self.activeReprocessJobID == nil)
-                }
-            },
-            releaseAudioCleanup: { [weak self] in
-                guard let self else { return }
-                self.withSessionLock { self.jobOperationAdmission.finishAudioCleanup() }
-            },
-            reserveDeletion: { [weak self] jobID in
-                guard let self else { return false }
-                return self.withSessionLock {
-                    self.jobOperationAdmission.reserveDeletion(
-                        jobID: jobID,
-                        activeJobID: self.activeJobID,
-                        activeReprocessJobID: self.activeReprocessJobID)
-                }
-            },
-            releaseDeletion: { [weak self] jobID in
-                guard let self else { return }
-                self.withSessionLock { self.jobOperationAdmission.releaseDeletion(jobID: jobID) }
-            },
-            publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
-        storedJobMaintenanceCoordinator = coordinator
-        return coordinator
-    }
     private let reprocessingJobStore: any DictationReprocessingJobStoring
     private let audioJournalArtifactAccess: any AudioJournalArtifactAccessing
     private let finalizationJobAccess: any DictationFinalizationJobAccessing
@@ -1358,12 +1318,36 @@ final class DictationRuntime: @unchecked Sendable {
         try sessionJobOperations.persistFinalResult(transcript, sessionID: sessionID)
     }
 
-    func cleanupOrphanedAudioArtifacts() throws -> Int {
-        try jobMaintenanceCoordinator.cleanupOrphanedAudioArtifacts()
+    func reserveJobAudioCleanup() -> Bool {
+        withSessionLock {
+            let session = sessionState.snapshot()
+            return jobOperationAdmission.beginAudioCleanup(
+                canRun: !isRunning(state: session.state)
+                    && !isStarting(state: session.state)
+                    && activeJobID == nil
+                    && activeReprocessJobID == nil)
+        }
     }
 
-    func deleteHistoryJob(id: UUID) throws {
-        try jobMaintenanceCoordinator.deleteHistoryJob(id: id)
+    func releaseJobAudioCleanup() {
+        withSessionLock { jobOperationAdmission.finishAudioCleanup() }
+    }
+
+    func reserveJobDeletion(id: UUID) -> Bool {
+        withSessionLock {
+            jobOperationAdmission.reserveDeletion(
+                jobID: id,
+                activeJobID: activeJobID,
+                activeReprocessJobID: activeReprocessJobID)
+        }
+    }
+
+    func releaseJobDeletion(id: UUID) {
+        withSessionLock { jobOperationAdmission.releaseDeletion(jobID: id) }
+    }
+
+    func reportJobMaintenanceDiagnostic(_ message: String) {
+        publishDiagnostic(message)
     }
 
     func makeReprocessingController() -> DictationReprocessingController {
@@ -1388,14 +1372,6 @@ final class DictationRuntime: @unchecked Sendable {
             return reprocessingCoordinator.start(jobID: jobID)
         }
         return task
-    }
-
-    func applyAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {
-        jobMaintenanceCoordinator.applyAudioRetentionPolicy(policy)
-    }
-
-    func cleanupCompletedAudioJournals(policy: AudioRetentionPolicy, now: Date) throws {
-        try jobMaintenanceCoordinator.cleanupCompletedAudioJournals(policy: policy, now: now)
     }
 
     private func discardDurableJob(sessionID: UUID) throws {
