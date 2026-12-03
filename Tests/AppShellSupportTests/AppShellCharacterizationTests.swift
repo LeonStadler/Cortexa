@@ -352,6 +352,19 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertEqual(runtime.toggleCalls.first?.mode, .streaming)
     }
 
+    func testSessionCommandUsesRuntimeStateBeforeUIProjectionUpdates() async {
+        let runtime = StubDictationRuntime()
+        let state = makeState(runtime: runtime)
+        runtime.isSessionRunning = true
+
+        XCTAssertFalse(state.isSessionActive)
+        state.toggleTranscriptionFromUI()
+
+        let commandCompleted = await eventually { runtime.toggleCalls.count == 1 }
+        XCTAssertTrue(commandCompleted)
+        XCTAssertTrue(runtime.startCalls.isEmpty)
+    }
+
     func testHoldToDictateUsesToggleAndReleasesTheSession() async {
         let permissions = StubPermissionController(
             microphone: .granted,
