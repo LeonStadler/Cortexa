@@ -113,9 +113,13 @@ final class MacAppStateHotkeyFacade {
 
 extension MacAppState {
     func registerSelectedHotkey(force: Bool) {
+        registerSelectedHotkey(force: force, settings: hotkeySettingsController.settings)
+    }
+
+    func registerSelectedHotkey(force: Bool, settings: HotkeySettingsSnapshot) {
         hotkeyRegistrationFacade.register(
             force: force,
-            state: hotkeyRegistrationState(),
+            state: hotkeyRegistrationState(settings: settings),
             appendDiagnostic: { [weak self] line in
                 self?.appendDiagnostic(line)
             },
@@ -125,16 +129,16 @@ extension MacAppState {
         )
     }
 
-    private func hotkeyRegistrationState() -> HotkeyRegistrationState {
+    private func hotkeyRegistrationState(settings: HotkeySettingsSnapshot) -> HotkeyRegistrationState {
         HotkeyRegistrationState(
-            selectedHotkey: selectedHotkey,
-            toggleShortcutEnabled: toggleShortcutEnabled,
-            holdToDictateEnabled: holdToDictateEnabled,
-            holdShortcut: holdShortcut,
-            cancelShortcutEnabled: cancelShortcutEnabled,
-            cancelShortcut: cancelShortcut,
-            modeSwitchShortcutEnabled: modeSwitchShortcutEnabled,
-            modeSwitchShortcut: modeSwitchShortcut,
+            selectedHotkey: settings.selectedHotkey,
+            toggleShortcutEnabled: settings.toggleShortcutEnabled,
+            holdToDictateEnabled: settings.holdToDictateEnabled,
+            holdShortcut: settings.holdShortcut,
+            cancelShortcutEnabled: settings.cancelShortcutEnabled,
+            cancelShortcut: settings.cancelShortcut,
+            modeSwitchShortcutEnabled: settings.modeSwitchShortcutEnabled,
+            modeSwitchShortcut: settings.modeSwitchShortcut,
             hotkeyAdvisory: hotkeyAdvisory,
             holdShortcutAdvisory: holdShortcutAdvisory,
             cancelShortcutAdvisory: cancelShortcutAdvisory,

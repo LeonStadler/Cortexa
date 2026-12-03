@@ -86,62 +86,44 @@ final class MacAppState: ObservableObject {
         }
     }
 
-    @Published var selectedHotkey: HotkeyBinding {
-        didSet {
-            preferencesStore.save(selectedHotkey.rawValue, forKey: MacAppPreferencesStore.Keys.selectedHotkey)
-            registerSelectedHotkey(force: true)
-        }
+    var selectedHotkey: HotkeyBinding {
+        get { hotkeySettingsController.settings.selectedHotkey }
+        set { hotkeySettingsController.setSelectedHotkey(newValue) }
     }
 
-    @Published var toggleShortcutEnabled: Bool {
-        didSet {
-            preferencesStore.save(toggleShortcutEnabled, forKey: MacAppPreferencesStore.Keys.toggleShortcutEnabled)
-            registerSelectedHotkey(force: true)
-        }
+    var toggleShortcutEnabled: Bool {
+        get { hotkeySettingsController.settings.toggleShortcutEnabled }
+        set { hotkeySettingsController.setToggleShortcutEnabled(newValue) }
     }
 
-    @Published var holdToDictateEnabled: Bool {
-        didSet {
-            preferencesStore.save(holdToDictateEnabled, forKey: MacAppPreferencesStore.Keys.holdToDictateEnabled)
-            registerSelectedHotkey(force: true)
-        }
+    var holdToDictateEnabled: Bool {
+        get { hotkeySettingsController.settings.holdToDictateEnabled }
+        set { hotkeySettingsController.setHoldToDictateEnabled(newValue) }
     }
 
-    @Published var holdShortcut: HotkeyBinding {
-        didSet {
-            preferencesStore.save(holdShortcut.rawValue, forKey: MacAppPreferencesStore.Keys.holdShortcut)
-            registerSelectedHotkey(force: true)
-        }
+    var holdShortcut: HotkeyBinding {
+        get { hotkeySettingsController.settings.holdShortcut }
+        set { hotkeySettingsController.setHoldShortcut(newValue) }
     }
 
-    @Published var cancelShortcutEnabled: Bool {
-        didSet {
-            preferencesStore.save(cancelShortcutEnabled, forKey: MacAppPreferencesStore.Keys.cancelShortcutEnabled)
-            registerSelectedHotkey(force: true)
-        }
+    var cancelShortcutEnabled: Bool {
+        get { hotkeySettingsController.settings.cancelShortcutEnabled }
+        set { hotkeySettingsController.setCancelShortcutEnabled(newValue) }
     }
 
-    @Published var cancelShortcut: HotkeyBinding {
-        didSet {
-            preferencesStore.save(cancelShortcut.rawValue, forKey: MacAppPreferencesStore.Keys.cancelShortcut)
-            registerSelectedHotkey(force: true)
-        }
+    var cancelShortcut: HotkeyBinding {
+        get { hotkeySettingsController.settings.cancelShortcut }
+        set { hotkeySettingsController.setCancelShortcut(newValue) }
     }
 
-    @Published var modeSwitchShortcutEnabled: Bool {
-        didSet {
-            preferencesStore.save(
-                modeSwitchShortcutEnabled, forKey: MacAppPreferencesStore.Keys.modeSwitchShortcutEnabled)
-            registerSelectedHotkey(force: true)
-        }
+    var modeSwitchShortcutEnabled: Bool {
+        get { hotkeySettingsController.settings.modeSwitchShortcutEnabled }
+        set { hotkeySettingsController.setModeSwitchShortcutEnabled(newValue) }
     }
 
-    @Published var modeSwitchShortcut: HotkeyBinding {
-        didSet {
-            preferencesStore.save(
-                modeSwitchShortcut.rawValue, forKey: MacAppPreferencesStore.Keys.modeSwitchShortcut)
-            registerSelectedHotkey(force: true)
-        }
+    var modeSwitchShortcut: HotkeyBinding {
+        get { hotkeySettingsController.settings.modeSwitchShortcut }
+        set { hotkeySettingsController.setModeSwitchShortcut(newValue) }
     }
 
     @Published var finalResultDeliveryMode: FinalResultDeliveryMode {
@@ -379,6 +361,7 @@ final class MacAppState: ObservableObject {
     @Published var isSessionActive: Bool = false
 
     private let preferencesStore: MacAppPreferencesStore
+    let hotkeySettingsController: HotkeySettingsController
     private let hotkeyManager: GlobalHotkeyRegistering
     let dictationRuntime: DictationRuntimeControlling
     let dictationJobs: DictationJobPersistenceControlling
@@ -407,6 +390,7 @@ final class MacAppState: ObservableObject {
     private var speechModelControllerObservation: AnyCancellable?
     private var diagnosticsControllerObservation: AnyCancellable?
     private var personalDictionaryControllerObservation: AnyCancellable?
+    private var hotkeySettingsControllerObservation: AnyCancellable?
 
     private lazy var dictationStartOptionsProvider = DictationStartOptionsProvider(
         settingsSnapshot: { [unowned self] in
@@ -849,6 +833,10 @@ final class MacAppState: ObservableObject {
 
         let preferences = resolvedPreferencesStore.loadInitialState(
             currentLaunchOnLoginEnabled: Self.currentLaunchOnLoginEnabled())
+        self.hotkeySettingsController = HotkeySettingsController(
+            initialSettings: HotkeySettingsSnapshot(preferences: preferences),
+            preferencesStore: resolvedPreferencesStore,
+            onRegistrationRequested: { _ in })
         self.aiProcessingSettingsController = AIProcessingSettingsController(
             initialSettings: AIProcessingSettingsSnapshot(
                 enabled: preferences.aiProcessingEnabled,
@@ -879,14 +867,6 @@ final class MacAppState: ObservableObject {
         self.selectedVoiceProviderID = preferences.selectedVoiceProviderID
         self.selectedVoiceModelID = preferences.selectedVoiceModelID
         self.voiceLanguageOverrides = preferences.voiceLanguageOverrides
-        self.selectedHotkey = preferences.selectedHotkey
-        self.toggleShortcutEnabled = preferences.toggleShortcutEnabled
-        self.holdToDictateEnabled = preferences.holdToDictateEnabled
-        self.holdShortcut = preferences.holdShortcut
-        self.cancelShortcutEnabled = preferences.cancelShortcutEnabled
-        self.cancelShortcut = preferences.cancelShortcut
-        self.modeSwitchShortcutEnabled = preferences.modeSwitchShortcutEnabled
-        self.modeSwitchShortcut = preferences.modeSwitchShortcut
         self.finalResultDeliveryMode = preferences.finalResultDeliveryMode
         self.clipboardFallbackWhenNoTarget = preferences.clipboardFallbackWhenNoTarget
         self.liveRewriteScope = preferences.liveRewriteScope
@@ -1008,6 +988,14 @@ final class MacAppState: ObservableObject {
         }
         hotkeyManager.onModeSwitch = { [weak self] in
             self?.toggleDictationModeFromShortcut()
+        }
+        hotkeySettingsController.setRegistrationHandler { [weak self] settings in
+            self?.registerSelectedHotkey(force: true, settings: settings)
+        }
+        hotkeySettingsControllerObservation = hotkeySettingsController.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.objectWillChange.send()
+            }
         }
         registerSelectedHotkey(force: true)
 

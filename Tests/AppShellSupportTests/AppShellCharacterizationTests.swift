@@ -729,6 +729,24 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertEqual(state.streamingEnabled, !previousStreaming)
     }
 
+    func testHotkeyPreferenceProjectionPersistsAndRegistersExactlyOncePerChange() async {
+        let hotkeyManager = StubGlobalHotkeyManager()
+        let state = makeState(hotkeyManager: hotkeyManager)
+        var observedChanges = 0
+        let observation = state.objectWillChange.sink { _ in observedChanges += 1 }
+        defer { observation.cancel() }
+
+        XCTAssertEqual(hotkeyManager.registerCalls.count, 1)
+        state.selectedHotkey = .optionShiftSpace
+
+        XCTAssertEqual(state.selectedHotkey, .optionShiftSpace)
+        XCTAssertEqual(hotkeyManager.registerCalls.count, 2)
+        XCTAssertEqual(hotkeyManager.registerCalls.last?.shortcut, .optionShiftSpace)
+        XCTAssertTrue(hotkeyManager.registerCalls.last?.force == true)
+        let projectedChange = await eventually { observedChanges > 0 }
+        XCTAssertTrue(projectedChange)
+    }
+
     private func makeState(
         permissionController: StubPermissionController = StubPermissionController(),
         runtime: StubDictationRuntime = StubDictationRuntime(),
@@ -993,6 +1011,12 @@ private final class StubGlobalHotkeyManager: GlobalHotkeyRegistering {
     var onHoldRelease: (() -> Void)?
     var onCancel: (() -> Void)?
     var onModeSwitch: (() -> Void)?
+    private(set) var registerCalls: [RegisterCall] = []
+
+    struct RegisterCall {
+        let shortcut: HotkeyBinding
+        let force: Bool
+    }
 
     @discardableResult
     func register(
@@ -1006,7 +1030,8 @@ private final class StubGlobalHotkeyManager: GlobalHotkeyRegistering {
         modeEnabled: Bool,
         force: Bool
     ) -> Bool {
-        true
+        registerCalls.append(RegisterCall(shortcut: shortcut, force: force))
+        return true
     }
 }
 #endif
