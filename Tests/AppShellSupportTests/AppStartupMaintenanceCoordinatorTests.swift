@@ -3,8 +3,30 @@ import XCTest
 @testable import AppShellSupport
 
 final class AppStartupMaintenanceCoordinatorTests: XCTestCase {
-    func testMaintenancePreservesOrderAndContinuesAfterIndependentFailure() {
-        var operations: [String] = []
+    func testMaintenanceOperationsRunOffMainThread() async {
+        let coordinator = AppStartupMaintenanceCoordinator(
+            operations: AppStartupMaintenanceOperations(
+                cleanupPendingDeletions: {
+                    XCTAssertFalse(Thread.isMainThread)
+                    return []
+                },
+                cleanupOrphanedAudio: {
+                    XCTAssertFalse(Thread.isMainThread)
+                    return 0
+                },
+                setAudioRetentionPolicy: { _ in XCTAssertFalse(Thread.isMainThread) },
+                markOrphanedJobsInterrupted: {
+                    XCTAssertFalse(Thread.isMainThread)
+                    return []
+                }))
+
+        let report = await coordinator.perform(audioRetentionPolicy: .sevenDays)
+
+        XCTAssertTrue(report.events.isEmpty)
+    }
+
+    func testMaintenancePreservesOrderAndContinuesAfterIndependentFailure() async {
+        let operations = StartupMaintenanceOperationRecorder()
         let coordinator = AppStartupMaintenanceCoordinator(
             operations: AppStartupMaintenanceOperations(
                 cleanupPendingDeletions: {
@@ -25,10 +47,10 @@ final class AppStartupMaintenanceCoordinatorTests: XCTestCase {
             )
         )
 
-        let report = coordinator.perform(audioRetentionPolicy: .sevenDays)
+        let report = await coordinator.perform(audioRetentionPolicy: .sevenDays)
 
         XCTAssertEqual(
-            operations,
+            operations.values,
             ["pending-deletions", "orphaned-audio", "retention-sevenDays", "interrupted-jobs"])
         XCTAssertEqual(report.events.count, 3)
         if case .pendingDeletionCleanupFailed(let message) = report.events[0] {
@@ -40,8 +62,8 @@ final class AppStartupMaintenanceCoordinatorTests: XCTestCase {
         XCTAssertEqual(report.events[2], .orphanedJobsInterrupted(count: 2))
     }
 
-    func testMaintenanceOmitsEventsWhenNoDataNeedsMaintenance() {
-        var operations: [String] = []
+    func testMaintenanceOmitsEventsWhenNoDataNeedsMaintenance() async {
+        let operations = StartupMaintenanceOperationRecorder()
         let coordinator = AppStartupMaintenanceCoordinator(
             operations: AppStartupMaintenanceOperations(
                 cleanupPendingDeletions: {
@@ -60,14 +82,14 @@ final class AppStartupMaintenanceCoordinatorTests: XCTestCase {
             )
         )
 
-        let report = coordinator.perform(audioRetentionPolicy: .immediately)
+        let report = await coordinator.perform(audioRetentionPolicy: .immediately)
 
-        XCTAssertEqual(operations, ["pending-deletions", "orphaned-audio", "retention", "interrupted-jobs"])
+        XCTAssertEqual(operations.values, ["pending-deletions", "orphaned-audio", "retention", "interrupted-jobs"])
         XCTAssertTrue(report.events.isEmpty)
     }
 
-    func testEachMaintenanceFailureIsReportedWithoutStoppingLaterSteps() {
-        var operations: [String] = []
+    func testEachMaintenanceFailureIsReportedWithoutStoppingLaterSteps() async {
+        let operations = StartupMaintenanceOperationRecorder()
         let coordinator = AppStartupMaintenanceCoordinator(
             operations: AppStartupMaintenanceOperations(
                 cleanupPendingDeletions: {
@@ -86,9 +108,9 @@ final class AppStartupMaintenanceCoordinatorTests: XCTestCase {
             )
         )
 
-        let report = coordinator.perform(audioRetentionPolicy: .thirtyDays)
+        let report = await coordinator.perform(audioRetentionPolicy: .thirtyDays)
 
-        XCTAssertEqual(operations, ["pending-deletions", "orphaned-audio", "retention", "interrupted-jobs"])
+        XCTAssertEqual(operations.values, ["pending-deletions", "orphaned-audio", "retention", "interrupted-jobs"])
         XCTAssertEqual(report.events.count, 3)
         if case .pendingDeletionCleanupFailed(let message) = report.events[0] {
             XCTAssertFalse(message.isEmpty)
@@ -105,5 +127,22 @@ final class AppStartupMaintenanceCoordinatorTests: XCTestCase {
         } else {
             XCTFail("Orphaned job check failure should be reported last.")
         }
+    }
+}
+
+private final class StartupMaintenanceOperationRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedValues: [String] = []
+
+    var values: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedValues
+    }
+
+    func append(_ value: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        storedValues.append(value)
     }
 }

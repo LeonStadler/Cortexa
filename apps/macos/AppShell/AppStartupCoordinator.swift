@@ -18,7 +18,7 @@ struct AppStartupConfiguration {
 struct AppStartupDataOperations {
     let loadSnippets: () -> Void
     let loadDictionary: () -> Void
-    let performMaintenance: (AudioRetentionPolicy) -> AppStartupMaintenanceReport
+    let performMaintenance: (AudioRetentionPolicy) async -> AppStartupMaintenanceReport
     let appendDiagnostic: (String) -> Void
     let loadHistory: () async -> Void
     let refreshRecoverableDictations: () async -> Void
@@ -64,7 +64,7 @@ final class AppStartupCoordinator {
         operations.data.loadSnippets()
         operations.data.loadDictionary()
 
-        let maintenanceReport = operations.data.performMaintenance(configuration.audioRetentionPolicy)
+        let maintenanceReport = await operations.data.performMaintenance(configuration.audioRetentionPolicy)
         for event in maintenanceReport.events {
             operations.data.appendDiagnostic(AppStartupMaintenanceDiagnosticMapper.message(for: event))
         }

@@ -117,6 +117,35 @@ final class AppStartupCoordinatorTests: XCTestCase {
         XCTAssertLessThan(historyIndex, recoveryIndex)
     }
 
+    func testStartupMaintenanceYieldsMainActorAndStillPrecedesRuntimeAndHistory() async {
+        let recorder = StartupStepRecorder()
+        let pause = StartupMaintenancePause()
+        let coordinator = makeCoordinator(recorder: recorder, maintenancePause: pause)
+        let startup = Task { @MainActor in
+            await coordinator.start(configuration: AppStartupConfiguration(
+                audioRetentionPolicy: .sevenDays,
+                selectedModelRuntime: .unregistered,
+                onboardingIsComplete: false,
+                voiceModelActiveDuration: .oneMinute,
+                mode: .isolatedTest))
+        }
+
+        await pause.waitUntilStarted()
+        recorder.record("main-actor-heartbeat")
+        XCTAssertFalse(recorder.steps.contains("capabilities"))
+        XCTAssertFalse(recorder.steps.contains("load-history"))
+        await pause.resume()
+        await startup.value
+
+        let heartbeatIndex = try! XCTUnwrap(recorder.steps.firstIndex(of: "main-actor-heartbeat"))
+        let maintenanceIndex = try! XCTUnwrap(recorder.steps.firstIndex(of: "maintenance:sevenDays"))
+        let runtimeIndex = try! XCTUnwrap(recorder.steps.firstIndex(of: "capabilities"))
+        let historyIndex = try! XCTUnwrap(recorder.steps.firstIndex(of: "load-history"))
+        XCTAssertLessThan(heartbeatIndex, maintenanceIndex)
+        XCTAssertLessThan(maintenanceIndex, runtimeIndex)
+        XCTAssertLessThan(runtimeIndex, historyIndex)
+    }
+
     func testStartupAwaitsRecoveryAfterHistoryAndIndependentWork() async {
         let recorder = StartupStepRecorder()
         let pause = StartupRecoveryPause()
@@ -144,6 +173,7 @@ final class AppStartupCoordinatorTests: XCTestCase {
 
     private func makeCoordinator(
         recorder: StartupStepRecorder,
+        maintenancePause: StartupMaintenancePause? = nil,
         historyPause: StartupHistoryPause? = nil,
         recoveryPause: StartupRecoveryPause? = nil
     ) -> AppStartupCoordinator {
@@ -151,6 +181,9 @@ final class AppStartupCoordinatorTests: XCTestCase {
             loadSnippets: { recorder.record("load-snippets") },
             loadDictionary: { recorder.record("load-dictionary") },
             performMaintenance: { policy in
+                if let maintenancePause {
+                    await maintenancePause.wait()
+                }
                 recorder.record("maintenance:\(policy.rawValue)")
                 return AppStartupMaintenanceReport(
                     events: [.pendingDeletionsCompleted(count: 1)])
@@ -214,6 +247,33 @@ private actor StartupRecoveryPause {
 }
 
 private actor StartupHistoryPause {
+    private var started = false
+    private var startedWaiter: CheckedContinuation<Void, Never>?
+    private var resumeWaiter: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        started = true
+        startedWaiter?.resume()
+        startedWaiter = nil
+        await withCheckedContinuation { continuation in
+            resumeWaiter = continuation
+        }
+    }
+
+    func waitUntilStarted() async {
+        guard !started else { return }
+        await withCheckedContinuation { continuation in
+            startedWaiter = continuation
+        }
+    }
+
+    func resume() {
+        resumeWaiter?.resume()
+        resumeWaiter = nil
+    }
+}
+
+private actor StartupMaintenancePause {
     private var started = false
     private var startedWaiter: CheckedContinuation<Void, Never>?
     private var resumeWaiter: CheckedContinuation<Void, Never>?

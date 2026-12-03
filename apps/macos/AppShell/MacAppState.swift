@@ -994,9 +994,9 @@ final class MacAppState: ObservableObject {
                 data: AppStartupDataOperations(
                     loadSnippets: { self.loadSnippets() },
                     loadDictionary: { self.loadDictionary() },
-                    performMaintenance: { policy in
-                        AppStartupMaintenanceCoordinator(
-                            operations: AppStartupMaintenanceOperations(jobs: self.dictationJobs))
+                    performMaintenance: { [jobs = self.dictationJobs] policy in
+                        await AppStartupMaintenanceCoordinator(
+                            operations: AppStartupMaintenanceOperations(jobs: jobs))
                             .perform(audioRetentionPolicy: policy)
                     },
                     appendDiagnostic: { self.appendDiagnostic($0) },

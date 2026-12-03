@@ -1,6 +1,6 @@
 import Foundation
 
-enum AudioRetentionPolicy: String, CaseIterable, Identifiable {
+enum AudioRetentionPolicy: String, CaseIterable, Identifiable, Sendable {
     case immediately
     case sevenDays
     case thirtyDays
