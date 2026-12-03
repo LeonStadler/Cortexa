@@ -824,6 +824,22 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertTrue(projectedChange)
     }
 
+    func testAppLifecycleSettingsProjectToUIAndNotifyChanges() async {
+        let state = makeState()
+        let showInDock = state.showInDock
+        let launchOnLoginEnabled = state.launchOnLoginEnabled
+        var observedChanges = 0
+        let observation = state.objectWillChange.sink { _ in observedChanges += 1 }
+        defer { observation.cancel() }
+
+        state.automaticallyCheckForUpdates = !state.automaticallyCheckForUpdates
+
+        XCTAssertEqual(state.showInDock, showInDock)
+        XCTAssertEqual(state.launchOnLoginEnabled, launchOnLoginEnabled)
+        let projectedChange = await eventually { observedChanges > 0 }
+        XCTAssertTrue(projectedChange)
+    }
+
     private func makeState(
         permissionController: StubPermissionController = StubPermissionController(),
         runtime: StubDictationRuntime = StubDictationRuntime(),

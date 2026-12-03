@@ -155,29 +155,19 @@ final class MacAppState: ObservableObject {
         }
     }
 
-    @Published var showInDock: Bool {
-        didSet {
-            preferencesStore.save(showInDock, forKey: MacAppPreferencesStore.Keys.showInDock)
-            let policyApplied = applyActivationPolicy()
-            if policyApplied {
-                scheduleSettingsReopenAfterDockPolicyChange()
-            }
-        }
+    var showInDock: Bool {
+        get { appLifecycleSettingsController.settings.showInDock }
+        set { appLifecycleSettingsController.setShowInDock(newValue) }
     }
 
-    @Published var launchOnLoginEnabled: Bool {
-        didSet {
-            preferencesStore.save(launchOnLoginEnabled, forKey: MacAppPreferencesStore.Keys.launchOnLoginEnabled)
-            syncLaunchOnLogin()
-        }
+    var launchOnLoginEnabled: Bool {
+        get { appLifecycleSettingsController.settings.launchOnLoginEnabled }
+        set { appLifecycleSettingsController.setLaunchOnLoginEnabled(newValue) }
     }
 
-    @Published var automaticallyCheckForUpdates: Bool {
-        didSet {
-            preferencesStore.save(
-                automaticallyCheckForUpdates, forKey: MacAppPreferencesStore.Keys.automaticallyCheckForUpdates)
-            syncAutomaticUpdateChecks()
-        }
+    var automaticallyCheckForUpdates: Bool {
+        get { appLifecycleSettingsController.settings.automaticallyCheckForUpdates }
+        set { appLifecycleSettingsController.setAutomaticallyCheckForUpdates(newValue) }
     }
 
     @Published var debugModeEnabled: Bool {
@@ -349,6 +339,7 @@ final class MacAppState: ObservableObject {
     let hotkeySettingsController: HotkeySettingsController
     let audioProcessingSettingsController: AudioProcessingSettingsController
     let textDeliverySettingsController: TextDeliverySettingsController
+    let appLifecycleSettingsController: AppLifecycleSettingsController
     private let hotkeyManager: GlobalHotkeyRegistering
     let dictationRuntime: DictationRuntimeControlling
     let dictationJobs: DictationJobPersistenceControlling
@@ -380,6 +371,7 @@ final class MacAppState: ObservableObject {
     private var hotkeySettingsControllerObservation: AnyCancellable?
     private var audioProcessingSettingsControllerObservation: AnyCancellable?
     private var textDeliverySettingsControllerObservation: AnyCancellable?
+    private var appLifecycleSettingsControllerObservation: AnyCancellable?
 
     private lazy var dictationStartOptionsProvider = DictationStartOptionsProvider(
         settingsSnapshot: { [unowned self] in
@@ -865,9 +857,6 @@ final class MacAppState: ObservableObject {
         self.liveRewriteScope = preferences.liveRewriteScope
         self.showMenuBarShortcutHints = preferences.showMenuBarShortcutHints
         self.compactMenuBarDesign = preferences.compactMenuBarDesign
-        self.showInDock = preferences.showInDock
-        self.launchOnLoginEnabled = preferences.launchOnLoginEnabled
-        self.automaticallyCheckForUpdates = preferences.automaticallyCheckForUpdates
         self.debugModeEnabled = preferences.debugModeEnabled
         self.voiceModelActiveDuration = preferences.voiceModelActiveDuration
         self.soundEffectsEnabled = preferences.soundEffectsEnabled
@@ -898,6 +887,9 @@ final class MacAppState: ObservableObject {
         self.debugLogger = AuditLogger(
             fileURL: AppShellStoragePaths.debugLogStorageURL(rootDirectory: storageRootDirectory)
         )
+        self.appLifecycleSettingsController = AppLifecycleSettingsController(
+            initialSettings: AppLifecycleSettingsSnapshot(preferences: preferences),
+            preferencesStore: resolvedPreferencesStore)
         refreshVoiceModelCatalog()
         if skipStartupSystemHooks {
             onboardingStore.markComplete()
@@ -993,6 +985,12 @@ final class MacAppState: ObservableObject {
                 self?.objectWillChange.send()
             }
         }
+        appLifecycleSettingsControllerObservation = appLifecycleSettingsController.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.objectWillChange.send()
+            }
+        }
+        appLifecycleSettingsController.connect(effects: lifecyclePolicyFacade)
         registerSelectedHotkey(force: true)
 
         startApplication(mode: skipStartupSystemHooks ? .isolatedTest : .standard)

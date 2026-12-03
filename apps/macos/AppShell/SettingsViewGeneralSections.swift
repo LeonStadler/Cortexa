@@ -19,9 +19,14 @@ extension SettingsView {
                 SettingsFieldLabel(title: text("App-Sprache", "App language"))
             }
 
-            Toggle(text("Im Dock anzeigen", "Show in Dock"), isOn: $appState.showInDock)
+            Toggle(
+                text("Im Dock anzeigen", "Show in Dock"),
+                isOn: Binding(get: { appState.showInDock }, set: { appState.showInDock = $0 }))
 
-            Toggle(isOn: $appState.launchOnLoginEnabled) {
+            Toggle(isOn: Binding(
+                get: { appState.launchOnLoginEnabled },
+                set: { appState.launchOnLoginEnabled = $0 }
+            )) {
                 SettingsFieldLabel(
                     title: text("Beim Anmelden starten", "Launch on login"),
                     helpText: text(
@@ -32,7 +37,10 @@ extension SettingsView {
             }
 
             if appState.updaterConfigured {
-                Toggle(isOn: $appState.automaticallyCheckForUpdates) {
+                Toggle(isOn: Binding(
+                    get: { appState.automaticallyCheckForUpdates },
+                    set: { appState.automaticallyCheckForUpdates = $0 }
+                )) {
                     SettingsFieldLabel(
                         title: text("Updates automatisch prüfen", "Automatically check for updates"),
                         helpText: text(
