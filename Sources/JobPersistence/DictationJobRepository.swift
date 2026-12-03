@@ -946,13 +946,41 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     public func deleteJob(id: UUID) throws {
         try withLock {
+            let existingState = try {
+                let validation = try prepare("SELECT state FROM jobs WHERE id = ?")
+                defer { sqlite3_finalize(validation) }
+                try bind(id.uuidString, at: 1, to: validation, operation: "validate job deletion state")
+                let validationResult = sqlite3_step(validation)
+                if validationResult == SQLITE_DONE { throw JobPersistenceError.notFound(entity: "job", id: id) }
+                guard validationResult == SQLITE_ROW, let state = text(validation, column: 0) else {
+                    throw databaseError("validate job deletion state")
+                }
+                return state
+            }()
+            guard existingState == DictationJobState.deleting.rawValue else {
+                throw JobPersistenceError.invalidData(
+                    "Job \(id.uuidString) cannot be deleted while in state '\(existingState)'; begin deletion first."
+                )
+            }
+
             try removeSchemaMigrationBackups()
-            let statement = try prepare("DELETE FROM jobs WHERE id = ?")
+            let statement = try prepare("DELETE FROM jobs WHERE id = ? AND state = ?")
             defer { sqlite3_finalize(statement) }
             try bind(id.uuidString, at: 1, to: statement, operation: "delete job id")
+            try bind(DictationJobState.deleting.rawValue, at: 2, to: statement, operation: "require deletion state")
             try stepDone(statement, operation: "delete job")
             guard sqlite3_changes(database) == 1 else {
-                throw JobPersistenceError.notFound(entity: "job", id: id)
+                let existing = try prepare("SELECT state FROM jobs WHERE id = ?")
+                defer { sqlite3_finalize(existing) }
+                try bind(id.uuidString, at: 1, to: existing, operation: "verify job deletion state")
+                let result = sqlite3_step(existing)
+                if result == SQLITE_DONE { throw JobPersistenceError.notFound(entity: "job", id: id) }
+                guard result == SQLITE_ROW, let state = text(existing, column: 0) else {
+                    throw databaseError("verify job deletion state")
+                }
+                throw JobPersistenceError.invalidData(
+                    "Job \(id.uuidString) cannot be deleted while in state '\(state)'; begin deletion first."
+                )
             }
         }
     }

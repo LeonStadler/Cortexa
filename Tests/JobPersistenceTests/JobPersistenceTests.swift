@@ -982,11 +982,31 @@ final class JobPersistenceTests: XCTestCase {
             createdAt: Date(timeIntervalSince1970: 1_700_000_000)
         )
 
+        try repository.beginJobDeletion(id: job.id, updatedAt: job.updatedAt.addingTimeInterval(1))
         try repository.deleteJob(id: job.id)
 
         XCTAssertThrowsError(try repository.job(id: job.id))
         XCTAssertThrowsError(try repository.attempt(id: attempt.id))
         XCTAssertTrue(try repository.resultRevisions(jobID: job.id).isEmpty)
+    }
+
+    func testDeleteRejectsActiveJobAndPreservesIt() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let job = makeJob()
+        try repository.createJob(job)
+
+        XCTAssertThrowsError(try repository.deleteJob(id: job.id)) { error in
+            XCTAssertEqual(
+                error as? JobPersistenceError,
+                .invalidData("Job \(job.id.uuidString) cannot be deleted while in state '\(job.state.rawValue)'; begin deletion first.")
+            )
+        }
+        XCTAssertEqual(try repository.job(id: job.id), job)
+
+        let missingJobID = UUID()
+        XCTAssertThrowsError(try repository.deleteJob(id: missingJobID)) { error in
+            XCTAssertEqual(error as? JobPersistenceError, .notFound(entity: "job", id: missingJobID))
+        }
     }
 
     func testDeletingJobCannotBeReactivatedOrReceiveNewAttemptsOrResults() throws {
