@@ -400,7 +400,27 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
     private let sessionCleanupGate = SessionCleanupGate()
-    private let durableJobStartGate = DurableDictationJobStartGate()
+    private let durableJobStartCoordinatorStore =
+        SynchronizedLazyValue<DictationDurableJobStartCoordinator>()
+    private var durableJobStartCoordinator: DictationDurableJobStartCoordinator {
+        durableJobStartCoordinatorStore.value {
+            DictationDurableJobStartCoordinator(
+                operations: DictationDurableJobStartOperations(
+                    admitAndClaimStart: { [weak self] sessionID, runtimeMode, claimStartGate in
+                        guard let self else { return false }
+                        return self.withSessionLock {
+                            let session = self.sessionState.snapshot()
+                            let expectedMode: SessionMode = runtimeMode == .streaming
+                                ? .streamingInsert : .finalizeInsert
+                            guard session.acceptsStartTask(sessionID: sessionID),
+                                  session.mode == expectedMode,
+                                  !self.sessionCleanupGate.isActive,
+                                  !self.sessionState.hasAbortAdmission else { return false }
+                            return claimStartGate()
+                        }
+                    }))
+        }
+    }
     private var activeReprocessJobID: UUID? { reprocessingCoordinator.activeJobID }
     private var activeReprocessTask: Task<Void, Error>? { reprocessingCoordinator.activeTask }
     private var activeJobID: UUID? { sessionJobStore.activeJobIdentity?.jobID }
@@ -473,7 +493,7 @@ final class DictationRuntime: @unchecked Sendable {
                         }
                     },
                     waitForDurableJobStart: { [weak self] sessionID in
-                        await self?.durableJobStartGate.waitForCompletion(sessionID: sessionID) ?? false
+                        await self?.durableJobStartCoordinator.waitForCompletion(sessionID: sessionID) ?? false
                     },
                     sessionIsCurrent: { [weak self] sessionID in
                         self?.sessionState.snapshot().sessionID == sessionID
@@ -1302,26 +1322,18 @@ final class DictationRuntime: @unchecked Sendable {
     private func beginDurableJob(
         attempt: EffectiveDictationAttempt
     ) throws {
-        try withSessionLock {
-            let session = sessionState.snapshot()
-            let expectedMode: SessionMode = attempt.runtimeMode == .streaming
-                ? .streamingInsert : .finalizeInsert
-            guard session.acceptsStartTask(sessionID: attempt.sessionID),
-                  session.mode == expectedMode,
-                  !sessionCleanupGate.isActive,
-                  !sessionState.hasAbortAdmission else { throw CancellationError() }
-            guard durableJobStartGate.begin(sessionID: attempt.sessionID) else {
-                throw CancellationError()
-            }
-        }
-        defer { durableJobStartGate.finish(sessionID: attempt.sessionID) }
-        _ = try sessionJobOperations.begin(
-            configuration: attempt.configurationSnapshot,
-            runtimeMode: attempt.runtimeMode,
+        try durableJobStartCoordinator.begin(
             sessionID: attempt.sessionID,
-            onFailure: { [weak self] error, jobID, sessionID in
-                self?.handleAudioJournalFailure(error, jobID: jobID, sessionID: sessionID)
-            })
+            runtimeMode: attempt.runtimeMode
+        ) {
+            _ = try self.sessionJobOperations.begin(
+                configuration: attempt.configurationSnapshot,
+                runtimeMode: attempt.runtimeMode,
+                sessionID: attempt.sessionID,
+                onFailure: { [weak self] error, jobID, sessionID in
+                    self?.handleAudioJournalFailure(error, jobID: jobID, sessionID: sessionID)
+                })
+        }
     }
 
     private func makeEffectiveAttempt(
