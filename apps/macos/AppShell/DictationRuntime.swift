@@ -13,42 +13,42 @@ import SnippetCore
 import TextTargetMac
 
 final class DictationRuntime: @unchecked Sendable {
-    private let eventHandlerStore = DictationRuntimeEventHandlerStore()
+    private let eventPublisher = DictationRuntimeEventPublisher()
 
     var onStatus: ((DictationRuntimeStatus) -> Void)? {
-        get { eventHandlerStore.onStatus }
-        set { eventHandlerStore.onStatus = newValue }
+        get { eventPublisher.onStatus }
+        set { eventPublisher.onStatus = newValue }
     }
 
     var onDiagnostic: ((String) -> Void)? {
-        get { eventHandlerStore.onDiagnostic }
-        set { eventHandlerStore.onDiagnostic = newValue }
+        get { eventPublisher.onDiagnostic }
+        set { eventPublisher.onDiagnostic = newValue }
     }
 
     var onDebugEvent: ((String) -> Void)? {
-        get { eventHandlerStore.onDebugEvent }
-        set { eventHandlerStore.onDebugEvent = newValue }
+        get { eventPublisher.onDebugEvent }
+        set { eventPublisher.onDebugEvent = newValue }
     }
 
     var onTranscript: ((String) -> Void)? {
-        get { eventHandlerStore.onTranscript }
-        set { eventHandlerStore.onTranscript = newValue }
+        get { eventPublisher.onTranscript }
+        set { eventPublisher.onTranscript = newValue }
     }
 
     var onFinalTranscript: ((FinalTranscriptEvent) -> Void)? {
-        get { eventHandlerStore.onFinalTranscript }
-        set { eventHandlerStore.onFinalTranscript = newValue }
+        get { eventPublisher.onFinalTranscript }
+        set { eventPublisher.onFinalTranscript = newValue }
     }
 
     var onSessionActivityChanged: ((Bool) -> Void)? {
-        get { eventHandlerStore.onSessionActivityChanged }
-        set { eventHandlerStore.onSessionActivityChanged = newValue }
+        get { eventPublisher.onSessionActivityChanged }
+        set { eventPublisher.onSessionActivityChanged = newValue }
     }
 
     /// Mikrofon-/AX-Dialoge oder TCC-Updates: UI soll `authorizationStatus` / AX erneut lesen.
     var onPermissionInteractionFinished: (() -> Void)? {
-        get { eventHandlerStore.onPermissionInteractionFinished }
-        set { eventHandlerStore.onPermissionInteractionFinished = newValue }
+        get { eventPublisher.onPermissionInteractionFinished }
+        set { eventPublisher.onPermissionInteractionFinished = newValue }
     }
 
     private let audioProcessingQueue: AudioProcessingQueue
@@ -226,7 +226,7 @@ final class DictationRuntime: @unchecked Sendable {
                             ?? .ignoredStaleSession
                     },
                     beginSessionStatus: { [weak self] sessionID in
-                        self?.sessionStatusCoordinator.begin(sessionID: sessionID)
+                        self?.eventPublisher.beginSession(sessionID: sessionID)
                     },
                     currentReprocessingTask: { [weak self] in self?.activeReprocessTask }))
         }
@@ -401,7 +401,6 @@ final class DictationRuntime: @unchecked Sendable {
     }
     private let sessionCleanupGate = SessionCleanupGate()
     private let durableJobStartGate = DurableDictationJobStartGate()
-    private let sessionStatusCoordinator = DictationSessionStatusCoordinator()
     private var activeReprocessJobID: UUID? { reprocessingCoordinator.activeJobID }
     private var activeReprocessTask: Task<Void, Error>? { reprocessingCoordinator.activeTask }
     private var activeJobID: UUID? { sessionJobStore.activeJobIdentity?.jobID }
@@ -779,7 +778,7 @@ final class DictationRuntime: @unchecked Sendable {
                             guard self.sessionState.snapshot().sessionID == sessionID,
                                   self.sessionCleanupGate.claim(sessionID: sessionID) else { return false }
                             self.invalidateASRCallbacks()
-                            self.sessionStatusCoordinator.markTerminal(sessionID: sessionID)
+                            self.eventPublisher.markSessionTerminal(sessionID: sessionID)
                             return true
                         }
                     },
@@ -1433,14 +1432,12 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func publishPermissionInteractionFinished() {
-        DispatchQueue.main.async { [weak self] in
-            self?.eventHandlerStore.publishPermissionInteractionFinished()
-        }
+        eventPublisher.publishPermissionInteractionFinished()
     }
 
     func prepareRuntime() {
         publishDebug("runtime.prepare.begin")
-        let statusGeneration = sessionStatusCoordinator.currentGeneration()
+        let statusGeneration = eventPublisher.currentStatusGeneration()
         Task { [weak self] in
             guard let self else { return }
             await self.speechRuntimePreparationCoordinator.prepareRuntime(
@@ -1450,7 +1447,7 @@ final class DictationRuntime: @unchecked Sendable {
 
     func prepareRuntimeIfModelAvailable() {
         publishDebug("runtime.prepare.begin")
-        let statusGeneration = sessionStatusCoordinator.currentGeneration()
+        let statusGeneration = eventPublisher.currentStatusGeneration()
         Task { [weak self] in
             guard let self else { return }
             await self.speechRuntimePreparationCoordinator.prepareRuntimeIfModelAvailable(
@@ -1924,51 +1921,30 @@ final class DictationRuntime: @unchecked Sendable {
         _ value: DictationRuntimeStatus,
         ifSessionStatusGenerationIs generation: UInt64
     ) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self,
-                  self.sessionStatusCoordinator.isCurrent(generation: generation) else { return }
-            self.eventHandlerStore.publishStatus(value)
-        }
+        eventPublisher.publishStatus(value, ifSessionStatusGenerationIs: generation)
     }
 
     private func publishStatus(_ value: DictationRuntimeStatus, forSessionID sessionID: UUID) {
-        let generation = sessionStatusCoordinator.recordStatus(value, sessionID: sessionID)
-        guard let generation else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self,
-                  self.sessionStatusCoordinator.isCurrent(
-                      sessionID: sessionID, generation: generation) else { return }
-            self.eventHandlerStore.publishStatus(value)
-        }
+        eventPublisher.publishStatus(value, forSessionID: sessionID)
     }
 
     private func publishDiagnostic(_ value: String) {
-        DispatchQueue.main.async { [weak self] in
-            self?.eventHandlerStore.publishDiagnostic(value)
-        }
+        eventPublisher.publishDiagnostic(value)
     }
 
     private func publishDebug(_ value: String) {
-        DispatchQueue.main.async { [weak self] in
-            self?.eventHandlerStore.publishDebugEvent(value)
-        }
+        eventPublisher.publishDebugEvent(value)
     }
 
     private func publishTranscript(_ value: String) {
-        DispatchQueue.main.async { [weak self] in
-            self?.eventHandlerStore.publishTranscript(value)
-        }
+        eventPublisher.publishTranscript(value)
     }
 
     private func publishFinalTranscript(_ value: FinalTranscriptEvent) {
-        DispatchQueue.main.async { [weak self] in
-            self?.eventHandlerStore.publishFinalTranscript(value)
-        }
+        eventPublisher.publishFinalTranscript(value)
     }
 
     private func publishSessionActivity(_ isActive: Bool) {
-        DispatchQueue.main.async { [weak self] in
-            self?.eventHandlerStore.publishSessionActivityChanged(isActive)
-        }
+        eventPublisher.publishSessionActivityChanged(isActive)
     }
 }
