@@ -187,13 +187,20 @@ public final class NemoSpeechEngine: SpeechRecognitionEngine {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw ASREngineError.backendUnavailable("NeMo-Speech audio file missing at \(url.path)")
         }
-        let transcript = try await Task.detached(priority: .userInitiated) {
-            try Self.runTranscription(
-                audioURL: url,
-                modelURL: snapshot.0,
-                cliURL: snapshot.1,
-                configuration: configuration)
-        }.value
+        let cancellationControl = ASRProcessCancellationControl()
+        let transcript = try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await Task.detached(priority: .userInitiated) {
+                try Self.runTranscription(
+                    audioURL: url,
+                    modelURL: snapshot.0,
+                    cliURL: snapshot.1,
+                    configuration: configuration,
+                    cancellationControl: cancellationControl)
+            }.value
+        } onCancel: {
+            cancellationControl.cancel()
+        }
         try Task.checkCancellation()
         guard withLock({ generation == snapshot.2 }) else { throw CancellationError() }
         for segment in transcript.segments { onFinalSegment?(segment) }
@@ -204,8 +211,10 @@ public final class NemoSpeechEngine: SpeechRecognitionEngine {
         audioURL: URL,
         modelURL: URL,
         cliURL: URL,
-        configuration: ASRConfig
+        configuration: ASRConfig,
+        cancellationControl: ASRProcessCancellationControl
     ) throws -> FinalTranscript {
+        try cancellationControl.throwIfCancelled()
         NemoRuntimeAccess.lock.lock()
         defer { NemoRuntimeAccess.lock.unlock() }
         let process = Process()
@@ -220,12 +229,19 @@ public final class NemoSpeechEngine: SpeechRecognitionEngine {
         let stderr = Pipe()
         process.standardOutput = stdout
         process.standardError = stderr
+        let terminationSemaphore = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in terminationSemaphore.signal() }
+        guard cancellationControl.prepare(process: process, terminationSemaphore: terminationSemaphore) else {
+            throw CancellationError()
+        }
         try process.run()
+        cancellationControl.processDidStart()
         let output = readPipe(stdout.fileHandleForReading)
         let error = readPipe(stderr.fileHandleForReading)
         process.waitUntilExit()
         let stdoutData = output.value
         let stderrText = String(data: error.value, encoding: .utf8) ?? ""
+        try cancellationControl.throwIfCancelled()
         guard process.terminationStatus == 0 else {
             throw NSError(
                 domain: "NemoSpeech",

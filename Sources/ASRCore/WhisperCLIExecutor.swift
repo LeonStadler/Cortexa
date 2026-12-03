@@ -83,7 +83,7 @@ enum WhisperCLIExecutor {
         outputBase: URL,
         timeout: TimeInterval = 90,
         debugLog: ((String) -> Void)? = nil,
-        cancellationControl: ProcessCancellationControl?
+        cancellationControl: ASRProcessCancellationControl?
     ) throws -> URL {
         #if os(macOS)
         let process = Process()
@@ -199,7 +199,7 @@ enum WhisperCLIExecutor {
         timeout: TimeInterval,
         debugLog: ((String) -> Void)?
     ) async throws -> URL {
-        let cancellationControl = ProcessCancellationControl()
+        let cancellationControl = ASRProcessCancellationControl()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
@@ -287,9 +287,9 @@ enum WhisperCLIExecutor {
     }
 }
 
-private final class ProcessCancellationControl: @unchecked Sendable {
+final class ASRProcessCancellationControl: @unchecked Sendable {
     private static let terminationQueue = DispatchQueue(
-        label: "cortexa.asr.whisper-process-termination",
+        label: "cortexa.asr-process-termination",
         qos: .userInitiated,
         attributes: .concurrent)
 

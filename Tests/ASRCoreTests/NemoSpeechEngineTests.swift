@@ -130,4 +130,42 @@ final class NemoSpeechEngineTests: XCTestCase {
         XCTAssertEqual(transcript.language, "en")
         XCTAssertEqual(transcript.segments, [FinalSegment(text: "NeMo works", startTime: 0, endTime: 1)])
     }
+
+    func testTranscribeFileCancellationStopsRunningNeMoProcess() async throws {
+        #if os(macOS)
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nemo-engine-cancel-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let marker = root.appendingPathComponent("started")
+        let cliURL = root.appendingPathComponent("nemo-speech")
+        try Data("#!/bin/sh\necho started > '\(marker.path)'\nexec /bin/sleep 30\n".utf8).write(to: cliURL)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: cliURL.path)
+        let modelURL = root.appendingPathComponent("parakeet.gguf")
+        let audioURL = root.appendingPathComponent("recording.wav")
+        try Data([0x00]).write(to: modelURL)
+        try Data([0x01]).write(to: audioURL)
+
+        let engine = NemoSpeechEngine(cliPath: cliURL)
+        try await engine.prepare(
+            modelAt: modelURL,
+            config: ASRConfig(languageHint: "auto", modelID: "parakeet.multilingual", latencyProfile: .quality))
+        let transcription = Task { try await engine.transcribeFile(url: audioURL) }
+
+        let startupDeadline = Date().addingTimeInterval(3)
+        while !FileManager.default.fileExists(atPath: marker.path), Date() < startupDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path), "The fake NeMo process should start before cancellation.")
+
+        let cancellationStartedAt = Date()
+        transcription.cancel()
+        do {
+            _ = try await transcription.value
+            XCTFail("A canceled NeMo process must not return success.")
+        } catch is CancellationError {
+            XCTAssertLessThan(Date().timeIntervalSince(cancellationStartedAt), 4)
+        }
+        #endif
+    }
 }
