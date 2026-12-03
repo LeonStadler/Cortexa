@@ -133,20 +133,23 @@ final class LiveInsertionCoordinatorTests: XCTestCase {
         XCTAssertEqual(results.map(\.text), ["new"])
     }
 
-    func testOldGenerationCannotDeliverAfterSessionChanges() async {
+    func testOldGenerationCannotDeliverAfterSessionChanges() async throws {
         let oldStarted = LiveInsertionTestLatch()
         let releaseOld = LiveInsertionTestLatch()
         let oldFinished = LiveInsertionTestLatch()
+        let activity = LiveInsertionTestActivityRecorder()
         let delivered = LiveInsertionTestRecorder()
         let oldGeneration: UInt64 = 1
         let newGeneration: UInt64 = 2
         let coordinator = LiveInsertionCoordinator(
             process: { request in
+                await activity.begin(generation: request.generation)
                 if request.generation == oldGeneration {
                     await oldStarted.open()
                     await releaseOld.wait()
                     await oldFinished.open()
                 }
+                await activity.end(generation: request.generation)
                 return LiveInsertionResult(
                     generation: request.generation,
                     sequence: request.sequence,
@@ -158,11 +161,17 @@ final class LiveInsertionCoordinatorTests: XCTestCase {
         await coordinator.submit(request(generation: oldGeneration, sequence: 1, text: "old"))
         await oldStarted.wait()
         await coordinator.submit(request(generation: newGeneration, sequence: 1, text: "new"))
-        await coordinator.waitUntilIdle(generation: newGeneration)
+        try await Task.sleep(for: .milliseconds(50))
+        let activityBeforeRelease = await activity.snapshot()
+        XCTAssertEqual(activityBeforeRelease.events, ["start-1"])
         await releaseOld.open()
         await oldFinished.wait()
+        await coordinator.waitUntilIdle(generation: newGeneration)
 
+        let finalActivity = await activity.snapshot()
         let results = await delivered.recordedResults()
+        XCTAssertEqual(finalActivity.events, ["start-1", "end-1", "start-2", "end-2"])
+        XCTAssertEqual(finalActivity.maximumConcurrent, 1)
         XCTAssertEqual(results.map(\.generation), [newGeneration])
         XCTAssertEqual(results.map(\.text), ["processed new"])
     }
@@ -225,5 +234,31 @@ private actor LiveInsertionTestRecorder {
 
     func recordedResults() -> [LiveInsertionResult] {
         results
+    }
+}
+
+private actor LiveInsertionTestActivityRecorder {
+    struct Snapshot: Equatable {
+        let events: [String]
+        let maximumConcurrent: Int
+    }
+
+    private var events: [String] = []
+    private var activeCount = 0
+    private var maximumConcurrent = 0
+
+    func begin(generation: UInt64) {
+        activeCount += 1
+        maximumConcurrent = max(maximumConcurrent, activeCount)
+        events.append("start-\(generation)")
+    }
+
+    func end(generation: UInt64) {
+        activeCount -= 1
+        events.append("end-\(generation)")
+    }
+
+    func snapshot() -> Snapshot {
+        Snapshot(events: events, maximumConcurrent: maximumConcurrent)
     }
 }

@@ -42,9 +42,6 @@ actor LiveInsertionCoordinator {
         if let generation, request.generation < generation { return }
         if generation != request.generation {
             processingTask?.cancel()
-            processingTask = nil
-            workerTask?.cancel()
-            workerTask = nil
             pendingRequest = nil
             latestSequence = nil
             generation = request.generation
@@ -54,7 +51,7 @@ actor LiveInsertionCoordinator {
         pendingRequest = request
         processingTask?.cancel()
         guard workerTask == nil else { return }
-        workerTask = Task { await drain(generation: request.generation) }
+        workerTask = Task { await drain() }
     }
 
     func waitUntilIdle(generation expectedGeneration: UInt64) async {
@@ -68,16 +65,13 @@ actor LiveInsertionCoordinator {
     func invalidate(before minimumGeneration: UInt64) {
         if let generation, generation >= minimumGeneration { return }
         processingTask?.cancel()
-        processingTask = nil
-        workerTask?.cancel()
-        workerTask = nil
         pendingRequest = nil
         latestSequence = nil
         generation = minimumGeneration
     }
 
-    private func drain(generation expectedGeneration: UInt64) async {
-        while !Task.isCancelled, generation == expectedGeneration {
+    private func drain() async {
+        while !Task.isCancelled {
             guard let request = pendingRequest else {
                 workerTask = nil
                 return
@@ -87,13 +81,12 @@ actor LiveInsertionCoordinator {
             let task = Task { await process(request) }
             processingTask = task
             let result = await task.value
-            guard !Task.isCancelled, generation == expectedGeneration else { return }
             processingTask = nil
+            guard !Task.isCancelled else { break }
+            guard generation == request.generation else { continue }
             guard pendingRequest == nil else { continue }
             await deliver(result)
         }
-        if generation == expectedGeneration {
-            workerTask = nil
-        }
+        workerTask = nil
     }
 }
