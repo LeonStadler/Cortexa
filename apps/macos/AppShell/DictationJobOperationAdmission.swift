@@ -1,11 +1,18 @@
 import Foundation
 
-/// Mutable admission state. Callers must serialize every access with the runtime session lock.
-struct DictationJobOperationAdmission {
-    private(set) var isAudioCleanupInProgress = false
-    private(set) var deletionReservations: Set<UUID> = []
+/// Owns the admission state for cleanup, deletion, and reprocessing.
+///
+/// The runtime session lock is the synchronization boundary. Callers must serialize every
+/// access with that lock so admission checks stay atomic with session and active-job state.
+final class DictationJobOperationAdmission {
+    private var isAudioCleanupInProgress = false
+    private var deletionReservations: Set<UUID> = []
 
-    mutating func beginAudioCleanup(
+    var hasAudioCleanupReservation: Bool {
+        isAudioCleanupInProgress
+    }
+
+    func beginAudioCleanup(
         canRun: Bool
     ) -> Bool {
         guard canRun, !isAudioCleanupInProgress, deletionReservations.isEmpty else {
@@ -15,11 +22,11 @@ struct DictationJobOperationAdmission {
         return true
     }
 
-    mutating func finishAudioCleanup() {
+    func finishAudioCleanup() {
         isAudioCleanupInProgress = false
     }
 
-    mutating func reserveDeletion(
+    func reserveDeletion(
         jobID: UUID,
         activeJobID: UUID?,
         activeReprocessJobID: UUID?
@@ -35,7 +42,7 @@ struct DictationJobOperationAdmission {
         return true
     }
 
-    mutating func releaseDeletion(jobID: UUID) {
+    func releaseDeletion(jobID: UUID) {
         deletionReservations.remove(jobID)
     }
 

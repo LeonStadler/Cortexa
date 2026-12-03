@@ -211,7 +211,7 @@ final class DictationRuntime: @unchecked Sendable {
                 operations: DictationSessionStartAdmissionOperations(
                     hasBlockingOperation: { [weak self] in
                         guard let self else { return true }
-                        return self.jobOperationAdmission.isAudioCleanupInProgress
+                        return self.jobOperationAdmission.hasAudioCleanupReservation
                             || self.sessionCleanupGate.isActive
                             || self.sessionState.hasAbortAdmission
                     },
@@ -393,7 +393,7 @@ final class DictationRuntime: @unchecked Sendable {
     private let bundledWhisperRuntimeCoordinator = BundledWhisperCLIRuntimeCoordinator()
     private let mediaPlaybackService: MediaPlaybackService
     private let finalTranscriptAcceptancePolicy = FinalTranscriptAcceptancePolicy()
-    private var jobOperationAdmission = DictationJobOperationAdmission()
+    private let jobOperationAdmission = DictationJobOperationAdmission()
     private let sessionCleanupGate = SessionCleanupGate()
     private let durableJobStartGate = DurableDictationJobStartGate()
     private let sessionStatusCoordinator = DictationSessionStatusCoordinator()

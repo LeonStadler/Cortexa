@@ -6,7 +6,7 @@ import XCTest
 final class DictationJobOperationAdmissionTests: XCTestCase {
     func testCleanupReservationRejectsBusyRuntimeAndConflictingOperations() {
         let jobID = UUID()
-        var admission = DictationJobOperationAdmission()
+        let admission = DictationJobOperationAdmission()
 
         XCTAssertFalse(admission.beginAudioCleanup(canRun: false))
         XCTAssertTrue(admission.beginAudioCleanup(canRun: true))
@@ -28,7 +28,7 @@ final class DictationJobOperationAdmissionTests: XCTestCase {
 
     func testDeletionReservationRejectsActiveReservedAndCleanupJobs() {
         let jobID = UUID()
-        var admission = DictationJobOperationAdmission()
+        let admission = DictationJobOperationAdmission()
 
         XCTAssertFalse(admission.reserveDeletion(
             jobID: jobID,
