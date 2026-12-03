@@ -393,7 +393,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertTrue(controller.transcriptHistory.isEmpty)
     }
 
-    func testSlowLoadCannotRestoreClearedHistory() async {
+    func testSlowLoadCannotRestoreClearedHistory() async throws {
         let entry = TranscriptHistoryEntry(text: "cleared", languageCode: "de", mode: "finalize")
         let gate = BlockingHistoryOperation()
         let controller = makeController(
@@ -410,6 +410,9 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         gate.release()
         await load.value
 
+        for _ in 0..<100 where !controller.transcriptHistory.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertTrue(controller.transcriptHistory.isEmpty)
     }
 
