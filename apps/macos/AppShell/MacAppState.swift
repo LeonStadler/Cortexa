@@ -454,6 +454,15 @@ final class MacAppState: ObservableObject {
                 self.dictationJobs.setAudioRetentionPolicy(policy)
             }))
 
+    private lazy var finalDictationEventCoordinator = FinalDictationEventCoordinator(
+        operations: FinalDictationEventOperations(
+            updateHistory: { [unowned self] event in
+                self.transcriptHistoryController.handleFinalTranscript(event)
+            },
+            handleDictionaryCandidates: { [unowned self] event in
+                self.handleDictionaryCandidatesIfNeeded(from: event)
+            }))
+
     private lazy var permissionCoordinator = PermissionCoordinator(
         permissionController: permissionController,
         dictationRuntime: dictationRuntime,
@@ -970,8 +979,7 @@ final class MacAppState: ObservableObject {
                     self?.lastTranscript = transcript
                 },
                 handleFinalTranscript: { [weak self] event in
-                    self?.transcriptHistoryController.handleFinalTranscript(event)
-                    self?.handleDictionaryCandidatesIfNeeded(from: event)
+                    self?.finalDictationEventCoordinator.handle(event)
                 },
                 handleSessionActivityChanged: { [weak self] isActive in
                     self?.isSessionActive = isActive
