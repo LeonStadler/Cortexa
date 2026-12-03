@@ -211,7 +211,7 @@ final class DictationRuntime: @unchecked Sendable {
                 operations: DictationSessionStartAdmissionOperations(
                     hasBlockingOperation: { [weak self] in
                         guard let self else { return true }
-                        return self.jobOperationAdmission.hasAudioCleanupReservation
+                        return self.jobOperationCoordinator.audioCleanupReservationIsActiveWhileSessionLocked
                             || self.sessionCleanupGate.isActive
                             || self.sessionState.hasAbortAdmission
                     },
@@ -385,7 +385,20 @@ final class DictationRuntime: @unchecked Sendable {
     private let bundledWhisperRuntimeCoordinator = BundledWhisperCLIRuntimeCoordinator()
     private let mediaPlaybackService: MediaPlaybackService
     private let finalTranscriptAcceptancePolicy = FinalTranscriptAcceptancePolicy()
-    private let jobOperationAdmission = DictationJobOperationAdmission()
+    private let jobOperationCoordinatorStore =
+        SynchronizedLazyValue<DictationJobOperationCoordinator>()
+    var jobOperationCoordinator: DictationJobOperationCoordinator {
+        jobOperationCoordinatorStore.value {
+            DictationJobOperationCoordinator(
+                sessionLock: sessionLock,
+                sessionState: sessionState,
+                activeJobID: { [weak self] in self?.activeJobID },
+                activeReprocessJobID: { [weak self] in self?.activeReprocessJobID },
+                startReprocessing: { [weak self] jobID in
+                    self?.reprocessingCoordinator.start(jobID: jobID)
+                })
+        }
+    }
     private let sessionCleanupGate = SessionCleanupGate()
     private let durableJobStartGate = DurableDictationJobStartGate()
     private let sessionStatusCoordinator = DictationSessionStatusCoordinator()
@@ -1350,34 +1363,6 @@ final class DictationRuntime: @unchecked Sendable {
         try sessionJobOperations.persistFinalResult(transcript, sessionID: sessionID)
     }
 
-    func reserveJobAudioCleanup() -> Bool {
-        withSessionLock {
-            let session = sessionState.snapshot()
-            return jobOperationAdmission.beginAudioCleanup(
-                canRun: !isRunning(state: session.state)
-                    && !isStarting(state: session.state)
-                    && activeJobID == nil
-                    && activeReprocessJobID == nil)
-        }
-    }
-
-    func releaseJobAudioCleanup() {
-        withSessionLock { jobOperationAdmission.finishAudioCleanup() }
-    }
-
-    func reserveJobDeletion(id: UUID) -> Bool {
-        withSessionLock {
-            jobOperationAdmission.reserveDeletion(
-                jobID: id,
-                activeJobID: activeJobID,
-                activeReprocessJobID: activeReprocessJobID)
-        }
-    }
-
-    func releaseJobDeletion(id: UUID) {
-        withSessionLock { jobOperationAdmission.releaseDeletion(jobID: id) }
-    }
-
     func reportJobMaintenanceDiagnostic(_ message: String) {
         publishDiagnostic(message)
     }
@@ -1386,24 +1371,8 @@ final class DictationRuntime: @unchecked Sendable {
         DictationReprocessingController(
             coordinator: reprocessingCoordinator,
             admit: { jobID in
-                self.startReprocessingIfAllowed(jobID: jobID)
+                self.jobOperationCoordinator.startReprocessingIfAllowed(jobID: jobID)
             })
-    }
-
-    private func startReprocessingIfAllowed(jobID: UUID) -> Task<Void, Error>? {
-        let task = withSessionLock { () -> Task<Void, Error>? in
-            let session = sessionState.snapshot()
-            guard jobOperationAdmission.canStartReprocessing(
-                jobID: jobID,
-                activeJobID: activeJobID,
-                activeReprocessJobID: activeReprocessJobID,
-                runtimeIsBusy: isStarting(state: session.state) || isRunning(state: session.state))
-            else {
-                return nil
-            }
-            return reprocessingCoordinator.start(jobID: jobID)
-        }
-        return task
     }
 
     private func discardDurableJob(sessionID: UUID) throws {

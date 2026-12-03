@@ -124,12 +124,13 @@ enum DictationRuntimeFactory {
 
     static func makeJobPersistenceAdapter(runtime: DictationRuntime) -> DictationJobPersistenceAdapter {
         let jobStore = runtime.jobMaintenanceStore
+        let jobOperations = runtime.jobOperationCoordinator
         let maintenanceCoordinator = DictationJobMaintenanceCoordinator(
             store: jobStore,
-            reserveAudioCleanup: { runtime.reserveJobAudioCleanup() },
-            releaseAudioCleanup: { runtime.releaseJobAudioCleanup() },
-            reserveDeletion: { id in runtime.reserveJobDeletion(id: id) },
-            releaseDeletion: { id in runtime.releaseJobDeletion(id: id) },
+            reserveAudioCleanup: { jobOperations.reserveAudioCleanup() },
+            releaseAudioCleanup: { jobOperations.releaseAudioCleanup() },
+            reserveDeletion: { id in jobOperations.reserveDeletion(jobID: id) },
+            releaseDeletion: { id in jobOperations.releaseDeletion(jobID: id) },
             publishDiagnostic: { [weak runtime] message in runtime?.reportJobMaintenanceDiagnostic(message) })
         return DictationJobPersistenceAdapter(
             deleteHistoryJob: { id in

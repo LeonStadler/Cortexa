@@ -115,7 +115,9 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
     func testStartAdmissionAcceptsOnlyOneConcurrentRequest() {
         let sessionState = DictationSessionOwner()
         let trace = LockedStartAdmissionTrace()
+        let sessionLock = NSLock()
         let coordinator = makeStartAdmissionCoordinator(
+            sessionLock: sessionLock,
             sessionState: sessionState,
             trace: trace,
             hasBlockingOperation: { false },
@@ -144,7 +146,9 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
     func testRejectedStartTransitionRollsBackAISessionWithoutPublishingStatus() {
         let sessionState = DictationSessionOwner()
         let trace = LockedStartAdmissionTrace()
+        let sessionLock = NSLock()
         let coordinator = makeStartAdmissionCoordinator(
+            sessionLock: sessionLock,
             sessionState: sessionState,
             trace: trace,
             hasBlockingOperation: { false },
@@ -169,12 +173,21 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
     func testCleanupReservationRejectsStartBeforeAnySessionSideEffects() {
         let sessionState = DictationSessionOwner()
         let trace = LockedStartAdmissionTrace()
-        let jobAdmission = DictationJobOperationAdmission()
-        XCTAssertTrue(jobAdmission.beginAudioCleanup(canRun: true))
+        let sessionLock = NSLock()
+        let jobOperations = DictationJobOperationCoordinator(
+            sessionLock: sessionLock,
+            sessionState: sessionState,
+            activeJobID: { nil },
+            activeReprocessJobID: { nil },
+            startReprocessing: { _ in nil })
+        XCTAssertTrue(jobOperations.reserveAudioCleanup())
         let coordinator = makeStartAdmissionCoordinator(
+            sessionLock: sessionLock,
             sessionState: sessionState,
             trace: trace,
-            hasBlockingOperation: { jobAdmission.hasAudioCleanupReservation },
+            hasBlockingOperation: {
+                jobOperations.audioCleanupReservationIsActiveWhileSessionLocked
+            },
             applyStartRequested: { sessionID, mode in
                 sessionState.handle(.startRequested(sessionID: sessionID, mode: mode))
             })
@@ -190,7 +203,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
         XCTAssertTrue(trace.statusSessionIDs.isEmpty)
         XCTAssertNil(sessionState.snapshot().sessionID)
 
-        jobAdmission.finishAudioCleanup()
+        jobOperations.releaseAudioCleanup()
 
         guard case .accepted = coordinator.admit(options: makeOptions(muteMusicWhileDictating: false)) else {
             XCTFail("A session start must be admitted after cleanup releases its reservation.")
@@ -643,13 +656,14 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
     }
 
     private func makeStartAdmissionCoordinator(
+        sessionLock: NSLock,
         sessionState: DictationSessionOwner,
         trace: LockedStartAdmissionTrace,
         hasBlockingOperation: @escaping @Sendable () -> Bool,
         applyStartRequested: @escaping @Sendable (UUID, SessionMode) -> SessionEventDisposition
     ) -> DictationSessionStartAdmissionCoordinator {
         DictationSessionStartAdmissionCoordinator(
-            sessionLock: NSLock(),
+            sessionLock: sessionLock,
             sessionState: sessionState,
             operations: DictationSessionStartAdmissionOperations(
                 hasBlockingOperation: hasBlockingOperation,
