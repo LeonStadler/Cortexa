@@ -112,6 +112,75 @@ final class SpeechModelController: ObservableObject {
         voiceSelectionRevisionTracker.current
     }
 
+    var selectedVoiceModel: VoiceModelDescriptor? {
+        voiceModels.first(where: { $0.id == selectionSettings.selectedVoiceModelID })
+    }
+
+    var activeVoiceModel: VoiceModelDescriptor? {
+        VoiceModelCapabilityPolicy().effectiveModel(
+            for: selectionSettings.selectedLanguage,
+            selectedModelID: selectionSettings.selectedVoiceModelID,
+            overrides: selectionSettings.voiceLanguageOverrides,
+            catalog: voiceModels,
+            installedFiles: installedVoiceModelFileNames)
+    }
+
+    func supportsCapability(_ choice: VoiceModelCapabilityChoice) -> Bool {
+        let selectableInstalledModelIDs = Set(voiceModels.filter(isVoiceModelInstalled).map(\.id))
+        return VoiceModelCapabilityPolicy().supports(
+            choice,
+            currentLanguage: selectionSettings.selectedLanguage,
+            selectedModelID: selectionSettings.selectedVoiceModelID,
+            overrides: selectionSettings.voiceLanguageOverrides,
+            catalog: voiceModels,
+            installedFiles: installedVoiceModelFileNames,
+            selectableInstalledModelIDs: selectableInstalledModelIDs,
+            availableProviderIDs: Set(voiceProviders.filter(\.isAvailable).map(\.id)))
+    }
+
+    var selectedVoiceModelSupportsTranslation: Bool {
+        activeVoiceModel?.supportsTranslationToEnglish ?? false
+    }
+
+    var selectedVoiceModelSupportsLiveTranscription: Bool {
+        activeVoiceModel?.supportsLiveTranscription ?? false
+    }
+
+    var speechTranslationAvailable: Bool {
+        selectedVoiceModelSupportsTranslation
+    }
+
+    var speechTranslationUnavailableReason: String? {
+        guard !speechTranslationAvailable else { return nil }
+        guard let activeVoiceModel else { return "Kein Speech-Modell ausgewählt." }
+        return "\(activeVoiceModel.displayName) unterstützt keine lokale Übersetzung nach Englisch."
+    }
+
+    var selectedVoiceModelLanguageOptions: [DictationLanguage] {
+        guard let model = activeVoiceModel ?? selectedVoiceModel else {
+            return [.auto] + DictationLanguage.allCases.filter { $0 != .auto }
+        }
+        let supported = VoiceModelCapabilityPolicy().supportedLanguages(for: model)
+        return supported.filter { $0 == .auto } + supported.filter { $0 != .auto }
+    }
+
+    var selectedVoiceModelLanguageHintText: String? {
+        guard let selectedVoiceModel, let languageCode = selectedVoiceModel.languageCode else {
+            return nil
+        }
+        let languageName =
+            DictationLanguage(rawValue: languageCode)?.displayName ?? languageCode.uppercased()
+        return
+            "Dieses Modell ist auf \(languageName) festgelegt. Andere Sprachen erfordern einen Modellwechsel."
+    }
+
+    var selectedLanguageVoiceOverride: VoiceLanguageOverride? {
+        guard selectionSettings.selectedLanguage != .auto else { return nil }
+        return selectionSettings.voiceLanguageOverrides.first {
+            $0.languageCode == selectionSettings.selectedLanguage.rawValue
+        }
+    }
+
     func setSelectedLanguage(_ language: DictationLanguage) {
         let previous = selectionSettings.selectedLanguage
         guard previous != language else { return }
@@ -678,10 +747,6 @@ final class SpeechModelController: ObservableObject {
             }
         )
 
-    }
-
-    private var selectedVoiceModel: VoiceModelDescriptor? {
-        voiceModels.first(where: { $0.id == selectionSettings.selectedVoiceModelID })
     }
 
     private func isVoiceProviderAvailable(_ providerID: String) -> Bool {

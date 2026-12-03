@@ -923,6 +923,40 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertTrue(projectedChange)
     }
 
+    func testSpeechModelCatalogValuesProjectFromControllerAndMenuBarAddsVisibilityFilter() {
+        let state = makeState()
+
+        XCTAssertEqual(state.selectedVoiceModel?.id, state.speechModelController.selectedVoiceModel?.id)
+        XCTAssertEqual(state.activeVoiceModel?.id, state.speechModelController.activeVoiceModel?.id)
+        XCTAssertEqual(
+            state.selectedVoiceModelLanguageOptions,
+            state.speechModelController.selectedVoiceModelLanguageOptions)
+        XCTAssertEqual(
+            state.selectedVoiceModelSupportsTranslation,
+            state.speechModelController.selectedVoiceModelSupportsTranslation)
+        XCTAssertEqual(
+            state.selectedVoiceModelSupportsLiveTranscription,
+            state.speechModelController.selectedVoiceModelSupportsLiveTranscription)
+        XCTAssertEqual(
+            state.speechTranslationUnavailableReason,
+            state.speechModelController.speechTranslationUnavailableReason)
+        XCTAssertEqual(
+            state.selectedVoiceModelLanguageHintText,
+            state.speechModelController.selectedVoiceModelLanguageHintText)
+        XCTAssertEqual(
+            state.selectedLanguageVoiceOverride,
+            state.speechModelController.selectedLanguageVoiceOverride)
+
+        state.visibleMenuBarLanguages = [DictationLanguage.german.rawValue]
+        XCTAssertEqual(state.visibleMenuBarLanguages, [DictationLanguage.german.rawValue])
+
+        XCTAssertEqual(
+            state.menuBarLanguageOptions,
+            state.selectedVoiceModelLanguageOptions.filter {
+                $0 == .auto || $0 == state.selectedLanguage || $0 == .german
+            })
+    }
+
     func testDebugModeProjectsFromDiagnosticsControllerAndNotifiesChanges() async {
         let state = makeState()
         var observedChanges = 0

@@ -3,28 +3,11 @@ import SwiftUI
 
 extension MacAppState {
     var activeVoiceModel: VoiceModelDescriptor? {
-        VoiceModelCapabilityPolicy().effectiveModel(
-            for: selectedLanguage,
-            selectedModelID: selectedVoiceModelID,
-            overrides: voiceLanguageOverrides,
-            catalog: voiceModels,
-            installedFiles: installedVoiceModelFileNames
-        )
+        speechModelController.activeVoiceModel
     }
 
     func supportsCapability(_ choice: VoiceModelCapabilityChoice) -> Bool {
-        let selectableInstalledModelIDs = Set(
-            voiceModels.filter(isVoiceModelInstalled).map(\.id))
-        return VoiceModelCapabilityPolicy().supports(
-            choice,
-            currentLanguage: selectedLanguage,
-            selectedModelID: selectedVoiceModelID,
-            overrides: voiceLanguageOverrides,
-            catalog: voiceModels,
-            installedFiles: installedVoiceModelFileNames,
-            selectableInstalledModelIDs: selectableInstalledModelIDs,
-            availableProviderIDs: Set(voiceProviders.filter(\.isAvailable).map(\.id))
-        )
+        speechModelController.supportsCapability(choice)
     }
 
     var effectiveStreamingEnabled: Bool {

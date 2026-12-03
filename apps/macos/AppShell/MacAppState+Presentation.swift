@@ -264,36 +264,27 @@ extension MacAppState {
     }
 
     var selectedVoiceModel: VoiceModelDescriptor? {
-        voiceModels.first(where: { $0.id == selectedVoiceModelID })
+        speechModelController.selectedVoiceModel
     }
 
     var selectedVoiceModelSupportsTranslation: Bool {
-        activeVoiceModel?.supportsTranslationToEnglish ?? false
+        speechModelController.selectedVoiceModelSupportsTranslation
     }
 
     var selectedVoiceModelSupportsLiveTranscription: Bool {
-        activeVoiceModel?.supportsLiveTranscription ?? false
+        speechModelController.selectedVoiceModelSupportsLiveTranscription
     }
 
     var speechTranslationAvailable: Bool {
-        selectedVoiceModelSupportsTranslation
+        speechModelController.speechTranslationAvailable
     }
 
     var speechTranslationUnavailableReason: String? {
-        guard !speechTranslationAvailable else { return nil }
-        guard let selectedVoiceModel = activeVoiceModel else {
-            return "Kein Speech-Modell ausgewählt."
-        }
-        return
-            "\(selectedVoiceModel.displayName) unterstützt keine lokale Übersetzung nach Englisch."
+        speechModelController.speechTranslationUnavailableReason
     }
 
     var selectedVoiceModelLanguageOptions: [DictationLanguage] {
-        guard let model = activeVoiceModel ?? selectedVoiceModel else {
-            return [.auto] + DictationLanguage.allCases.filter { $0 != .auto }
-        }
-        let supported = VoiceModelCapabilityPolicy().supportedLanguages(for: model)
-        return supported.filter { $0 == .auto } + supported.filter { $0 != .auto }
+        speechModelController.selectedVoiceModelLanguageOptions
     }
 
     var menuBarLanguageOptions: [DictationLanguage] {
@@ -303,19 +294,11 @@ extension MacAppState {
     }
 
     var selectedVoiceModelLanguageHintText: String? {
-        guard let selectedVoiceModel else { return nil }
-        if let languageCode = selectedVoiceModel.languageCode {
-            let languageName =
-                DictationLanguage(rawValue: languageCode)?.displayName ?? languageCode.uppercased()
-            return
-                "Dieses Modell ist auf \(languageName) festgelegt. Andere Sprachen erfordern einen Modellwechsel."
-        }
-        return nil
+        speechModelController.selectedVoiceModelLanguageHintText
     }
 
     var selectedLanguageVoiceOverride: VoiceLanguageOverride? {
-        guard selectedLanguage != .auto else { return nil }
-        return voiceLanguageOverrides.first(where: { $0.languageCode == selectedLanguage.rawValue })
+        speechModelController.selectedLanguageVoiceOverride
     }
 
     var effectiveAIProcessingEnabled: Bool {

@@ -231,6 +231,37 @@ final class DictationRuntime: @unchecked Sendable {
                     currentReprocessingTask: { [weak self] in self?.activeReprocessTask }))
         }
     }
+    private let dictationStartRequestCoordinatorStore =
+        SynchronizedLazyValue<DictationStartRequestCoordinator>()
+    private var dictationStartRequestCoordinator: DictationStartRequestCoordinator {
+        dictationStartRequestCoordinatorStore.value {
+            DictationStartRequestCoordinator(
+                operations: DictationStartRequestOperations(
+                    cancelPendingUnloadAndWait: { [weak self] in
+                        await self?.speechRuntimeLifecycleCoordinator.cancelPendingUnloadAndWait()
+                    },
+                    admit: { [weak self] options in
+                        guard let self else {
+                            return .rejected("Diktat kann nicht gestartet werden, weil die Laufzeit beendet wurde.")
+                        }
+                        return self.sessionStartAdmissionCoordinator.admit(options: options)
+                    },
+                    publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
+                    invalidateASRCallbacks: { [weak self] in self?.invalidateASRCallbacks() },
+                    registerStartTask: { [weak self] sessionID, options, reprocessingTask in
+                        guard let self else { return }
+                        await self.sessionLifecycleCoordinator.registerStartTask(for: sessionID) { [weak self] in
+                            guard let self else { return }
+                            await self.sessionStartCoordinator.runStartTask(
+                                sessionID: sessionID,
+                                options: options,
+                                reprocessTask: reprocessingTask,
+                                taskOperations: self.sessionStartTaskOperations)
+                        }
+                    },
+                    cancelReprocessingTask: { $0?.cancel() }))
+        }
+    }
     private let sessionSetupCoordinatorStore =
         SynchronizedLazyValue<DictationSessionSetupCoordinator>()
     private var sessionSetupCoordinator: DictationSessionSetupCoordinator {
@@ -1587,27 +1618,7 @@ final class DictationRuntime: @unchecked Sendable {
         publishDebug(
             "dictation.start.requested mode=\(options.mode == .streaming ? "streaming" : "finalize") language=\(options.language.rawValue) translation=\(options.translationOutput.rawValue) performance=\(options.performance.rawValue)"
         )
-        await speechRuntimeLifecycleCoordinator.cancelPendingUnloadAndWait()
-        let startAdmission = sessionStartAdmissionCoordinator.admit(options: options)
-
-        guard case let .accepted(sessionID, reprocessingTask) = startAdmission else {
-            guard case let .rejected(message) = startAdmission else { return }
-            publishDiagnostic(message)
-            return
-        }
-
-        // Callback invalidation and Task creation can touch other synchronized services. Keep
-        // them outside the lock that atomically admits the session state transition.
-        invalidateASRCallbacks()
-        await sessionLifecycleCoordinator.registerStartTask(for: sessionID) { [weak self] in
-            guard let self else { return }
-            await self.sessionStartCoordinator.runStartTask(
-                sessionID: sessionID,
-                options: options,
-                reprocessTask: reprocessingTask,
-                taskOperations: self.sessionStartTaskOperations)
-        }
-        reprocessingTask?.cancel()
+        await dictationStartRequestCoordinator.start(options: options)
     }
 
     func stop() async {

@@ -6,6 +6,88 @@
 
     @MainActor
     final class SpeechModelControllerTests: XCTestCase {
+        func testModelCatalogProjectionsUseEffectiveModelAndKeepSelectionSeparate() {
+            let selectedModel = LocalVoiceModelCatalog.model(id: LocalVoiceModelCatalog.defaultModelID)!
+            let languageModel = LocalVoiceModelCatalog.model(id: "whisper.nano")!
+            let defaultsName = "SpeechModelControllerTests.projection-\(UUID().uuidString)"
+            let userDefaults = UserDefaults(suiteName: defaultsName)!
+            defer { userDefaults.removePersistentDomain(forName: defaultsName) }
+            let controller = SpeechModelController(
+                voiceModelInstaller: VoiceModelInstaller(),
+                removalOperations: SpeechModelRemovalOperations(
+                    removeWhisperModel: { _ in },
+                    removeNativeModel: { _ in },
+                    refreshInstalledFileNames: { [] }),
+                initialSelectionSettings: SpeechModelSelectionSettingsSnapshot(
+                    selectedLanguage: .german,
+                    selectedVoiceProviderID: selectedModel.providerID,
+                    selectedVoiceModelID: selectedModel.id,
+                    voiceLanguageOverrides: [
+                        VoiceLanguageOverride(languageCode: "de", modelID: languageModel.id)
+                    ]),
+                preferencesStore: MacAppPreferencesStore(userDefaults: userDefaults),
+                initialState: SpeechModelControllerInitialState(
+                    voiceProviders: LocalVoiceModelCatalog.availableProviders(),
+                    voiceModels: LocalVoiceModelCatalog.availableModels(includeParakeet: true),
+                    installedVoiceModelFileNames: [
+                        selectedModel.localFileName!, languageModel.localFileName!
+                    ],
+                    voiceModelOperationStates: [:]),
+                appendDiagnostic: { _ in })
+
+            XCTAssertEqual(controller.selectedVoiceModel?.id, selectedModel.id)
+            XCTAssertEqual(controller.activeVoiceModel?.id, languageModel.id)
+            XCTAssertEqual(
+                controller.selectedVoiceModelLanguageOptions.first,
+                .auto)
+            XCTAssertEqual(
+                controller.selectedVoiceModelLanguageOptions,
+                [.auto] + controller.selectedVoiceModelLanguageOptions.filter { $0 != .auto })
+            XCTAssertEqual(
+                controller.selectedVoiceModelSupportsTranslation,
+                languageModel.supportsTranslationToEnglish)
+            XCTAssertEqual(
+                controller.selectedVoiceModelSupportsLiveTranscription,
+                languageModel.supportsLiveTranscription)
+            XCTAssertEqual(
+                controller.selectedLanguageVoiceOverride,
+                VoiceLanguageOverride(languageCode: "de", modelID: languageModel.id))
+        }
+
+        func testModelCatalogProjectionFallbackKeepsAllLanguagesWhenCatalogIsEmpty() {
+            let defaultsName = "SpeechModelControllerTests.empty-catalog-\(UUID().uuidString)"
+            let userDefaults = UserDefaults(suiteName: defaultsName)!
+            defer { userDefaults.removePersistentDomain(forName: defaultsName) }
+            let controller = SpeechModelController(
+                voiceModelInstaller: VoiceModelInstaller(),
+                removalOperations: SpeechModelRemovalOperations(
+                    removeWhisperModel: { _ in },
+                    removeNativeModel: { _ in },
+                    refreshInstalledFileNames: { [] }),
+                initialSelectionSettings: SpeechModelSelectionSettingsSnapshot(
+                    selectedLanguage: .auto,
+                    selectedVoiceProviderID: "missing",
+                    selectedVoiceModelID: "missing",
+                    voiceLanguageOverrides: []),
+                preferencesStore: MacAppPreferencesStore(userDefaults: userDefaults),
+                initialState: SpeechModelControllerInitialState(
+                    voiceProviders: [],
+                    voiceModels: [],
+                    installedVoiceModelFileNames: [],
+                    voiceModelOperationStates: [:]),
+                appendDiagnostic: { _ in })
+
+            XCTAssertNil(controller.selectedVoiceModel)
+            XCTAssertNil(controller.activeVoiceModel)
+            XCTAssertEqual(
+                controller.selectedVoiceModelLanguageOptions,
+                [.auto] + DictationLanguage.allCases.filter { $0 != .auto })
+            XCTAssertEqual(
+                controller.speechTranslationUnavailableReason,
+                "Kein Speech-Modell ausgewählt.")
+            XCTAssertNil(controller.selectedLanguageVoiceOverride)
+        }
+
         func testSelectionSettingsOwnerPersistsLanguageModelAndOverrides() throws {
             let suiteName = "SpeechModelControllerTests.selection-\(UUID().uuidString)"
             let userDefaults = UserDefaults(suiteName: suiteName)!
