@@ -51,6 +51,19 @@ final class DocsContractTests: XCTestCase {
         XCTAssertFalse(macOSReadme.contains("macOS 14 minimum"))
     }
 
+    func testDictationCompositionUsesTheASREngineFactoryBoundary() throws {
+        let runtime = try readRepositoryFile("apps/macos/AppShell/DictationRuntime.swift")
+        let appState = try readRepositoryFile("apps/macos/AppShell/MacAppState.swift")
+        let factory = try readRepositoryFile("apps/macos/AppShell/SpeechRecognitionEngineFactory.swift")
+        let concreteEngineTypes = ["WhisperCppEngine", "NemoSpeechEngine", "FluidSpeechEngine"]
+
+        for engineType in concreteEngineTypes {
+            XCTAssertFalse(runtime.contains(engineType), "DictationRuntime must stay independent of \(engineType).")
+            XCTAssertFalse(appState.contains(engineType), "MacAppState must stay independent of \(engineType).")
+            XCTAssertTrue(factory.contains(engineType), "The ASR factory must own the \(engineType) adapter mapping.")
+        }
+    }
+
     func testMacOSPackagingValidatesBundledRuntimeBeforeArchiveAndSmoke() throws {
         let archiveScript = try readRepositoryFile("scripts/archive_macos_release.sh")
         let dmgScript = try readRepositoryFile("scripts/create_macos_dmg.sh")
