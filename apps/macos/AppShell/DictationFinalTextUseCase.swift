@@ -20,10 +20,10 @@ struct DictationFinalTextResult {
 }
 
 final class DictationFinalTextUseCase {
-    private let sessionState: SynchronizedSessionState
+    private let sessionState: DictationSessionOwner
     private let textPipeline: any FinalTextProcessing
 
-    init(sessionState: SynchronizedSessionState, textPipeline: any FinalTextProcessing) {
+    init(sessionState: DictationSessionOwner, textPipeline: any FinalTextProcessing) {
         self.sessionState = sessionState
         self.textPipeline = textPipeline
     }

@@ -84,8 +84,8 @@ final class DictationFinalTextUseCaseTests: XCTestCase {
         XCTAssertEqual(sessionState.snapshot().state, .cancelled)
     }
 
-    private func makeFinalizingSession(sessionID: UUID) -> SynchronizedSessionState {
-        let state = SynchronizedSessionState()
+    private func makeFinalizingSession(sessionID: UUID) -> DictationSessionOwner {
+        let state = DictationSessionOwner()
         _ = state.handle(.startRequested(sessionID: sessionID, mode: .finalizeInsert))
         _ = state.handle(.recordingStarted(sessionID: sessionID))
         _ = state.handle(.stopRequested(sessionID: sessionID))
@@ -108,10 +108,10 @@ final class DictationFinalTextUseCaseTests: XCTestCase {
 }
 
 private final class SessionFailingTextPipeline: FinalTextProcessing {
-    private let sessionState: SynchronizedSessionState
+    private let sessionState: DictationSessionOwner
     private let sessionID: UUID
 
-    init(sessionState: SynchronizedSessionState, sessionID: UUID) {
+    init(sessionState: DictationSessionOwner, sessionID: UUID) {
         self.sessionState = sessionState
         self.sessionID = sessionID
     }

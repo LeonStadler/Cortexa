@@ -8,7 +8,7 @@ import XCTest
 final class DictationAudioIngestionCoordinatorTests: XCTestCase {
     func testCaptureChunkIsJournaledBeforePreprocessedAudioReachesASR() async throws {
         let sessionID = UUID()
-        let sessionState = SynchronizedSessionState()
+        let sessionState = DictationSessionOwner()
         _ = sessionState.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert))
         _ = sessionState.handle(.recordingStarted(sessionID: sessionID))
 
@@ -159,8 +159,8 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
         XCTAssertEqual(journal.appendedChunks.count, 1, "Captured audio stays journaled across stop.")
     }
 
-    private func makeRunningSession(sessionID: UUID) -> SynchronizedSessionState {
-        let sessionState = SynchronizedSessionState()
+    private func makeRunningSession(sessionID: UUID) -> DictationSessionOwner {
+        let sessionState = DictationSessionOwner()
         _ = sessionState.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert))
         _ = sessionState.handle(.recordingStarted(sessionID: sessionID))
         return sessionState
@@ -170,7 +170,7 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
         captureCoordinator: AudioCaptureSessionCoordinator,
         journal: RecordingAudioJournalStore,
         engine: RecordingSpeechRecognitionEngine,
-        sessionState: SynchronizedSessionState,
+        sessionState: DictationSessionOwner,
         abortHandler: @escaping DictationAudioIngestionCoordinator.AbortHandler
     ) -> DictationAudioIngestionCoordinator {
         DictationAudioIngestionCoordinator(

@@ -76,7 +76,7 @@ final class DictationLiveTranscriptCoordinatorTests: XCTestCase {
     }
 
     private func makeCoordinator(
-        sessionState: SynchronizedSessionState,
+        sessionState: DictationSessionOwner,
         updates: LiveTranscriptUpdateCoordinator,
         insertionQueue: DictationTextInsertionQueue,
         generation: LockedLiveTranscriptGeneration,
@@ -112,8 +112,8 @@ final class DictationLiveTranscriptCoordinatorTests: XCTestCase {
                 submitRequest: { request in trace.recordRequest(request) }))
     }
 
-    private func makeRecordingSession(sessionID: UUID) -> SynchronizedSessionState {
-        let state = SynchronizedSessionState()
+    private func makeRecordingSession(sessionID: UUID) -> DictationSessionOwner {
+        let state = DictationSessionOwner()
         _ = state.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert))
         _ = state.handle(.recordingStarted(sessionID: sessionID))
         _ = state.handle(.audioChunk(sessionID: sessionID))

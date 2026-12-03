@@ -18,12 +18,12 @@ struct DictationSessionStartAdmissionOperations: Sendable {
 /// Admits a new session atomically against the runtime's shared session lock.
 struct DictationSessionStartAdmissionCoordinator: Sendable {
     private let sessionLock: NSLock
-    private let sessionState: SynchronizedSessionState
+    private let sessionState: DictationSessionOwner
     private let operations: DictationSessionStartAdmissionOperations
 
     init(
         sessionLock: NSLock,
-        sessionState: SynchronizedSessionState,
+        sessionState: DictationSessionOwner,
         operations: DictationSessionStartAdmissionOperations
     ) {
         self.sessionLock = sessionLock

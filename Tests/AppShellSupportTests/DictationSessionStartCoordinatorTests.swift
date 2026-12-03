@@ -24,8 +24,8 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
         XCTAssertFalse(context.matches(sessionID: UUID()))
     }
 
-    func testActiveContextStoreKeepsSessionOwnershipAcrossReplacementAndCleanup() {
-        let store = ActiveDictationSessionContextStore()
+    func testSessionOwnerKeepsContextBoundAcrossReplacementAndCleanup() {
+        let store = DictationSessionOwner()
         let firstSessionID = UUID()
         let firstAttempt = makeAttempt(
             sessionID: firstSessionID,
@@ -33,6 +33,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
             runtimeMode: .streaming)
         let firstContext = ActiveDictationSessionContext(attempt: firstAttempt)
 
+        _ = store.handle(.startRequested(sessionID: firstSessionID, mode: .streamingInsert))
         store.install(firstContext)
 
         XCTAssertNil(store.context(for: UUID()))
@@ -44,6 +45,10 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
             sessionID: replacementSessionID,
             options: makeOptions(muteMusicWhileDictating: true),
             runtimeMode: .finalize)
+        store.reset()
+        _ = store.handle(.startRequested(sessionID: replacementSessionID, mode: .finalizeInsert))
+        XCTAssertNil(store.context(for: firstSessionID))
+        XCTAssertNil(store.activeAttempt)
         store.install(ActiveDictationSessionContext(attempt: replacementAttempt))
 
         XCTAssertNil(store.context(for: firstSessionID))
@@ -61,10 +66,11 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
         XCTAssertFalse(store.clear(sessionID: replacementSessionID))
     }
 
-    func testActiveContextStoreStaleClearCannotRaceWithReplacement() {
-        let store = ActiveDictationSessionContextStore()
+    func testSessionOwnerStaleClearCannotRaceWithNewSessionContextInstall() {
+        let store = DictationSessionOwner()
         let previousSessionID = UUID()
         let nextSessionID = UUID()
+        _ = store.handle(.startRequested(sessionID: previousSessionID, mode: .streamingInsert))
         store.install(ActiveDictationSessionContext(attempt: makeAttempt(
             sessionID: previousSessionID,
             options: makeOptions(muteMusicWhileDictating: false),
@@ -73,6 +79,8 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
             sessionID: nextSessionID,
             options: makeOptions(muteMusicWhileDictating: true),
             runtimeMode: .finalize))
+        store.reset()
+        _ = store.handle(.startRequested(sessionID: nextSessionID, mode: .finalizeInsert))
 
         DispatchQueue.concurrentPerform(iterations: 2) { operationIndex in
             if operationIndex == 0 {
@@ -84,10 +92,28 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(store.context(for: nextSessionID)?.sessionID, nextSessionID)
         XCTAssertNil(store.context(for: previousSessionID))
+        XCTAssertEqual(store.snapshot().sessionID, nextSessionID)
+        XCTAssertEqual(store.activeAttempt?.sessionID, nextSessionID)
+    }
+
+    func testOwnerRejectsContextFromSessionThatWasNeverAdmitted() {
+        let owner = DictationSessionOwner()
+        let activeSessionID = UUID()
+        let staleAttempt = makeAttempt(
+            sessionID: UUID(),
+            options: makeOptions(muteMusicWhileDictating: false),
+            runtimeMode: .streaming)
+        _ = owner.handle(.startRequested(sessionID: activeSessionID, mode: .streamingInsert))
+
+        owner.install(ActiveDictationSessionContext(attempt: staleAttempt))
+
+        XCTAssertNil(owner.context(for: staleAttempt.sessionID))
+        XCTAssertNil(owner.activeAttempt)
+        XCTAssertEqual(owner.snapshot().sessionID, activeSessionID)
     }
 
     func testStartAdmissionAcceptsOnlyOneConcurrentRequest() {
-        let sessionState = SynchronizedSessionState()
+        let sessionState = DictationSessionOwner()
         let trace = LockedStartAdmissionTrace()
         let coordinator = makeStartAdmissionCoordinator(
             sessionState: sessionState,
@@ -115,7 +141,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
     }
 
     func testRejectedStartTransitionRollsBackAISessionWithoutPublishingStatus() {
-        let sessionState = SynchronizedSessionState()
+        let sessionState = DictationSessionOwner()
         let trace = LockedStartAdmissionTrace()
         let coordinator = makeStartAdmissionCoordinator(
             sessionState: sessionState,
@@ -581,7 +607,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
     }
 
     private func makeStartAdmissionCoordinator(
-        sessionState: SynchronizedSessionState,
+        sessionState: DictationSessionOwner,
         trace: LockedStartAdmissionTrace,
         applyStartRequested: @escaping @Sendable (UUID, SessionMode) -> SessionEventDisposition
     ) -> DictationSessionStartAdmissionCoordinator {

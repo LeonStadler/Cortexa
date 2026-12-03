@@ -27,7 +27,7 @@ struct DictationLiveTranscriptOperations: Sendable {
 /// separately protects the ordered task handle shared by callback and wait paths.
 final class DictationLiveTranscriptCoordinator: @unchecked Sendable {
     private let sessionLock: NSLock
-    private let sessionState: SynchronizedSessionState
+    private let sessionState: DictationSessionOwner
     private let insertionQueue: DictationTextInsertionQueue
     private let transcriptUpdates: LiveTranscriptUpdateCoordinator
     private let operations: DictationLiveTranscriptOperations
@@ -36,7 +36,7 @@ final class DictationLiveTranscriptCoordinator: @unchecked Sendable {
 
     init(
         sessionLock: NSLock,
-        sessionState: SynchronizedSessionState,
+        sessionState: DictationSessionOwner,
         insertionQueue: DictationTextInsertionQueue,
         transcriptUpdates: LiveTranscriptUpdateCoordinator,
         operations: DictationLiveTranscriptOperations

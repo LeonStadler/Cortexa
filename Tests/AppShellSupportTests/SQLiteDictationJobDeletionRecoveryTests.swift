@@ -5,6 +5,88 @@ import XCTest
 @testable import AppShellSupport
 
 final class SQLiteDictationJobDeletionRecoveryTests: XCTestCase {
+    func testProcessDeathDuringDeletionIsRecoveredIdempotently() throws {
+        for boundary in ["after-marker", "after-audio-removal"] {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("deletion-crash-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+
+            let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+            let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+            try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+
+            let targetJobID = UUID()
+            let unrelatedJobID = UUID()
+            let timestamp = Date(timeIntervalSince1970: 1_800_000_000)
+            let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+            for jobID in [targetJobID, unrelatedJobID] {
+                try repository.createJob(
+                    DictationJob(
+                        id: jobID,
+                        createdAt: timestamp,
+                        updatedAt: timestamp,
+                        state: .completed,
+                        activeResultRevisionID: nil))
+                try Data([1, 2, 3, 4]).write(
+                    to: audioDirectory.appendingPathComponent("\(jobID.uuidString).f32"))
+            }
+
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+            process.arguments = [
+                "xctest",
+                "-XCTest",
+                "AppShellSupportTests.SQLiteDictationJobDeletionRecoveryTests/testDeletionCrashChild",
+                Bundle(for: SQLiteDictationJobDeletionRecoveryTests.self).bundleURL.path
+            ]
+            var environment = ProcessInfo.processInfo.environment
+            environment["CORTEXA_TEST_DELETION_CRASH_ROOT"] = root.path
+            environment["CORTEXA_TEST_DELETION_CRASH_JOB"] = targetJobID.uuidString
+            environment["CORTEXA_TEST_DELETION_CRASH_BOUNDARY"] = boundary
+            process.environment = environment
+            let nullOutput = try FileHandle(forWritingTo: URL(fileURLWithPath: "/dev/null"))
+            defer { try? nullOutput.close() }
+            process.standardOutput = nullOutput
+            process.standardError = nullOutput
+            try process.run()
+            let timeout = DispatchWorkItem {
+                if process.isRunning { process.terminate() }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
+            process.waitUntilExit()
+            timeout.cancel()
+
+            XCTAssertEqual(process.terminationReason, .uncaughtSignal, "Boundary: \(boundary)")
+            XCTAssertEqual(process.terminationStatus, SIGKILL, "Boundary: \(boundary)")
+            XCTAssertTrue(
+                FileManager.default.fileExists(atPath: root.appendingPathComponent("deletion-crash-ready").path),
+                "The child must reach the requested deletion boundary before termination.")
+
+            let targetAudioURL = audioDirectory.appendingPathComponent("\(targetJobID.uuidString).f32")
+            if boundary == "after-marker" {
+                XCTAssertTrue(FileManager.default.fileExists(atPath: targetAudioURL.path))
+            } else {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: targetAudioURL.path))
+            }
+
+            let reopenedProvider = SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL)
+            let reopenedRepository = try reopenedProvider.openRepository()
+            XCTAssertEqual(try reopenedRepository.job(id: targetJobID).state, .deleting)
+
+            let artifacts = AudioJournalArtifactStore(directoryURL: audioDirectory)
+            let store = SQLiteDictationJobMaintenanceStore(
+                repositoryProvider: reopenedProvider,
+                audioArtifacts: artifacts,
+                historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root))
+            XCTAssertEqual(try store.cleanupPendingJobDeletions(), [targetJobID])
+            XCTAssertThrowsError(try reopenedRepository.job(id: targetJobID))
+            XCTAssertFalse(try artifacts.containsJournal(jobID: targetJobID))
+            XCTAssertEqual(try reopenedRepository.job(id: unrelatedJobID).state, .completed)
+            XCTAssertTrue(try artifacts.containsJournal(jobID: unrelatedJobID))
+            XCTAssertEqual(try store.cleanupPendingJobDeletions(), [])
+        }
+    }
+
     func testDiscardingActiveJobKeepsDeletionRetryableAfterAudioRemovalFailure() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("active-deletion-recovery-\(UUID().uuidString)", isDirectory: true)
@@ -141,6 +223,30 @@ final class SQLiteDictationJobDeletionRecoveryTests: XCTestCase {
                 salutationAdjustmentEnabled: false,
                 formatAdaptationEnabled: false),
             asrPrompt: nil)
+    }
+
+    func testDeletionCrashChild() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let rootPath = environment["CORTEXA_TEST_DELETION_CRASH_ROOT"],
+              let jobID = environment["CORTEXA_TEST_DELETION_CRASH_JOB"].flatMap(UUID.init(uuidString:)),
+              let boundary = environment["CORTEXA_TEST_DELETION_CRASH_BOUNDARY"]
+        else { return }
+
+        let root = URL(fileURLWithPath: rootPath, isDirectory: true)
+        let repository = try SQLiteDictationJobRepository(
+            databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root))
+        try repository.beginJobDeletion(id: jobID, updatedAt: Date())
+        if boundary == "after-audio-removal" {
+            try AudioJournalArtifactStore(
+                directoryURL: AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root))
+                .removeAudioJournal(jobID: jobID)
+        }
+
+        try Data("ready".utf8).write(
+            to: root.appendingPathComponent("deletion-crash-ready"),
+            options: .atomic)
+        kill(getpid(), SIGKILL)
+        XCTFail("The child should be terminated after the requested deletion boundary.")
     }
 }
 

@@ -403,14 +403,13 @@ final class DictationRuntime: @unchecked Sendable {
     private var activeAttemptID: UUID? { sessionJobStore.activeJobIdentity?.attemptID }
 
     private let audioProcessingCoordinator = DictationAudioProcessingCoordinator()
-    private let sessionState = SynchronizedSessionState()
-    private let sessionExecutionContextStore = ActiveDictationSessionContextStore()
+    private let sessionState = DictationSessionOwner()
     private var activeAttempt: EffectiveDictationAttempt? {
-        sessionExecutionContextStore.activeAttempt
+        sessionState.activeAttempt
     }
 
     private func executionContext(for sessionID: UUID) -> ActiveDictationSessionContext? {
-        sessionExecutionContextStore.context(for: sessionID)
+        sessionState.context(for: sessionID)
     }
 
     private let liveTextDeliveryCoordinatorStore = SynchronizedLazyValue<LiveTextDeliveryCoordinator>()
@@ -796,7 +795,7 @@ final class DictationRuntime: @unchecked Sendable {
                         return self.withSessionLock {
                             guard self.sessionState.snapshot().sessionID == sessionID else { return nil }
                             self.sessionState.reset()
-                            _ = self.sessionExecutionContextStore.clear(sessionID: sessionID)
+                            _ = self.sessionState.clear(sessionID: sessionID)
                             self.liveTextDeliveryCoordinator.reset()
                             let generation = self.liveInsertionLifecycleCoordinator
                                 .invalidateTranscriptUpdates()
@@ -1563,7 +1562,7 @@ final class DictationRuntime: @unchecked Sendable {
                 throw CancellationError()
             }
             let context = ActiveDictationSessionContext(attempt: attempt)
-            sessionExecutionContextStore.install(context)
+            sessionState.install(context)
             mediaPlaybackService.resetPausedPlayers()
             audioProcessingCoordinator.reset()
             liveInsertionLifecycleCoordinator.configureTranscriptUpdates(

@@ -13,7 +13,7 @@ final class DictationAudioIngestionCoordinator: @unchecked Sendable {
     private let captureCoordinator: AudioCaptureSessionCoordinator
     private let audioJournalStore: any DictationAudioJournalControlling
     private let audioProcessingCoordinator: DictationAudioProcessingCoordinator
-    private let sessionState: SynchronizedSessionState
+    private let sessionState: DictationSessionOwner
     private let audioConfigurationProvider: AudioConfigurationProvider
     private let engineProvider: EngineProvider
     private let sessionEventHandler: SessionEventHandler
@@ -23,7 +23,7 @@ final class DictationAudioIngestionCoordinator: @unchecked Sendable {
         captureCoordinator: AudioCaptureSessionCoordinator,
         audioJournalStore: any DictationAudioJournalControlling,
         audioProcessingCoordinator: DictationAudioProcessingCoordinator,
-        sessionState: SynchronizedSessionState,
+        sessionState: DictationSessionOwner,
         audioConfigurationProvider: @escaping AudioConfigurationProvider,
         engineProvider: @escaping EngineProvider,
         sessionEventHandler: @escaping SessionEventHandler,

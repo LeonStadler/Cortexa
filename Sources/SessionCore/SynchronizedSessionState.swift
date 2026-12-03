@@ -54,7 +54,7 @@ public final class SynchronizedSessionState: @unchecked Sendable {
             case .abortableSession:
                 guard snapshot.state.isAbortable else { return nil }
             }
-            let token = SessionAbortAdmissionToken(sessionID: sessionID, reservationID: UUID())
+            let token = SessionAbortAdmissionToken(sessionID: sessionID)
             abortAdmission = token
             return token
         }
@@ -123,8 +123,8 @@ public struct SessionAbortAdmissionToken: Equatable, Sendable {
     public let sessionID: UUID
     private let reservationID: UUID
 
-    fileprivate init(sessionID: UUID, reservationID: UUID) {
+    public init(sessionID: UUID) {
         self.sessionID = sessionID
-        self.reservationID = reservationID
+        self.reservationID = UUID()
     }
 }
