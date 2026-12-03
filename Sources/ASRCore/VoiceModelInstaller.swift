@@ -456,6 +456,7 @@ enum NemoSpeechRuntimeManager {
     }
 
     static func status(fileManager: FileManager) -> NemoSpeechRuntimeStatus {
+        #if os(macOS)
         let managed = managedDirectory(fileManager: fileManager)
         if let cli = validatedManagedCLI(in: managed, fileManager: fileManager), runtimeVersion(cli) == version {
             return NemoSpeechRuntimeStatus(cliURL: cli, version: version, isManaged: true, diagnostic: nil)
@@ -476,9 +477,18 @@ enum NemoSpeechRuntimeManager {
             diagnostic = "NeMo-Speech \(version) runtime not found; supported managed download: macOS Apple Silicon Metal."
         }
         return NemoSpeechRuntimeStatus(cliURL: nil, version: nil, isManaged: false, diagnostic: diagnostic)
+        #else
+        _ = fileManager
+        return NemoSpeechRuntimeStatus(
+            cliURL: nil,
+            version: nil,
+            isManaged: false,
+            diagnostic: "NeMo-Speech command-line runtime is available on macOS only.")
+        #endif
     }
 
     static func install(fileManager: FileManager, progressHandler: (@Sendable (VoiceModelInstallProgress) -> Void)?) async throws -> URL {
+        #if os(macOS)
         if let cli = status(fileManager: fileManager).cliURL { return cli }
         guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 14, isAppleSilicon else {
             throw VoiceModelInstallerError.runtimeInstallFailed("No validated NeMo-Speech release is available for this platform.")
@@ -534,6 +544,11 @@ enum NemoSpeechRuntimeManager {
             if fileManager.fileExists(atPath: staging.path) { try? fileManager.removeItem(at: staging) }
             throw error
         }
+        #else
+        _ = fileManager
+        _ = progressHandler
+        throw VoiceModelInstallerError.runtimeInstallFailed("NeMo-Speech command-line runtime can only be installed on macOS.")
+        #endif
     }
 
     private static func commit(staging: URL, to destination: URL, fileManager: FileManager) throws {
@@ -617,15 +632,21 @@ enum NemoSpeechRuntimeManager {
     }
 
     private static func runtimeVersion(_ cli: URL) -> String? {
+        #if os(macOS)
         guard let output = try? run(cli.path, ["--version"]) else { return nil }
         guard let token = output.split(whereSeparator: { $0.isWhitespace }).last else { return nil }
         return token.trimmingCharacters(in: CharacterSet(charactersIn: "v"))
+        #else
+        _ = cli
+        return nil
+        #endif
     }
 
     static func safeArchivePath(_ entry: Substring) -> Bool {
         !entry.hasPrefix("/") && !entry.split(separator: "/").contains("..")
     }
 
+#if os(macOS)
     private static func run(_ executable: String, _ arguments: [String]) throws -> String {
         let process = Process(); process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
         let output = Pipe(); let errors = Pipe(); process.standardOutput = output; process.standardError = errors
@@ -635,6 +656,7 @@ enum NemoSpeechRuntimeManager {
         guard process.terminationStatus == 0 else { throw VoiceModelInstallerError.runtimeInstallFailed(String(data: errorData, encoding: .utf8) ?? "Runtime command failed.") }
         return String(data: outData, encoding: .utf8) ?? ""
     }
+#endif
 }
 
 extension VoiceModelInstaller {
