@@ -205,17 +205,16 @@ enum WhisperCLIExecutor {
 
 #if os(macOS)
 private final class ProcessPipeReader: @unchecked Sendable {
+    private static let maximumCapturedBytes = 65_536
     private let lock = NSLock()
     private let completion = DispatchSemaphore(value: 0)
+    private let handle: FileHandle
     private var data = Data()
 
     init(handle: FileHandle) {
-        DispatchQueue.global(qos: .utility).async { [self] in
-            let capturedData = handle.readDataToEndOfFile()
-            lock.lock()
-            data = capturedData
-            lock.unlock()
-            completion.signal()
+        self.handle = handle
+        handle.readabilityHandler = { [weak self] readableHandle in
+            self?.consumeAvailableData(from: readableHandle)
         }
     }
 
@@ -224,6 +223,28 @@ private final class ProcessPipeReader: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return data
+    }
+
+    private func consumeAvailableData(from handle: FileHandle) {
+        let chunk = handle.availableData
+        lock.lock()
+        guard !chunk.isEmpty else {
+            self.handle.readabilityHandler = nil
+            lock.unlock()
+            completion.signal()
+            return
+        }
+
+        if chunk.count >= Self.maximumCapturedBytes {
+            data = Data(chunk.suffix(Self.maximumCapturedBytes))
+        } else {
+            let overflow = max(0, data.count + chunk.count - Self.maximumCapturedBytes)
+            if overflow > 0 {
+                data.removeFirst(overflow)
+            }
+            data.append(chunk)
+        }
+        lock.unlock()
     }
 }
 #endif
