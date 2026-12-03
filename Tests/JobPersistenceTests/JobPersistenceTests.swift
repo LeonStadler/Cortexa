@@ -74,6 +74,28 @@ final class JobPersistenceTests: XCTestCase {
             revisionID: pending.id, status: .pending, failureDetail: nil, updatedAt: now))
     }
 
+    func testPendingDeliveryStatusSurvivesRepositoryReopenAsUncertain() throws {
+        let url = try temporaryDatabaseURL()
+        let repository = try SQLiteDictationJobRepository(databaseURL: url)
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        try repository.createJobAndAttempt(job: job, attempt: attempt)
+        let pending = try repository.appendPendingDeliveryResultRevision(
+            jobID: job.id,
+            attemptID: attempt.id,
+            transcript: "possibly delivered transcript",
+            createdAt: Date())
+
+        let reopenedRepository = try SQLiteDictationJobRepository(databaseURL: url)
+        let reopenedRevision = try XCTUnwrap(reopenedRepository.resultRevisions(jobID: job.id).first)
+        let reopenedHistory = try XCTUnwrap(reopenedRepository.listActiveHistoryResults().first)
+
+        XCTAssertEqual(reopenedRevision.id, pending.id)
+        XCTAssertEqual(reopenedRevision.deliveryStatus, .pending)
+        XCTAssertEqual(reopenedHistory.deliveryStatus, .pending)
+        XCTAssertEqual(reopenedHistory.transcript, "possibly delivered transcript")
+    }
+
     func testExistingAppendAndLegacyImportExposeExpectedDeliveryStatuses() throws {
         let url = try temporaryDatabaseURL()
         let repository = try SQLiteDictationJobRepository(databaseURL: url)
