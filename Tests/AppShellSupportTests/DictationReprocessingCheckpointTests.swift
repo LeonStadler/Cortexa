@@ -347,6 +347,21 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         XCTAssertTrue(reason.contains("provider removed the model"))
     }
 
+    func testReprocessingReportsSavedAIModelMissingFromCatalogAndKeepsText() async throws {
+        let (tracker, provider) = try await runTextReprocessingWithAI(
+            snapshot: makeAISnapshot(providerID: "saved-provider", modelID: "saved-provider::model"),
+            provider: CountingAIProvider(id: "saved-provider", model: nil))
+
+        XCTAssertEqual(tracker.publishedTranscript, "Saved source text")
+        XCTAssertEqual(provider.callCount, 0)
+        guard case .failedFallback(let text, let modelID, let reason)? = tracker.processingOutcome else {
+            return XCTFail("Expected a visible AI fallback outcome for the missing saved model.")
+        }
+        XCTAssertEqual(text, "Saved source text")
+        XCTAssertEqual(modelID, "saved-provider::model")
+        XCTAssertTrue(reason.contains("not available in the configured provider catalog"))
+    }
+
     private func runTextReprocessingWithAI(
         snapshot: DictationConfigurationSnapshot,
         provider: CountingAIProvider
@@ -531,7 +546,7 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
     private final class CountingAIProvider: AITextProcessingProviding, @unchecked Sendable {
         let providerID: String
         let providerKind: AIProviderKind = .remoteAPI
-        private let model: AIModelDescriptor
+        private let model: AIModelDescriptor?
         private let lock = NSLock()
         private var storedCallCount = 0
 
@@ -541,12 +556,12 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
             return storedCallCount
         }
 
-        init(id: String, model: AIModelDescriptor) {
+        init(id: String, model: AIModelDescriptor?) {
             providerID = id
             self.model = model
         }
 
-        func models() -> [AIModelDescriptor] { [model] }
+        func models() -> [AIModelDescriptor] { model.map { [$0] } ?? [] }
 
         func process(_ request: AIProcessingRequest, model: AIModelDescriptor) async throws -> String {
             recordCall()
