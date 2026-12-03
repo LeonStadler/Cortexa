@@ -204,7 +204,7 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
         }
 
         let finalConfig = snapshot.1.finalizationConfiguration()
-        let final = try transcribe(
+        let final = try await transcribeAsync(
             samples: snapshot.0,
             config: finalConfig,
             modelPath: snapshot.2,
@@ -294,7 +294,7 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             throw NSError(domain: "WhisperCppEngine", code: 2001, userInfo: [NSLocalizedDescriptionKey: "Audio file does not exist"]) 
         }
 
-        let transcript = try transcribeWavFile(
+        let transcript = try await transcribeWavFileAsync(
             wavURL: url,
             config: snapshot.0,
             modelPath: snapshot.1,
@@ -362,6 +362,27 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
         return try transcribeWavFile(wavURL: wavURL, config: config, modelPath: modelPath, cliPath: cliPath)
     }
 
+    private func transcribeAsync(
+        samples: [Float],
+        config: ASRConfig,
+        modelPath: URL,
+        cliPath: URL
+    ) async throws -> FinalTranscript {
+        let tempDir = try makeTempDirectory(prefix: "wispr_stream")
+        let wavURL = tempDir.appendingPathComponent("input.wav")
+        try WAVWriter.writePCMFloat32Mono16k(samples, to: wavURL)
+
+        defer {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        return try await transcribeWavFileAsync(
+            wavURL: wavURL,
+            config: config,
+            modelPath: modelPath,
+            cliPath: cliPath)
+    }
+
     private func transcribeWavFile(wavURL: URL, config: ASRConfig, modelPath: URL, cliPath: URL) throws -> FinalTranscript {
         let tempDir = try makeTempDirectory(prefix: "wispr_decode")
         let outputBase = tempDir.appendingPathComponent("result")
@@ -392,6 +413,46 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
 
         guard FileManager.default.fileExists(atPath: jsonURL.path) else {
             throw NSError(domain: "WhisperCppEngine", code: 3001, userInfo: [NSLocalizedDescriptionKey: "whisper-cli produced no JSON output"]) 
+        }
+
+        return try WhisperCLIParser.parseResult(at: jsonURL)
+    }
+
+    private func transcribeWavFileAsync(
+        wavURL: URL,
+        config: ASRConfig,
+        modelPath: URL,
+        cliPath: URL
+    ) async throws -> FinalTranscript {
+        let tempDir = try makeTempDirectory(prefix: "wispr_decode")
+        let outputBase = tempDir.appendingPathComponent("result")
+
+        defer {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let threads = max(1, config.threadCount > 0 ? config.threadCount : ProcessInfo.processInfo.activeProcessorCount - 1)
+        let beam = max(1, config.beamSize)
+
+        emitDebug("engine.transcribeWav model=\(modelPath.lastPathComponent) wav=\(wavURL.lastPathComponent) threads=\(threads) beam=\(beam) translation=\(config.translationMode.rawValue)")
+
+        let jsonURL = try await WhisperCLIExecutor.runAsync(
+            cliPath: cliPath,
+            modelPath: modelPath,
+            inputWav: wavURL,
+            languageHint: config.languageHint,
+            initialPrompt: config.initialPrompt,
+            translationMode: config.translationMode,
+            threads: threads,
+            beamSize: beam,
+            outputBase: outputBase,
+            timeout: 90,
+            debugLog: { [weak self] message in
+                self?.emitDebug(message)
+            })
+
+        guard FileManager.default.fileExists(atPath: jsonURL.path) else {
+            throw NSError(domain: "WhisperCppEngine", code: 3001, userInfo: [NSLocalizedDescriptionKey: "whisper-cli produced no JSON output"])
         }
 
         return try WhisperCLIParser.parseResult(at: jsonURL)

@@ -4,6 +4,11 @@ import Darwin
 #endif
 
 enum WhisperCLIExecutor {
+    private static let processExecutionQueue = DispatchQueue(
+        label: "cortexa.asr.whisper-process",
+        qos: .userInitiated,
+        attributes: .concurrent)
+
     static func resolveCLIPath(explicitPath: URL?, modelPath: URL) -> URL? {
         #if os(macOS)
         if let explicitPath, FileManager.default.isExecutableFile(atPath: explicitPath.path) {
@@ -144,6 +149,41 @@ enum WhisperCLIExecutor {
         _ = outputBase
         throw NSError(domain: "WhisperCLIExecutor", code: 9001, userInfo: [NSLocalizedDescriptionKey: "whisper-cli execution is only available on macOS"]) 
         #endif
+    }
+
+    static func runAsync(
+        cliPath: URL,
+        modelPath: URL,
+        inputWav: URL,
+        languageHint: String?,
+        initialPrompt: String?,
+        translationMode: ASRTranslationMode,
+        threads: Int,
+        beamSize: Int,
+        outputBase: URL,
+        timeout: TimeInterval,
+        debugLog: ((String) -> Void)?
+    ) async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            processExecutionQueue.async {
+                do {
+                    continuation.resume(returning: try run(
+                        cliPath: cliPath,
+                        modelPath: modelPath,
+                        inputWav: inputWav,
+                        languageHint: languageHint,
+                        initialPrompt: initialPrompt,
+                        translationMode: translationMode,
+                        threads: threads,
+                        beamSize: beamSize,
+                        outputBase: outputBase,
+                        timeout: timeout,
+                        debugLog: debugLog))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 
     static func buildArguments(

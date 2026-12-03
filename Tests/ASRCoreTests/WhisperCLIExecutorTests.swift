@@ -121,7 +121,7 @@ final class WhisperCLIExecutorTests: XCTestCase {
         XCTAssertEqual(resolved, explicitCLI)
     }
 
-    func testRunDrainsLargeStandardOutputAndErrorWhileProcessRuns() throws {
+    func testRunAsyncDrainsLargeStandardOutputAndErrorWhileProcessRuns() async throws {
         #if os(macOS)
         let fileManager = FileManager.default
         let root = fileManager.temporaryDirectory
@@ -134,7 +134,7 @@ final class WhisperCLIExecutorTests: XCTestCase {
             .write(to: cli)
         try fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: cli.path)
 
-        let resultURL = try WhisperCLIExecutor.run(
+        let resultURL = try await WhisperCLIExecutor.runAsync(
             cliPath: cli,
             modelPath: root.appendingPathComponent("model.bin"),
             inputWav: root.appendingPathComponent("input.wav"),
