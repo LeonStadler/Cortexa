@@ -6,6 +6,52 @@
 
     @MainActor
     final class SpeechModelControllerTests: XCTestCase {
+        func testSelectionSettingsOwnerPersistsLanguageModelAndOverrides() throws {
+            let suiteName = "SpeechModelControllerTests.selection-\(UUID().uuidString)"
+            let userDefaults = UserDefaults(suiteName: suiteName)!
+            defer { userDefaults.removePersistentDomain(forName: suiteName) }
+            let selectedModel = LocalVoiceModelCatalog.model(id: "whisper.nano")!
+            let baseModel = LocalVoiceModelCatalog.model(id: LocalVoiceModelCatalog.defaultModelID)!
+            let controller = SpeechModelController(
+                voiceModelInstaller: VoiceModelInstaller(),
+                removalOperations: SpeechModelRemovalOperations(
+                    removeWhisperModel: { _ in },
+                    removeNativeModel: { _ in },
+                    refreshInstalledFileNames: { [baseModel.localFileName!, selectedModel.localFileName!] }),
+                initialSelectionSettings: SpeechModelSelectionSettingsSnapshot(
+                    selectedLanguage: .german,
+                    selectedVoiceProviderID: "provider-before-selection",
+                    selectedVoiceModelID: baseModel.id,
+                    voiceLanguageOverrides: []),
+                preferencesStore: MacAppPreferencesStore(userDefaults: userDefaults),
+                initialState: SpeechModelControllerInitialState(
+                    voiceProviders: LocalVoiceModelCatalog.availableProviders(),
+                    voiceModels: LocalVoiceModelCatalog.availableModels(includeParakeet: true),
+                    installedVoiceModelFileNames: [baseModel.localFileName!, selectedModel.localFileName!],
+                    voiceModelOperationStates: [:]),
+                appendDiagnostic: { _ in })
+
+            controller.setSelectedLanguage(.english)
+            controller.setSelectedVoiceModel(selectedModel)
+            controller.setVoiceLanguageOverrides([
+                VoiceLanguageOverride(languageCode: "de", modelID: selectedModel.id)
+            ])
+
+            XCTAssertEqual(
+                userDefaults.string(forKey: MacAppPreferencesStore.Keys.selectedLanguage),
+                DictationLanguage.english.rawValue)
+            XCTAssertEqual(
+                userDefaults.string(forKey: MacAppPreferencesStore.Keys.selectedVoiceProviderID),
+                selectedModel.providerID)
+            XCTAssertEqual(
+                userDefaults.string(forKey: MacAppPreferencesStore.Keys.selectedVoiceModelID),
+                selectedModel.id)
+            let savedOverrides = try? JSONDecoder().decode(
+                [VoiceLanguageOverride].self,
+                from: XCTUnwrap(userDefaults.data(forKey: MacAppPreferencesStore.Keys.voiceLanguageOverrides)))
+            XCTAssertEqual(savedOverrides, [VoiceLanguageOverride(languageCode: "de", modelID: selectedModel.id)])
+        }
+
         func testNativeEnglishSelectionPreservesIncompatibleLanguageForExplicitChoice() {
             let phonon = LocalVoiceModelCatalog.model(id: "fermion.phonon2", includeParakeet: true)!
             let state = SpeechModelControllerState(
@@ -20,8 +66,8 @@
                 voiceModelOperationStates: [:])
             let controller = makeController(state: state)
             controller.sanitizeSpeechModelSelections()
-            XCTAssertEqual(state.selectedLanguage, .german)
-            XCTAssertEqual(state.selectedVoiceModelID, phonon.id)
+            XCTAssertEqual(controller.selectionSettings.selectedLanguage, .german)
+            XCTAssertEqual(controller.selectionSettings.selectedVoiceModelID, phonon.id)
             XCTAssertFalse(controller.canUseVoiceModel(phonon, for: .german))
             XCTAssertTrue(controller.canUseVoiceModel(phonon, for: .english))
         }
@@ -39,10 +85,11 @@
                 installedVoiceModelFileNames: [phonon.localFileName!],
                 voiceModelOperationStates: [:])
 
-            makeController(state: state).setSelectedVoiceModel(phonon)
+            let controller = makeController(state: state)
+            controller.setSelectedVoiceModel(phonon)
 
-            XCTAssertEqual(state.selectedVoiceModelID, phonon.id)
-            XCTAssertEqual(state.selectedLanguage, .english)
+            XCTAssertEqual(controller.selectionSettings.selectedVoiceModelID, phonon.id)
+            XCTAssertEqual(controller.selectionSettings.selectedLanguage, .english)
         }
 
         func testVoiceModelOperationProgressPublishesOnlyMeaningfulDownloadUpdates() {
@@ -113,11 +160,11 @@
 
             controller.sanitizeSpeechModelSelections()
 
-            XCTAssertEqual(state.selectedVoiceProviderID, LocalVoiceModelCatalog.defaultProviderID)
-            XCTAssertEqual(state.selectedVoiceModelID, LocalVoiceModelCatalog.defaultModelID)
-            XCTAssertEqual(state.selectedLanguage, .german)
+            XCTAssertEqual(controller.selectionSettings.selectedVoiceProviderID, LocalVoiceModelCatalog.defaultProviderID)
+            XCTAssertEqual(controller.selectionSettings.selectedVoiceModelID, LocalVoiceModelCatalog.defaultModelID)
+            XCTAssertEqual(controller.selectionSettings.selectedLanguage, .german)
             XCTAssertEqual(state.translationOutputMode, .english)
-            XCTAssertTrue(state.voiceLanguageOverrides.isEmpty)
+            XCTAssertTrue(controller.selectionSettings.voiceLanguageOverrides.isEmpty)
             XCTAssertFalse(controller.voiceProviders.isEmpty)
             XCTAssertFalse(controller.voiceModels.isEmpty)
         }
@@ -140,7 +187,7 @@
             controller.assignSelectedVoiceModelToCurrentLanguage()
 
             XCTAssertEqual(
-                state.voiceLanguageOverrides,
+                controller.selectionSettings.voiceLanguageOverrides,
                 [
                     VoiceLanguageOverride(
                         languageCode: "de", modelID: LocalVoiceModelCatalog.defaultModelID)
@@ -171,7 +218,7 @@
             controller.clearSelectedLanguageVoiceOverride()
 
             XCTAssertEqual(
-                state.voiceLanguageOverrides,
+                controller.selectionSettings.voiceLanguageOverrides,
                 [VoiceLanguageOverride(languageCode: "en", modelID: "whisper.standard.en")]
             )
         }
@@ -231,7 +278,7 @@
 
             controller.sanitizeSpeechModelSelections()
 
-            XCTAssertEqual(state.selectedLanguage, .english)
+            XCTAssertEqual(controller.selectionSettings.selectedLanguage, .english)
         }
 
         func testSanitizeKeepsGermanWhenEnglishGlobalModelHasGermanOverride() {
@@ -251,10 +298,11 @@
                 voiceModelOperationStates: [:]
             )
 
-            makeController(state: state).sanitizeSpeechModelSelections()
+            let controller = makeController(state: state)
+            controller.sanitizeSpeechModelSelections()
 
-            XCTAssertEqual(state.selectedLanguage, .german)
-            XCTAssertEqual(state.voiceLanguageOverrides.first?.modelID, germanModel.id)
+            XCTAssertEqual(controller.selectionSettings.selectedLanguage, .german)
+            XCTAssertEqual(controller.selectionSettings.voiceLanguageOverrides.first?.modelID, germanModel.id)
         }
 
         func testLanguageOptionsAndTranslationCapabilityFollowSelectedModel() {
@@ -355,7 +403,7 @@
             await removalTask.value
 
             XCTAssertEqual(controller.installedVoiceModelFileNames, ["ggml-base.bin"])
-            XCTAssertTrue(state.voiceLanguageOverrides.isEmpty)
+            XCTAssertTrue(controller.selectionSettings.voiceLanguageOverrides.isEmpty)
             XCTAssertNil(controller.voiceModelOperationStore.states[proModel.id])
             XCTAssertTrue(state.diagnostics.contains("Speech-Modell \(proModel.displayName) wurde entfernt."))
         }
@@ -377,7 +425,7 @@
 
             XCTAssertEqual(refreshCount, 2)
             XCTAssertFalse(controller.isVoiceModelInstalled(proModel))
-            XCTAssertTrue(state.voiceLanguageOverrides.isEmpty)
+            XCTAssertTrue(controller.selectionSettings.voiceLanguageOverrides.isEmpty)
             XCTAssertNil(controller.voiceModelOperationStore.states[proModel.id])
             XCTAssertTrue(state.diagnostics.contains {
                 $0.contains("Speech-Modell \(proModel.displayName) wurde entfernt")
@@ -569,7 +617,7 @@
 
             XCTAssertEqual(refreshCount, 2)
             XCTAssertTrue(controller.isVoiceModelInstalled(selectedModel))
-            XCTAssertEqual(state.selectedVoiceModelID, selectedModel.id)
+            XCTAssertEqual(controller.selectionSettings.selectedVoiceModelID, selectedModel.id)
             XCTAssertNil(controller.voiceModelOperationStore.states[selectedModel.id])
             XCTAssertTrue(state.diagnostics.contains {
                 $0.contains("Speech-Modell \(selectedModel.displayName) konnte nicht entfernt werden")
@@ -606,10 +654,10 @@
 
             await controller.removeVoiceModel(selectedModel)
 
-            XCTAssertEqual(state.selectedVoiceProviderID, selectedModel.providerID)
-            XCTAssertEqual(state.selectedVoiceModelID, selectedModel.id)
-            XCTAssertEqual(state.selectedLanguage, .english)
-            XCTAssertEqual(state.voiceLanguageOverrides, priorOverrides)
+            XCTAssertEqual(controller.selectionSettings.selectedVoiceProviderID, selectedModel.providerID)
+            XCTAssertEqual(controller.selectionSettings.selectedVoiceModelID, selectedModel.id)
+            XCTAssertEqual(controller.selectionSettings.selectedLanguage, .english)
+            XCTAssertEqual(controller.selectionSettings.voiceLanguageOverrides, priorOverrides)
             XCTAssertTrue(controller.isVoiceModelInstalled(selectedModel))
             XCTAssertNil(controller.voiceModelOperationStore.states[selectedModel.id])
         }
@@ -647,17 +695,13 @@
             let removalTask = Task { await controller.removeVoiceModel(selectedModel) }
             while !removalStarted { await Task.yield() }
 
-            let modelBeforeUserChange = state.selectedVoiceModelID
             controller.setSelectedVoiceModel(userSelectedModel)
-            controller.recordVoiceSelectionChange(
-                from: modelBeforeUserChange,
-                to: state.selectedVoiceModelID)
             await gate.release()
             await removalTask.value
 
-            XCTAssertEqual(state.selectedVoiceModelID, userSelectedModel.id)
-            XCTAssertEqual(state.selectedVoiceProviderID, userSelectedModel.providerID)
-            XCTAssertEqual(state.selectedLanguage, .english)
+            XCTAssertEqual(controller.selectionSettings.selectedVoiceModelID, userSelectedModel.id)
+            XCTAssertEqual(controller.selectionSettings.selectedVoiceProviderID, userSelectedModel.providerID)
+            XCTAssertEqual(controller.selectionSettings.selectedLanguage, .english)
             XCTAssertTrue(controller.isVoiceModelInstalled(selectedModel))
             XCTAssertNil(controller.voiceModelOperationStore.states[selectedModel.id])
         }
@@ -675,7 +719,7 @@
 
             XCTAssertEqual(controller.installedVoiceModelFileNames, ["ggml-base.bin"])
             XCTAssertFalse(controller.isVoiceModelInstalled(proModel))
-            XCTAssertEqual(state.selectedVoiceModelID, LocalVoiceModelCatalog.defaultModelID)
+            XCTAssertEqual(controller.selectionSettings.selectedVoiceModelID, LocalVoiceModelCatalog.defaultModelID)
             XCTAssertNil(controller.voiceModelOperationStore.states[proModel.id])
             XCTAssertTrue(state.diagnostics.contains {
                 $0.contains("Speech-Modell \(proModel.displayName) konnte nicht entfernt werden")
@@ -697,14 +741,13 @@
             SpeechModelController(
                 voiceModelInstaller: VoiceModelInstaller(),
                 removalOperations: removalOperations,
-                currentSelectedLanguage: { state.selectedLanguage },
-                setSelectedLanguage: { state.selectedLanguage = $0 },
-                currentSelectedVoiceProviderID: { state.selectedVoiceProviderID },
-                setSelectedVoiceProviderID: { state.selectedVoiceProviderID = $0 },
-                currentSelectedVoiceModelID: { state.selectedVoiceModelID },
-                setSelectedVoiceModelID: { state.selectedVoiceModelID = $0 },
-                currentVoiceLanguageOverrides: { state.voiceLanguageOverrides },
-                setVoiceLanguageOverrides: { state.voiceLanguageOverrides = $0 },
+                initialSelectionSettings: SpeechModelSelectionSettingsSnapshot(
+                    selectedLanguage: state.selectedLanguage,
+                    selectedVoiceProviderID: state.selectedVoiceProviderID,
+                    selectedVoiceModelID: state.selectedVoiceModelID,
+                    voiceLanguageOverrides: state.voiceLanguageOverrides),
+                preferencesStore: MacAppPreferencesStore(userDefaults: UserDefaults(
+                    suiteName: "SpeechModelControllerTests.\(UUID().uuidString)")!),
                 initialState: SpeechModelControllerInitialState(
                     voiceProviders: state.voiceProviders,
                     voiceModels: state.voiceModels,

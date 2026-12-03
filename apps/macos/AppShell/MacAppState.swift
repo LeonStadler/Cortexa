@@ -23,12 +23,9 @@ final class MacAppState: ObservableObject {
         }
     }
 
-    @Published var selectedLanguage: DictationLanguage {
-        didSet {
-            speechModelController.recordVoiceSelectionChange(from: oldValue, to: selectedLanguage)
-            preferencesStore.save(selectedLanguage.rawValue, forKey: MacAppPreferencesStore.Keys.selectedLanguage)
-            sanitizeSpeechModelSelections()
-        }
+    var selectedLanguage: DictationLanguage {
+        get { speechModelController.selectionSettings.selectedLanguage }
+        set { speechModelController.setSelectedLanguage(newValue) }
     }
 
     @Published var translationOutputMode: TranslationOutputMode {
@@ -59,28 +56,19 @@ final class MacAppState: ObservableObject {
         }
     }
 
-    @Published var selectedVoiceProviderID: String {
-        didSet {
-            speechModelController.recordVoiceSelectionChange(from: oldValue, to: selectedVoiceProviderID)
-            preferencesStore.save(
-                selectedVoiceProviderID, forKey: MacAppPreferencesStore.Keys.selectedVoiceProviderID)
-            sanitizeSpeechModelSelections()
-        }
+    var selectedVoiceProviderID: String {
+        get { speechModelController.selectionSettings.selectedVoiceProviderID }
+        set { speechModelController.setSelectedVoiceProviderID(newValue) }
     }
 
-    @Published var selectedVoiceModelID: String {
-        didSet {
-            speechModelController.recordVoiceSelectionChange(from: oldValue, to: selectedVoiceModelID)
-            preferencesStore.save(selectedVoiceModelID, forKey: MacAppPreferencesStore.Keys.selectedVoiceModelID)
-            sanitizeSpeechModelSelections()
-        }
+    var selectedVoiceModelID: String {
+        get { speechModelController.selectionSettings.selectedVoiceModelID }
+        set { speechModelController.setSelectedVoiceModelID(newValue) }
     }
 
-    @Published var voiceLanguageOverrides: [VoiceLanguageOverride] {
-        didSet {
-            speechModelController.recordVoiceSelectionChange(from: oldValue, to: voiceLanguageOverrides)
-            persistVoiceLanguageOverrides()
-        }
+    var voiceLanguageOverrides: [VoiceLanguageOverride] {
+        get { speechModelController.selectionSettings.voiceLanguageOverrides }
+        set { speechModelController.setVoiceLanguageOverrides(newValue) }
     }
 
     var selectedHotkey: HotkeyBinding {
@@ -322,6 +310,7 @@ final class MacAppState: ObservableObject {
     @Published var isSessionActive: Bool = false
 
     private let preferencesStore: MacAppPreferencesStore
+    private let initialSpeechModelSelection: SpeechModelSelectionSettingsSnapshot
     private let initialDebugModeEnabled: Bool
     let hotkeySettingsController: HotkeySettingsController
     let audioProcessingSettingsController: AudioProcessingSettingsController
@@ -685,30 +674,8 @@ final class MacAppState: ObservableObject {
             refreshInstalledFileNames: { [voiceModelInstaller] in
                 try await voiceModelInstaller.installedVoiceModelFileNames()
             }),
-        currentSelectedLanguage: { [weak self] in
-            self?.selectedLanguage ?? .german
-        },
-        setSelectedLanguage: { [weak self] language in
-            self?.selectedLanguage = language
-        },
-        currentSelectedVoiceProviderID: { [weak self] in
-            self?.selectedVoiceProviderID ?? LocalVoiceModelCatalog.defaultProviderID
-        },
-        setSelectedVoiceProviderID: { [weak self] providerID in
-            self?.selectedVoiceProviderID = providerID
-        },
-        currentSelectedVoiceModelID: { [weak self] in
-            self?.selectedVoiceModelID ?? LocalVoiceModelCatalog.defaultModelID
-        },
-        setSelectedVoiceModelID: { [weak self] modelID in
-            self?.selectedVoiceModelID = modelID
-        },
-        currentVoiceLanguageOverrides: { [weak self] in
-            self?.voiceLanguageOverrides ?? []
-        },
-        setVoiceLanguageOverrides: { [weak self] overrides in
-            self?.voiceLanguageOverrides = overrides
-        },
+        initialSelectionSettings: initialSpeechModelSelection,
+        preferencesStore: preferencesStore,
         initialState: .empty(),
         appendDiagnostic: { [weak self] line in
             self?.appendDiagnostic(line)
@@ -788,6 +755,11 @@ final class MacAppState: ObservableObject {
 
         let preferences = resolvedPreferencesStore.loadInitialState(
             currentLaunchOnLoginEnabled: Self.currentLaunchOnLoginEnabled())
+        self.initialSpeechModelSelection = SpeechModelSelectionSettingsSnapshot(
+            selectedLanguage: preferences.selectedLanguage,
+            selectedVoiceProviderID: preferences.selectedVoiceProviderID,
+            selectedVoiceModelID: preferences.selectedVoiceModelID,
+            voiceLanguageOverrides: preferences.voiceLanguageOverrides)
         self.initialDebugModeEnabled = preferences.debugModeEnabled
         self.menuBarPresentationSettingsController = MenuBarPresentationSettingsController(
             initialSettings: MenuBarPresentationSettingsSnapshot(
@@ -828,13 +800,9 @@ final class MacAppState: ObservableObject {
         )
 
         self.streamingEnabled = preferences.streamingEnabled
-        self.selectedLanguage = preferences.selectedLanguage
         self.translationOutputMode = preferences.translationOutputMode
         self.performanceProfile = preferences.performanceProfile
         self.autoResolveVoiceModelConflicts = preferences.autoResolveVoiceModelConflicts
-        self.selectedVoiceProviderID = preferences.selectedVoiceProviderID
-        self.selectedVoiceModelID = preferences.selectedVoiceModelID
-        self.voiceLanguageOverrides = preferences.voiceLanguageOverrides
         self.voiceModelActiveDuration = preferences.voiceModelActiveDuration
         self.soundEffectsEnabled = preferences.soundEffectsEnabled
         self.soundEffectsVolume = preferences.soundEffectsVolume
@@ -1227,10 +1195,6 @@ final class MacAppState: ObservableObject {
             selectedModelRuntime: selectedVoiceModel?.runtime,
             onboardingIsComplete: onboardingStore.isComplete
         )
-    }
-
-    private func persistVoiceLanguageOverrides() {
-        preferencesStore.saveVoiceLanguageOverrides(voiceLanguageOverrides)
     }
 
     private func rebuildAIProcessingStack(reason: String) {

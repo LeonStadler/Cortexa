@@ -17,6 +17,13 @@ struct SpeechModelControllerInitialState {
     }
 }
 
+struct SpeechModelSelectionSettingsSnapshot: Equatable {
+    var selectedLanguage: DictationLanguage
+    var selectedVoiceProviderID: String
+    var selectedVoiceModelID: String
+    var voiceLanguageOverrides: [VoiceLanguageOverride]
+}
+
 private let voiceModelProgressUpdateIntervalPercent = 5
 
 struct SpeechModelRemovalOperations {
@@ -34,7 +41,7 @@ private enum SpeechModelCatalogRefreshResult {
     case failed(firstError: Error, retryError: Error)
 }
 
-private struct SpeechModelSelectionSnapshot {
+private struct SpeechModelSelectionRollbackSnapshot {
     let providerID: String
     let modelID: String
     let language: DictationLanguage
@@ -67,6 +74,7 @@ func shouldPublishVoiceModelOperation(
 
 @MainActor
 final class SpeechModelController: ObservableObject {
+    @Published private(set) var selectionSettings: SpeechModelSelectionSettingsSnapshot
     @Published private(set) var voiceProviders: [VoiceProviderDescriptor]
     @Published private(set) var voiceModels: [VoiceModelDescriptor]
     @Published private(set) var installedVoiceModelFileNames: Set<String>
@@ -78,43 +86,24 @@ final class SpeechModelController: ObservableObject {
     private var installationTasks: [String: Task<Void, Never>] = [:]
     private let voiceModelInstaller: VoiceModelInstaller
     private let removalOperations: SpeechModelRemovalOperations
-    private let currentSelectedLanguage: () -> DictationLanguage
-    private let setSelectedLanguage: (DictationLanguage) -> Void
-    private let currentSelectedVoiceProviderID: () -> String
-    private let setSelectedVoiceProviderID: (String) -> Void
-    private let currentSelectedVoiceModelID: () -> String
-    private let setSelectedVoiceModelID: (String) -> Void
-    private let currentVoiceLanguageOverrides: () -> [VoiceLanguageOverride]
-    private let setVoiceLanguageOverrides: ([VoiceLanguageOverride]) -> Void
+    private let preferencesStore: MacAppPreferencesStore
     private let appendDiagnostic: (String) -> Void
 
     init(
         voiceModelInstaller: VoiceModelInstaller,
         removalOperations: SpeechModelRemovalOperations,
-        currentSelectedLanguage: @escaping () -> DictationLanguage,
-        setSelectedLanguage: @escaping (DictationLanguage) -> Void,
-        currentSelectedVoiceProviderID: @escaping () -> String,
-        setSelectedVoiceProviderID: @escaping (String) -> Void,
-        currentSelectedVoiceModelID: @escaping () -> String,
-        setSelectedVoiceModelID: @escaping (String) -> Void,
-        currentVoiceLanguageOverrides: @escaping () -> [VoiceLanguageOverride],
-        setVoiceLanguageOverrides: @escaping ([VoiceLanguageOverride]) -> Void,
+        initialSelectionSettings: SpeechModelSelectionSettingsSnapshot,
+        preferencesStore: MacAppPreferencesStore,
         initialState: SpeechModelControllerInitialState,
         appendDiagnostic: @escaping (String) -> Void
     ) {
+        self.selectionSettings = initialSelectionSettings
         self.voiceProviders = initialState.voiceProviders
         self.voiceModels = initialState.voiceModels
         self.installedVoiceModelFileNames = initialState.installedVoiceModelFileNames
         self.voiceModelInstaller = voiceModelInstaller
         self.removalOperations = removalOperations
-        self.currentSelectedLanguage = currentSelectedLanguage
-        self.setSelectedLanguage = setSelectedLanguage
-        self.currentSelectedVoiceProviderID = currentSelectedVoiceProviderID
-        self.setSelectedVoiceProviderID = setSelectedVoiceProviderID
-        self.currentSelectedVoiceModelID = currentSelectedVoiceModelID
-        self.setSelectedVoiceModelID = setSelectedVoiceModelID
-        self.currentVoiceLanguageOverrides = currentVoiceLanguageOverrides
-        self.setVoiceLanguageOverrides = setVoiceLanguageOverrides
+        self.preferencesStore = preferencesStore
         self.appendDiagnostic = appendDiagnostic
         voiceModelOperationStore.replaceStates(initialState.voiceModelOperationStates)
     }
@@ -123,8 +112,39 @@ final class SpeechModelController: ObservableObject {
         voiceSelectionRevisionTracker.current
     }
 
-    func recordVoiceSelectionChange<Value: Equatable>(from oldValue: Value, to newValue: Value) {
-        voiceSelectionRevisionTracker.recordChange(from: oldValue, to: newValue)
+    func setSelectedLanguage(_ language: DictationLanguage) {
+        let previous = selectionSettings.selectedLanguage
+        guard previous != language else { return }
+        selectionSettings.selectedLanguage = language
+        voiceSelectionRevisionTracker.recordChange(from: previous, to: language)
+        preferencesStore.save(language.rawValue, forKey: MacAppPreferencesStore.Keys.selectedLanguage)
+        sanitizeSpeechModelSelections()
+    }
+
+    func setSelectedVoiceProviderID(_ providerID: String) {
+        let previous = selectionSettings.selectedVoiceProviderID
+        guard previous != providerID else { return }
+        selectionSettings.selectedVoiceProviderID = providerID
+        voiceSelectionRevisionTracker.recordChange(from: previous, to: providerID)
+        preferencesStore.save(providerID, forKey: MacAppPreferencesStore.Keys.selectedVoiceProviderID)
+        sanitizeSpeechModelSelections()
+    }
+
+    func setSelectedVoiceModelID(_ modelID: String) {
+        let previous = selectionSettings.selectedVoiceModelID
+        guard previous != modelID else { return }
+        selectionSettings.selectedVoiceModelID = modelID
+        voiceSelectionRevisionTracker.recordChange(from: previous, to: modelID)
+        preferencesStore.save(modelID, forKey: MacAppPreferencesStore.Keys.selectedVoiceModelID)
+        sanitizeSpeechModelSelections()
+    }
+
+    func setVoiceLanguageOverrides(_ overrides: [VoiceLanguageOverride]) {
+        let previous = selectionSettings.voiceLanguageOverrides
+        guard previous != overrides else { return }
+        selectionSettings.voiceLanguageOverrides = overrides
+        voiceSelectionRevisionTracker.recordChange(from: previous, to: overrides)
+        preferencesStore.saveVoiceLanguageOverrides(overrides)
     }
 
     func isVoiceSelectionRevisionCurrent(_ revision: UInt64) -> Bool {
@@ -276,11 +296,11 @@ final class SpeechModelController: ObservableObject {
         }
 
         let previousInstalledFileNames = installedVoiceModelFileNames
-        let previousSelection = SpeechModelSelectionSnapshot(
-            providerID: currentSelectedVoiceProviderID(),
-            modelID: currentSelectedVoiceModelID(),
-            language: currentSelectedLanguage(),
-            languageOverrides: currentVoiceLanguageOverrides())
+        let previousSelection = SpeechModelSelectionRollbackSnapshot(
+            providerID: selectionSettings.selectedVoiceProviderID,
+            modelID: selectionSettings.selectedVoiceModelID,
+            language: selectionSettings.selectedLanguage,
+            languageOverrides: selectionSettings.voiceLanguageOverrides)
         let localFileName = descriptor.localFileName
 
         setOperation(.removing, for: descriptor.id)
@@ -345,7 +365,7 @@ final class SpeechModelController: ObservableObject {
         // Successful removal confirms absence of the removed file even if catalog refresh fails.
         removeInstalledFileName(localFileName)
         setVoiceLanguageOverrides(
-            currentVoiceLanguageOverrides().filter { $0.modelID != descriptor.id })
+            selectionSettings.voiceLanguageOverrides.filter { $0.modelID != descriptor.id })
         sanitizeSpeechModelSelections()
 
         let refreshResult = await refreshInstalledFileNamesWithRetry()
@@ -364,7 +384,7 @@ final class SpeechModelController: ObservableObject {
                 startingRevision: startingRevision,
                 startingMutationGenerations: startingMutationGenerations)
             setVoiceLanguageOverrides(
-                currentVoiceLanguageOverrides().filter { $0.modelID != descriptor.id })
+                selectionSettings.voiceLanguageOverrides.filter { $0.modelID != descriptor.id })
             sanitizeSpeechModelSelections()
             appendDiagnostic("Speech-Modell \(descriptor.displayName) wurde entfernt.")
         case let .failed(firstError, retryError):
@@ -448,7 +468,7 @@ final class SpeechModelController: ObservableObject {
         installedVoiceModelFileNamesRevision &+= 1
     }
 
-    private func restoreSelection(_ snapshot: SpeechModelSelectionSnapshot) {
+    private func restoreSelection(_ snapshot: SpeechModelSelectionRollbackSnapshot) {
         setSelectedVoiceProviderID(snapshot.providerID)
         setSelectedVoiceModelID(snapshot.modelID)
         setSelectedLanguage(snapshot.language)
@@ -478,46 +498,46 @@ final class SpeechModelController: ObservableObject {
         if descriptor.runtime == .fluidAudio,
             let languageCode = descriptor.languageCode,
             let fixedLanguage = DictationLanguage(rawValue: languageCode),
-            currentSelectedLanguage() != fixedLanguage {
+            selectionSettings.selectedLanguage != fixedLanguage {
             setSelectedLanguage(fixedLanguage)
         }
-        if currentSelectedVoiceProviderID() != descriptor.providerID {
+        if selectionSettings.selectedVoiceProviderID != descriptor.providerID {
             setSelectedVoiceProviderID(descriptor.providerID)
         }
-        if currentSelectedVoiceModelID() != descriptor.id {
+        if selectionSettings.selectedVoiceModelID != descriptor.id {
             setSelectedVoiceModelID(descriptor.id)
         }
     }
 
     func assignSelectedVoiceModelToCurrentLanguage() {
-        guard currentSelectedLanguage() != .auto, let descriptor = selectedVoiceModel else {
+        guard selectionSettings.selectedLanguage != .auto, let descriptor = selectedVoiceModel else {
             return
         }
-        var overrides = currentVoiceLanguageOverrides()
-        overrides.removeAll { $0.languageCode == currentSelectedLanguage().rawValue }
+        var overrides = selectionSettings.voiceLanguageOverrides
+        overrides.removeAll { $0.languageCode == selectionSettings.selectedLanguage.rawValue }
         overrides.append(
             VoiceLanguageOverride(
-                languageCode: currentSelectedLanguage().rawValue,
+                languageCode: selectionSettings.selectedLanguage.rawValue,
                 modelID: descriptor.id
             )
         )
         setVoiceLanguageOverrides(overrides)
         sanitizeSpeechModelSelections()
         appendDiagnostic(
-            "Für \(currentSelectedLanguage().displayName) wird jetzt standardmäßig \(descriptor.displayName) verwendet."
+            "Für \(selectionSettings.selectedLanguage.displayName) wird jetzt standardmäßig \(descriptor.displayName) verwendet."
         )
     }
 
     func clearSelectedLanguageVoiceOverride() {
-        guard currentSelectedLanguage() != .auto else { return }
+        guard selectionSettings.selectedLanguage != .auto else { return }
         setVoiceLanguageOverrides(
-            currentVoiceLanguageOverrides().filter {
-                $0.languageCode != currentSelectedLanguage().rawValue
+            selectionSettings.voiceLanguageOverrides.filter {
+                $0.languageCode != selectionSettings.selectedLanguage.rawValue
             }
         )
         sanitizeSpeechModelSelections()
         appendDiagnostic(
-            "Sprachspezifisches Speech-Modell für \(currentSelectedLanguage().displayName) entfernt."
+            "Sprachspezifisches Speech-Modell für \(selectionSettings.selectedLanguage.displayName) entfernt."
         )
     }
 
@@ -583,21 +603,21 @@ final class SpeechModelController: ObservableObject {
             voiceModels = LocalVoiceModelCatalog.availableModels(includeParakeet: true)
         }
 
-        if !isVoiceProviderAvailable(currentSelectedVoiceProviderID()) {
-            if currentSelectedVoiceProviderID() != LocalVoiceModelCatalog.defaultProviderID {
+        if !isVoiceProviderAvailable(selectionSettings.selectedVoiceProviderID) {
+            if selectionSettings.selectedVoiceProviderID != LocalVoiceModelCatalog.defaultProviderID {
                 setSelectedVoiceProviderID(LocalVoiceModelCatalog.defaultProviderID)
             }
         }
 
         if let selectedVoiceModel,
-            selectedVoiceModel.providerID != currentSelectedVoiceProviderID()
+            selectedVoiceModel.providerID != selectionSettings.selectedVoiceProviderID
         {
             let fallbackModelID =
                 voiceModels.first(where: {
-                    $0.providerID == currentSelectedVoiceProviderID()
+                    $0.providerID == selectionSettings.selectedVoiceProviderID
                 })?.id
                 ?? LocalVoiceModelCatalog.defaultModelID
-            if currentSelectedVoiceModelID() != fallbackModelID {
+            if selectionSettings.selectedVoiceModelID != fallbackModelID {
                 setSelectedVoiceModelID(fallbackModelID)
             }
         }
@@ -606,23 +626,23 @@ final class SpeechModelController: ObservableObject {
             if let defaultModel = voiceModels.first(where: {
                 $0.id == LocalVoiceModelCatalog.defaultModelID
             }) {
-                if currentSelectedVoiceProviderID() != defaultModel.providerID {
+                if selectionSettings.selectedVoiceProviderID != defaultModel.providerID {
                     setSelectedVoiceProviderID(defaultModel.providerID)
                 }
-                if currentSelectedVoiceModelID() != defaultModel.id {
+                if selectionSettings.selectedVoiceModelID != defaultModel.id {
                     setSelectedVoiceModelID(defaultModel.id)
                 }
             } else if let providerFallback = voiceModels.first(where: {
-                $0.providerID == currentSelectedVoiceProviderID()
+                $0.providerID == selectionSettings.selectedVoiceProviderID
             }) {
-                if currentSelectedVoiceModelID() != providerFallback.id {
+                if selectionSettings.selectedVoiceModelID != providerFallback.id {
                     setSelectedVoiceModelID(providerFallback.id)
                 }
             } else if let anyFallback = voiceModels.first {
-                if currentSelectedVoiceProviderID() != anyFallback.providerID {
+                if selectionSettings.selectedVoiceProviderID != anyFallback.providerID {
                     setSelectedVoiceProviderID(anyFallback.providerID)
                 }
-                if currentSelectedVoiceModelID() != anyFallback.id {
+                if selectionSettings.selectedVoiceModelID != anyFallback.id {
                     setSelectedVoiceModelID(anyFallback.id)
                 }
             }
@@ -631,8 +651,8 @@ final class SpeechModelController: ObservableObject {
         if let selectedVoiceModel {
             let availableLanguages = Set(
                 voiceLanguageOptions(for: selectedVoiceModel).map(\.rawValue))
-            let language = currentSelectedLanguage()
-            let hasUsableOverride = currentVoiceLanguageOverrides().contains { entry in
+            let language = selectionSettings.selectedLanguage
+            let hasUsableOverride = selectionSettings.voiceLanguageOverrides.contains { entry in
                 guard entry.languageCode == language.rawValue,
                     let model = voiceModels.first(where: { $0.id == entry.modelID })
                 else { return false }
@@ -645,7 +665,7 @@ final class SpeechModelController: ObservableObject {
         }
 
         setVoiceLanguageOverrides(
-            currentVoiceLanguageOverrides().filter { overrideEntry in
+            selectionSettings.voiceLanguageOverrides.filter { overrideEntry in
                 guard
                     let descriptor = voiceModels.first(where: {
                         $0.id == overrideEntry.modelID
@@ -661,7 +681,7 @@ final class SpeechModelController: ObservableObject {
     }
 
     private var selectedVoiceModel: VoiceModelDescriptor? {
-        voiceModels.first(where: { $0.id == currentSelectedVoiceModelID() })
+        voiceModels.first(where: { $0.id == selectionSettings.selectedVoiceModelID })
     }
 
     private func isVoiceProviderAvailable(_ providerID: String) -> Bool {
