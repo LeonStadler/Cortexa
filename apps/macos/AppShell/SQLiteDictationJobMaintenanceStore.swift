@@ -49,18 +49,18 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
 
     func cleanupPendingJobDeletions() throws -> [UUID] {
         let repository = try repositoryProvider.openRepository()
-        let pendingJobs = try repository.listJobs(limit: Int.max).filter { $0.state == .deleting }
+        let pendingJobIDs = try repository.listJobIDs(state: .deleting)
         var completedIDs: [UUID] = []
         var failures: [String] = []
-        for job in pendingJobs {
+        for id in pendingJobIDs {
             do {
-                try audioArtifacts.removeAudioJournal(jobID: job.id)
-                try repository.deleteJob(id: job.id)
-                completedIDs.append(job.id)
+                try audioArtifacts.removeAudioJournal(jobID: id)
+                try repository.deleteJob(id: id)
+                completedIDs.append(id)
             } catch JobPersistenceError.notFound {
-                completedIDs.append(job.id)
+                completedIDs.append(id)
             } catch {
-                failures.append("\(job.id.uuidString): \(error.localizedDescription)")
+                failures.append("\(id.uuidString): \(error.localizedDescription)")
             }
         }
         guard failures.isEmpty else { throw DictationRuntimeError.pendingDeletionCleanupFailed(failures) }
@@ -69,7 +69,7 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
 
     func cleanupOrphanedAudioArtifacts() throws -> Int {
         let repository = try repositoryProvider.openRepository()
-        let jobIDs = Set(try repository.listJobs(limit: Int.max).map(\.id))
+        let jobIDs = try repository.listJobIDs()
         return try audioArtifacts.cleanupOrphanedAudioArtifacts(knownJobIDs: jobIDs)
     }
 

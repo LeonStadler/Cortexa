@@ -543,6 +543,22 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(try reopened.listJobs(limit: 10), [job])
     }
 
+    func testJobIDQueriesAvoidLoadingJobsAndCanFilterDeletionState() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        let retainedJob = makeJob()
+        let deletingJob = DictationJob(
+            id: UUID(),
+            createdAt: retainedJob.createdAt.addingTimeInterval(1),
+            updatedAt: retainedJob.updatedAt.addingTimeInterval(1),
+            state: .deleting,
+            activeResultRevisionID: nil)
+        try repository.createJob(retainedJob)
+        try repository.createJob(deletingJob)
+
+        XCTAssertEqual(try repository.listJobIDs(), Set([retainedJob.id, deletingJob.id]))
+        XCTAssertEqual(try repository.listJobIDs(state: .deleting), [deletingJob.id])
+    }
+
     func testAtomicJobAndAttemptCreationSurvivesCloseAndReopen() throws {
         let databaseURL = try temporaryDatabaseURL()
         let job = makeJob()

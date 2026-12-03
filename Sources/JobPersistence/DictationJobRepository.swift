@@ -8,6 +8,8 @@ public protocol DictationJobRepository: Sendable {
     func beginAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws
     func job(id: UUID) throws -> DictationJob
     func listJobs(limit: Int) throws -> [DictationJob]
+    func listJobIDs() throws -> Set<UUID>
+    func listJobIDs(state: DictationJobState) throws -> [UUID]
     func listCompletedAudioRetentionCandidates() throws -> [CompletedAudioRetentionCandidate]
     func listRecoveryJobs() throws -> [DictationJob]
     func activeHistoryJobIDs() throws -> Set<UUID>
@@ -245,6 +247,43 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 values.append(try decodeJob(statement))
             }
             return values
+        }
+    }
+
+    public func listJobIDs() throws -> Set<UUID> {
+        try withLock {
+            let statement = try prepare("SELECT id FROM jobs")
+            defer { sqlite3_finalize(statement) }
+            var ids: Set<UUID> = []
+            while true {
+                let result = sqlite3_step(statement)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else { throw databaseError("list job ids") }
+                guard let id = uuid(statement, column: 0) else {
+                    throw JobPersistenceError.invalidData("Malformed job ID row.")
+                }
+                ids.insert(id)
+            }
+            return ids
+        }
+    }
+
+    public func listJobIDs(state: DictationJobState) throws -> [UUID] {
+        try withLock {
+            let statement = try prepare("SELECT id FROM jobs WHERE state = ? ORDER BY created_at DESC, id")
+            defer { sqlite3_finalize(statement) }
+            try bind(state.rawValue, at: 1, to: statement, operation: "filter job ids by state")
+            var ids: [UUID] = []
+            while true {
+                let result = sqlite3_step(statement)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else { throw databaseError("list job ids by state") }
+                guard let id = uuid(statement, column: 0) else {
+                    throw JobPersistenceError.invalidData("Malformed job ID row for state \(state.rawValue).")
+                }
+                ids.append(id)
+            }
+            return ids
         }
     }
 
