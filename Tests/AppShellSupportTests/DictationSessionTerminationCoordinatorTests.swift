@@ -22,12 +22,29 @@ final class DictationSessionTerminationCoordinatorTests: XCTestCase {
         let sessionID = UUID()
         let trace = TerminationOperationTrace()
         let coordinator = makeCoordinator(trace: trace)
+        let taskGate = TerminationStartTaskGate()
 
-        await coordinator.prepareForTermination(decision: .cancelStartingSession(sessionID: sessionID))
+        await coordinator.registerStartTask(for: sessionID) {
+            await taskGate.waitUntilReleased()
+            trace.append("start-task-finished-cancelled:\(Task.isCancelled)")
+        }
+        await taskGate.waitUntilStarted()
 
+        let terminationTask = Task {
+            await coordinator.prepareForTermination(
+                decision: .cancelStartingSession(sessionID: sessionID))
+        }
+
+        let cancellationCleanupStarted = await trace.waitFor("cancel-cleanup")
+        XCTAssertTrue(cancellationCleanupStarted)
+        XCTAssertFalse(trace.values.contains("cleanup"))
+        await taskGate.release()
+        await terminationTask.value
+        XCTAssertEqual(trace.values.first, "cancel:\(sessionID.uuidString)")
         XCTAssertEqual(trace.values, [
             "cancel:\(sessionID.uuidString)",
-            "start-task:\(sessionID.uuidString)",
+            "cancel-cleanup",
+            "start-task-finished-cancelled:true",
             "cleanup",
             "journal"
         ])
@@ -37,12 +54,29 @@ final class DictationSessionTerminationCoordinatorTests: XCTestCase {
         let sessionID = UUID()
         let trace = TerminationOperationTrace()
         let coordinator = makeCoordinator(trace: trace)
+        let taskGate = TerminationStartTaskGate()
 
-        await coordinator.prepareForTermination(decision: .cancelActiveSession(sessionID: sessionID))
+        await coordinator.registerStartTask(for: sessionID) {
+            await taskGate.waitUntilReleased()
+            trace.append("start-task-finished-cancelled:\(Task.isCancelled)")
+        }
+        await taskGate.waitUntilStarted()
 
+        let terminationTask = Task {
+            await coordinator.prepareForTermination(
+                decision: .cancelActiveSession(sessionID: sessionID))
+        }
+
+        let cancellationCleanupStarted = await trace.waitFor("cancel-cleanup")
+        XCTAssertTrue(cancellationCleanupStarted)
+        XCTAssertFalse(trace.values.contains("cleanup"))
+        await taskGate.release()
+        await terminationTask.value
+        XCTAssertEqual(trace.values.first, "cancel:\(sessionID.uuidString)")
         XCTAssertEqual(trace.values, [
             "cancel:\(sessionID.uuidString)",
-            "start-task:\(sessionID.uuidString)",
+            "cancel-cleanup",
+            "start-task-finished-cancelled:true",
             "cleanup",
             "journal"
         ])
@@ -57,14 +91,31 @@ final class DictationSessionTerminationCoordinatorTests: XCTestCase {
         XCTAssertEqual(trace.values, ["cleanup", "journal"])
     }
 
-    private func makeCoordinator(trace: TerminationOperationTrace) -> DictationSessionTerminationCoordinator {
-        DictationSessionTerminationCoordinator(
-            operations: DictationSessionTerminationOperations(
-                stopActiveSession: { trace.append("stop:\($0.uuidString)") },
-                cancelSession: { trace.append("cancel:\($0.uuidString)") },
-                waitForStartTask: { trace.append("start-task:\($0.uuidString)") },
+    private func makeCoordinator(trace: TerminationOperationTrace) -> DictationSessionLifecycleCoordinator {
+        DictationSessionLifecycleCoordinator(
+            operations: DictationSessionLifecycleOperations(
+                cleanupIsActive: { false },
                 waitForCleanup: { trace.append("cleanup") },
-                waitForJournalFinish: { trace.append("journal") }))
+                stopActiveSession: { trace.append("stop:\($0.uuidString)") },
+                waitForJournalFinish: { trace.append("journal") },
+                admitCancellation: { sessionID in
+                    trace.append("cancel:\(sessionID.uuidString)")
+                    return true
+                },
+                waitForDurableJobStart: { _ in false },
+                sessionIsCurrent: { _ in true },
+                invalidateLiveInsertion: {},
+                waitForInsertion: {},
+                cancelSpeech: {},
+                markInterrupted: { _ in },
+                stopAudioAndDrain: {},
+                flushAudioJournal: {},
+                cleanupSession: { _ in
+                    trace.append("cancel-cleanup")
+                    return false
+                },
+                finishJournal: { _ in },
+                publishDiagnostic: { _ in }))
     }
 }
 
@@ -82,5 +133,44 @@ private final class TerminationOperationTrace: @unchecked Sendable {
         lock.lock()
         entries.append(value)
         lock.unlock()
+    }
+
+    func waitFor(_ value: String) async -> Bool {
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline {
+            if values.contains(value) { return true }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return values.contains(value)
+    }
+}
+
+private actor TerminationStartTaskGate {
+    private var started = false
+    private var released = false
+    private var startContinuation: CheckedContinuation<Void, Never>?
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    func waitUntilStarted() async {
+        guard !started else { return }
+        await withCheckedContinuation { continuation in
+            startContinuation = continuation
+        }
+    }
+
+    func waitUntilReleased() async {
+        started = true
+        startContinuation?.resume()
+        startContinuation = nil
+        guard !released else { return }
+        await withCheckedContinuation { continuation in
+            releaseContinuation = continuation
+        }
+    }
+
+    func release() {
+        released = true
+        releaseContinuation?.resume()
+        releaseContinuation = nil
     }
 }

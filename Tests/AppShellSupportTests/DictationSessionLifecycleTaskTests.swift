@@ -88,6 +88,8 @@ final class DictationSessionLifecycleTaskTests: XCTestCase {
         DictationSessionLifecycleCoordinator(operations: DictationSessionLifecycleOperations(
             cleanupIsActive: { false },
             waitForCleanup: {},
+            stopActiveSession: { _ in },
+            waitForJournalFinish: {},
             admitCancellation: { _ in false },
             waitForDurableJobStart: { _ in false },
             sessionIsCurrent: { _ in false },

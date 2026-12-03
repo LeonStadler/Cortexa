@@ -413,6 +413,12 @@ final class DictationRuntime: @unchecked Sendable {
                 operations: DictationSessionLifecycleOperations(
                     cleanupIsActive: { [weak self] in self?.sessionCleanupGate.isActive ?? false },
                     waitForCleanup: { [weak self] in await self?.sessionCleanupGate.waitUntilInactive() },
+                    stopActiveSession: { [weak self] sessionID in
+                        await self?.stop(sessionID: sessionID)
+                    },
+                    waitForJournalFinish: { [weak self] in
+                        await self?.waitForJournalFinish()
+                    },
                     admitCancellation: { [weak self] sessionID in
                         guard let self else { return false }
                         return self.withSessionLock {
@@ -1492,24 +1498,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func prepareForTermination(decision: SessionTerminationDecision) async {
-        await DictationSessionTerminationCoordinator(
-            operations: DictationSessionTerminationOperations(
-                stopActiveSession: { [weak self] sessionID in
-                    await self?.stop(sessionID: sessionID)
-                },
-                cancelSession: { [weak self] sessionID in
-                    _ = await self?.cancelActiveSession(sessionID: sessionID)
-                },
-                waitForStartTask: { [weak self] sessionID in
-                    await self?.sessionLifecycleCoordinator.waitForStartTask(for: sessionID)
-                },
-                waitForCleanup: { [weak self] in
-                    await self?.sessionCleanupGate.waitUntilInactive()
-                },
-                waitForJournalFinish: { [weak self] in
-                    await self?.waitForJournalFinish()
-                }))
-            .prepareForTermination(decision: decision)
+        await sessionLifecycleCoordinator.prepareForTermination(decision: decision)
     }
 
     private func cancelActiveSession(sessionID: UUID) async -> Bool {

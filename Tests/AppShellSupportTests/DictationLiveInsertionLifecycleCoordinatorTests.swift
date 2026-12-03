@@ -47,6 +47,8 @@ final class DictationLiveInsertionLifecycleCoordinatorTests: XCTestCase {
             operations: DictationSessionLifecycleOperations(
                 cleanupIsActive: { false },
                 waitForCleanup: {},
+                stopActiveSession: { _ in },
+                waitForJournalFinish: {},
                 admitCancellation: { _ in true },
                 waitForDurableJobStart: { _ in false },
                 sessionIsCurrent: { _ in true },

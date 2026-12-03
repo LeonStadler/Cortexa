@@ -4,6 +4,8 @@ import SessionCore
 struct DictationSessionLifecycleOperations: Sendable {
     let cleanupIsActive: @Sendable () -> Bool
     let waitForCleanup: @Sendable () async -> Void
+    let stopActiveSession: @Sendable (UUID) async -> Void
+    let waitForJournalFinish: @Sendable () async -> Void
     let admitCancellation: @Sendable (UUID) -> Bool
     let waitForDurableJobStart: @Sendable (UUID) async -> Bool
     let sessionIsCurrent: @Sendable (UUID) -> Bool
@@ -72,6 +74,21 @@ actor DictationSessionLifecycleCoordinator {
         guard let registeredTask = startTasksBySessionID[sessionID] else { return }
         await registeredTask.task.value
         removeStartTask(for: sessionID, registrationID: registeredTask.registrationID)
+    }
+
+    func prepareForTermination(decision: SessionTerminationDecision) async {
+        switch decision {
+        case let .stopActiveSession(sessionID):
+            await operations.stopActiveSession(sessionID)
+        case let .cancelStartingSession(sessionID), let .cancelActiveSession(sessionID):
+            _ = await cancel(sessionID: sessionID)
+            await waitForStartTask(for: sessionID)
+        case .waitForCleanup:
+            break
+        }
+
+        await operations.waitForCleanup()
+        await operations.waitForJournalFinish()
     }
 
     private func removeStartTask(for sessionID: UUID, registrationID: UUID) {
