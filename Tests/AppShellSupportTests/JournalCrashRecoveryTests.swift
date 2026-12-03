@@ -8,6 +8,66 @@ import XCTest
 @testable import AppShellSupport
 
 final class JournalCrashRecoveryTests: XCTestCase {
+    func testProcessDeathAfterPendingDeliveryKeepsOutcomeUncertainAndRecoverable() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("delivery-crash-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let jobID = UUID()
+        let attemptID = UUID()
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+        try repository.createJobAndAttempt(
+            job: DictationJob(
+                id: jobID, createdAt: createdAt, updatedAt: createdAt,
+                state: .processing, activeResultRevisionID: nil),
+            attempt: DictationProcessingAttempt(
+                id: attemptID, jobID: jobID, pipeline: .finalize, state: .running,
+                configuration: makeReprocessingSnapshot(), createdAt: createdAt,
+                updatedAt: createdAt, checkpointStage: DictationProcessingCheckpointStage.text.rawValue,
+                checkpointOffset: 0, failureMessage: nil))
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        process.arguments = ["xctest", "-XCTest",
+                             "AppShellSupportTests.JournalCrashRecoveryTests/testCrashChild",
+                             Bundle(for: JournalCrashRecoveryTests.self).bundleURL.path]
+        var environment = ProcessInfo.processInfo.environment
+        environment["CORTEXA_TEST_CRASH_ROOT"] = root.path
+        environment["CORTEXA_TEST_CRASH_JOB"] = jobID.uuidString
+        environment["CORTEXA_TEST_CRASH_ATTEMPT"] = attemptID.uuidString
+        environment["CORTEXA_TEST_CRASH_BOUNDARY"] = "delivery"
+        process.environment = environment
+        let nullOutput = try FileHandle(forWritingTo: URL(fileURLWithPath: "/dev/null"))
+        defer { try? nullOutput.close() }
+        process.standardOutput = nullOutput
+        process.standardError = nullOutput
+        try process.run()
+        let timeout = DispatchWorkItem {
+            if process.isRunning { process.terminate() }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
+        process.waitUntilExit()
+        timeout.cancel()
+
+        XCTAssertEqual(process.terminationReason, .uncaughtSignal)
+        XCTAssertEqual(process.terminationStatus, SIGKILL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("crash-ready").path))
+
+        let reopenedRepository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let activeRevision = try XCTUnwrap(reopenedRepository.resultRevisions(jobID: jobID).first(where: \.isActive))
+        XCTAssertEqual(activeRevision.deliveryStatus, .pending)
+        XCTAssertEqual(activeRevision.transcript, "possibly delivered transcript")
+
+        let runtime = DictationRuntime(storageRootDirectory: root)
+        let recoverable = try XCTUnwrap(
+            makeJobPersistenceAdapter(for: runtime).loadRecoverableDictations().first)
+        XCTAssertEqual(recoverable.id, jobID)
+        XCTAssertTrue(recoverable.canReprocessText)
+        XCTAssertFalse(recoverable.hasConfirmedAudio)
+    }
+
     func testCompletedTranscriptWithoutAudioRemainsAvailableForTextReprocessing() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("text-only-reprocess-\(UUID().uuidString)", isDirectory: true)
@@ -344,6 +404,17 @@ final class JournalCrashRecoveryTests: XCTestCase {
         let root = URL(fileURLWithPath: rootPath, isDirectory: true)
         let repository = try SQLiteDictationJobRepository(
             databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root))
+        if boundary == "delivery" {
+            _ = try repository.appendPendingDeliveryResultRevision(
+                jobID: jobID,
+                attemptID: attemptID,
+                transcript: "possibly delivered transcript",
+                createdAt: Date())
+            try Data("ready".utf8).write(to: root.appendingPathComponent("crash-ready"), options: .atomic)
+            kill(getpid(), SIGKILL)
+            XCTFail("The child should be terminated after the pending delivery commit.")
+            return
+        }
         if boundary == "asr" {
             try repository.saveASRCheckpoint(
                 attemptID: attemptID,
