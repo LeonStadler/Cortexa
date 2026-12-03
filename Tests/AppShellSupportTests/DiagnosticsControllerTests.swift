@@ -85,12 +85,29 @@ final class DiagnosticsControllerTests: XCTestCase {
         XCTAssertEqual(controller.debugLogText, "")
         XCTAssertTrue(debugLogger.appendedLines.isEmpty)
 
-        state.debugModeEnabled = true
+        controller.setDebugModeEnabled(true)
         controller.appendDebug("visible")
 
         XCTAssertTrue(controller.debugLogText.contains("visible"))
         XCTAssertEqual(debugLogger.appendedLines.last, "visible")
         XCTAssertEqual(auditLogger.appendedLines.last, "debug visible")
+    }
+
+    func testDebugModeSettingPersistsAndRecordsItsTransition() {
+        let auditLogger = AppShellTestAuditLogger()
+        let debugLogger = AppShellTestAuditLogger()
+        let state = DiagnosticsControllerState()
+        let controller = makeController(state: state, auditLogger: auditLogger, debugLogger: debugLogger)
+
+        XCTAssertFalse(state.userDefaults.bool(forKey: MacAppPreferencesStore.Keys.debugModeEnabled))
+        controller.setDebugModeEnabled(true)
+        controller.setDebugModeEnabled(false)
+        controller.setDebugModeEnabled(false)
+
+        XCTAssertFalse(controller.debugModeEnabled)
+        XCTAssertFalse(state.userDefaults.bool(forKey: MacAppPreferencesStore.Keys.debugModeEnabled))
+        XCTAssertEqual(debugLogger.appendedLines, ["debug-mode.enabled"])
+        XCTAssertEqual(auditLogger.appendedLines, ["debug debug-mode.enabled", "debug-mode.disabled"])
     }
 
     func testDiagnosticsAndDebugCombinedForClipboardUsesCurrentTextSnapshots() {
@@ -120,11 +137,12 @@ final class DiagnosticsControllerTests: XCTestCase {
         DiagnosticsController(
             auditLogger: auditLogger,
             debugLogger: debugLogger,
+            preferencesStore: MacAppPreferencesStore(userDefaults: state.userDefaults),
+            initialDebugModeEnabled: state.debugModeEnabled,
             currentRecordingStatus: { state.recordingStatus },
             currentPermissionSummary: { state.permissionSummary },
             currentCapabilitySummary: { state.capabilitySummary },
-            currentUpdaterStatusText: { state.updaterStatusText },
-            currentDebugModeEnabled: { state.debugModeEnabled }
+            currentUpdaterStatusText: { state.updaterStatusText }
         )
     }
 }
@@ -134,7 +152,8 @@ private final class DiagnosticsControllerState {
     var permissionSummary: String
     var capabilitySummary: String
     var updaterStatusText: String
-    var debugModeEnabled: Bool
+    let debugModeEnabled: Bool
+    let userDefaults: UserDefaults
     init(
         recordingStatus: String = "Idle",
         permissionSummary: String = "Mic: granted",
@@ -147,6 +166,9 @@ private final class DiagnosticsControllerState {
         self.capabilitySummary = capabilitySummary
         self.updaterStatusText = updaterStatusText
         self.debugModeEnabled = debugModeEnabled
+        let suiteName = "DiagnosticsControllerTests.\(UUID().uuidString)"
+        self.userDefaults = UserDefaults(suiteName: suiteName)!
+        self.userDefaults.removePersistentDomain(forName: suiteName)
     }
 }
 #endif

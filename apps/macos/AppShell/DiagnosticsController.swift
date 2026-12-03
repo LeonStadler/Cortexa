@@ -7,33 +7,47 @@ import UniformTypeIdentifiers
 final class DiagnosticsController: ObservableObject {
     @Published private(set) var diagnosticsText = "Initializing ASR runtime..."
     @Published private(set) var debugLogText = ""
+    @Published private(set) var debugModeEnabled: Bool
 
     private let auditLogger: AuditLogging
     private let debugLogger: AuditLogging
+    private let preferencesStore: MacAppPreferencesStore
     private let currentRecordingStatus: () -> String
     private let currentPermissionSummary: () -> String
     private let currentCapabilitySummary: () -> String
     private let currentUpdaterStatusText: () -> String
-    private let currentDebugModeEnabled: () -> Bool
     private var diagnosticLines: [String] = []
     private var debugLines: [String] = []
 
     init(
         auditLogger: AuditLogging,
         debugLogger: AuditLogging,
+        preferencesStore: MacAppPreferencesStore,
+        initialDebugModeEnabled: Bool,
         currentRecordingStatus: @escaping () -> String,
         currentPermissionSummary: @escaping () -> String,
         currentCapabilitySummary: @escaping () -> String,
-        currentUpdaterStatusText: @escaping () -> String,
-        currentDebugModeEnabled: @escaping () -> Bool
+        currentUpdaterStatusText: @escaping () -> String
     ) {
         self.auditLogger = auditLogger
         self.debugLogger = debugLogger
+        self.preferencesStore = preferencesStore
+        self.debugModeEnabled = initialDebugModeEnabled
         self.currentRecordingStatus = currentRecordingStatus
         self.currentPermissionSummary = currentPermissionSummary
         self.currentCapabilitySummary = currentCapabilitySummary
         self.currentUpdaterStatusText = currentUpdaterStatusText
-        self.currentDebugModeEnabled = currentDebugModeEnabled
+    }
+
+    func setDebugModeEnabled(_ isEnabled: Bool) {
+        guard debugModeEnabled != isEnabled else { return }
+        preferencesStore.save(isEnabled, forKey: MacAppPreferencesStore.Keys.debugModeEnabled)
+        debugModeEnabled = isEnabled
+        if isEnabled {
+            appendDebug("debug-mode.enabled")
+        } else {
+            appendAudit("debug-mode.disabled")
+        }
     }
 
     func appendDiagnostic(_ line: String) {
@@ -47,7 +61,7 @@ final class DiagnosticsController: ObservableObject {
     }
 
     func appendDebug(_ line: String) {
-        guard currentDebugModeEnabled() else { return }
+        guard debugModeEnabled else { return }
 
         let timestamp = ISO8601DateFormatter().string(from: Date())
         let entry = "[\(timestamp)] \(line)"
@@ -79,7 +93,7 @@ final class DiagnosticsController: ObservableObject {
             "Permissions: \(currentPermissionSummary())",
             "Capability: \(currentCapabilitySummary())",
             "Updater: \(currentUpdaterStatusText())",
-            "Technical logging: \(currentDebugModeEnabled() ? "enabled" : "disabled")",
+            "Technical logging: \(debugModeEnabled ? "enabled" : "disabled")",
             "",
             diagnosticsText,
             "",

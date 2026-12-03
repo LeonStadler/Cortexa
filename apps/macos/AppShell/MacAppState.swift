@@ -167,17 +167,6 @@ final class MacAppState: ObservableObject {
         set { appLifecycleSettingsController.setAutomaticallyCheckForUpdates(newValue) }
     }
 
-    @Published var debugModeEnabled: Bool {
-        didSet {
-            preferencesStore.save(debugModeEnabled, forKey: MacAppPreferencesStore.Keys.debugModeEnabled)
-            if debugModeEnabled {
-                appendDebug("debug-mode.enabled")
-            } else {
-                appendAudit("debug-mode.disabled")
-            }
-        }
-    }
-
     @Published var voiceModelActiveDuration: VoiceModelActiveDuration {
         didSet {
             settingsEffectsCoordinator.voiceModelActiveDurationDidChange(
@@ -318,6 +307,10 @@ final class MacAppState: ObservableObject {
     @Published var recordingStatus: DictationRuntimeStatus = .idle
     var diagnosticsText: String { diagnosticsController.diagnosticsText }
     var debugLogText: String { diagnosticsController.debugLogText }
+    var debugModeEnabled: Bool {
+        get { diagnosticsController.debugModeEnabled }
+        set { diagnosticsController.setDebugModeEnabled(newValue) }
+    }
     @Published var capabilitySummary: String = ""
     @Published var lastTranscript: String = ""
     var microphonePermissionStatus: PermissionStatus {
@@ -333,6 +326,7 @@ final class MacAppState: ObservableObject {
     @Published var isSessionActive: Bool = false
 
     private let preferencesStore: MacAppPreferencesStore
+    private let initialDebugModeEnabled: Bool
     let hotkeySettingsController: HotkeySettingsController
     let audioProcessingSettingsController: AudioProcessingSettingsController
     let textDeliverySettingsController: TextDeliverySettingsController
@@ -608,6 +602,8 @@ final class MacAppState: ObservableObject {
     private lazy var diagnosticsController = DiagnosticsController(
         auditLogger: auditLogger,
         debugLogger: debugLogger,
+        preferencesStore: preferencesStore,
+        initialDebugModeEnabled: initialDebugModeEnabled,
         currentRecordingStatus: { [weak self] in
             self?.recordingStatus.displayValue ?? DictationRuntimeStatus.idle.displayValue
         },
@@ -619,9 +615,6 @@ final class MacAppState: ObservableObject {
         },
         currentUpdaterStatusText: { [weak self] in
             self?.updaterStatusText ?? ""
-        },
-        currentDebugModeEnabled: { [weak self] in
-            self?.debugModeEnabled ?? false
         }
     )
     private lazy var snippetController = SnippetController(
@@ -799,6 +792,7 @@ final class MacAppState: ObservableObject {
 
         let preferences = resolvedPreferencesStore.loadInitialState(
             currentLaunchOnLoginEnabled: Self.currentLaunchOnLoginEnabled())
+        self.initialDebugModeEnabled = preferences.debugModeEnabled
         self.menuBarPresentationSettingsController = MenuBarPresentationSettingsController(
             initialSettings: MenuBarPresentationSettingsSnapshot(
                 showShortcutHints: preferences.showMenuBarShortcutHints,
@@ -845,7 +839,6 @@ final class MacAppState: ObservableObject {
         self.selectedVoiceModelID = preferences.selectedVoiceModelID
         self.voiceLanguageOverrides = preferences.voiceLanguageOverrides
         self.liveRewriteScope = preferences.liveRewriteScope
-        self.debugModeEnabled = preferences.debugModeEnabled
         self.voiceModelActiveDuration = preferences.voiceModelActiveDuration
         self.soundEffectsEnabled = preferences.soundEffectsEnabled
         self.soundEffectsVolume = preferences.soundEffectsVolume
