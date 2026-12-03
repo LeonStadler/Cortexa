@@ -173,16 +173,14 @@ final class MacAppState: ObservableObject {
         set { audioProcessingSettingsController.setNoiseSuppressionLevel(newValue) }
     }
 
-    @Published var soundEffectsEnabled: Bool {
-        didSet {
-            preferencesStore.save(soundEffectsEnabled, forKey: MacAppPreferencesStore.Keys.soundEffectsEnabled)
-        }
+    var soundEffectsEnabled: Bool {
+        get { soundFeedbackSettingsController.settings.soundEffectsEnabled }
+        set { soundFeedbackSettingsController.setSoundEffectsEnabled(newValue) }
     }
 
-    @Published var soundEffectsVolume: Double {
-        didSet {
-            preferencesStore.save(soundEffectsVolume, forKey: MacAppPreferencesStore.Keys.soundEffectsVolume)
-        }
+    var soundEffectsVolume: Double {
+        get { soundFeedbackSettingsController.settings.soundEffectsVolume }
+        set { soundFeedbackSettingsController.setSoundEffectsVolume(newValue) }
     }
 
     @Published var historyRetentionPolicy: HistoryRetentionPolicy {
@@ -311,6 +309,7 @@ final class MacAppState: ObservableObject {
     let audioProcessingSettingsController: AudioProcessingSettingsController
     let textDeliverySettingsController: TextDeliverySettingsController
     let appLifecycleSettingsController: AppLifecycleSettingsController
+    let soundFeedbackSettingsController: SoundFeedbackSettingsController
     private let menuBarPresentationSettingsController: MenuBarPresentationSettingsController
     private let hotkeyManager: GlobalHotkeyRegistering
     let dictationRuntime: DictationRuntimeControlling
@@ -346,6 +345,7 @@ final class MacAppState: ObservableObject {
     private var textDeliverySettingsControllerObservation: AnyCancellable?
     private var appLifecycleSettingsControllerObservation: AnyCancellable?
     private var menuBarPresentationSettingsControllerObservation: AnyCancellable?
+    private var soundFeedbackSettingsControllerObservation: AnyCancellable?
     private var startupTask: Task<Void, Never>?
 
     private lazy var dictationStartOptionsProvider = DictationStartOptionsProvider(
@@ -757,6 +757,9 @@ final class MacAppState: ObservableObject {
             selectedVoiceModelID: preferences.selectedVoiceModelID,
             voiceLanguageOverrides: preferences.voiceLanguageOverrides)
         self.initialDebugModeEnabled = preferences.debugModeEnabled
+        self.soundFeedbackSettingsController = SoundFeedbackSettingsController(
+            initialSettings: SoundFeedbackSettingsSnapshot(preferences: preferences),
+            preferencesStore: resolvedPreferencesStore)
         self.menuBarPresentationSettingsController = MenuBarPresentationSettingsController(
             initialSettings: MenuBarPresentationSettingsSnapshot(
                 showShortcutHints: preferences.showMenuBarShortcutHints,
@@ -799,8 +802,6 @@ final class MacAppState: ObservableObject {
             initialSettings: DictationModeSettingsSnapshot(preferences: preferences),
             preferencesStore: resolvedPreferencesStore)
         self.voiceModelActiveDuration = preferences.voiceModelActiveDuration
-        self.soundEffectsEnabled = preferences.soundEffectsEnabled
-        self.soundEffectsVolume = preferences.soundEffectsVolume
         self.historyRetentionPolicy = preferences.historyRetentionPolicy
         self.audioRetentionPolicy = preferences.audioRetentionPolicy
         self.muteMusicWhileDictating = preferences.muteMusicWhileDictating
@@ -1004,6 +1005,12 @@ final class MacAppState: ObservableObject {
     }
 
     private func observeStartupControllers() {
+        soundFeedbackSettingsControllerObservation =
+            soundFeedbackSettingsController.objectWillChange.sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    self?.objectWillChange.send()
+                }
+            }
         permissionCoordinatorObservation = permissionCoordinator.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
                 self?.objectWillChange.send()

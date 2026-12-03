@@ -359,10 +359,7 @@ extension MacAppState {
     }
 
     var soundFeedbackConfiguration: SoundFeedbackConfiguration {
-        SoundFeedbackConfiguration(
-            enabled: soundEffectsEnabled,
-            volume: soundEffectsVolume
-        )
+        soundFeedbackSettingsController.configuration
     }
 
     private static func summarize(_ text: String, limit: Int = 120) -> String {

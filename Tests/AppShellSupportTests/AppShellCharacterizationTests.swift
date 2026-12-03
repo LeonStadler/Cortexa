@@ -900,6 +900,24 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertTrue(projectedChange)
     }
 
+    func testSoundFeedbackSettingsProjectToUIAndNotifyChanges() async {
+        let state = makeState()
+        var observedChanges = 0
+        let observation = state.objectWillChange.sink { _ in observedChanges += 1 }
+        defer { observation.cancel() }
+
+        state.soundEffectsEnabled = true
+        state.soundEffectsVolume = 37.5
+
+        XCTAssertTrue(state.soundEffectsEnabled)
+        XCTAssertEqual(state.soundEffectsVolume, 37.5)
+        XCTAssertEqual(
+            state.soundFeedbackConfiguration,
+            SoundFeedbackConfiguration(enabled: true, volume: 37.5))
+        let projectedChange = await eventually { observedChanges > 0 }
+        XCTAssertTrue(projectedChange)
+    }
+
     private func makeState(
         permissionController: StubPermissionController = StubPermissionController(),
         runtime: StubDictationRuntime = StubDictationRuntime(),
