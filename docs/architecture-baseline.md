@@ -61,6 +61,7 @@ Die offenen Issues #1–#28 und #37–#47 wurden am 2026-12-01 gegen den Archite
   | `fermion.phonon2` | 0,337 s | 0,592 s | 0,558 s | 0,041 s | 364.167.168 Byte |
   | `moondream.parakeet-redux` | 0,346 s | 0,655 s | 0,538 s | 0,155 s | 1.343.782.912 Byte |
 - Diese kurze synthetische Messung belegt Offline-Prepare und den getesteten Live-Kadenzpfad für diese beiden installierten Modellrevisionen. Sie misst keinen Mikrofoneingang, keine komplette App, keine Erkennungsqualität und keinen Langlauf; Prozess-RSS ist nicht gleich zusätzlicher Modell-RAM und hängt von der XCTest-Laufzeit ab. Die Werte sind deshalb ein reproduzierbarer Referenzpunkt, aber noch keine p95-Regressionsabnahme oder Speicherobergrenze.
+- `FluidSpeechEngineSmokeTests.testBothManagedModelsTranscribeThirtyMinuteRecordingOffline` bestand für beide Modelle gegen wiederholtes synthetisches Englisch in einer 1.800-Sekunden-16-kHz-Mono-WAV-Datei. Der gemeinsame XCTest-Lauf dauerte 167,913 s; Phonon-2 und Redux lieferten jeweils nichtleere Texte/Segmente innerhalb der Dateidauer. Das belegt keine Erkennungsqualität, Mikrofonlast oder Peak-Speichergrenze.
 
 ## Runtime-Task-Ownership (Zwischenstand)
 
