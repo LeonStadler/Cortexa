@@ -278,6 +278,74 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         XCTAssertTrue(completedAttempts.allSatisfy { $0.asrTranscript == nil })
     }
 
+    func testSuccessfulAudioReprocessingAppliesImmediateRetentionAfterReleasingReadLease() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("reprocess-immediate-audio-retention-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let jobID = UUID()
+        let createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let attempt = DictationProcessingAttempt(
+            id: UUID(), jobID: jobID, pipeline: .finalize, state: .succeeded,
+            configuration: makeSnapshot(), createdAt: createdAt, updatedAt: createdAt,
+            checkpointStage: DictationProcessingCheckpointStage.complete.rawValue,
+            checkpointOffset: 16_000, failureMessage: nil)
+        try repository.createJobAndAttempt(
+            job: DictationJob(
+                id: jobID, createdAt: createdAt, updatedAt: createdAt,
+                state: .completed, activeResultRevisionID: nil),
+            attempt: attempt)
+        _ = try repository.appendResultRevision(
+            jobID: jobID, attemptID: attempt.id, transcript: "Previous transcript", createdAt: createdAt)
+
+        let audioURL = audioDirectory.appendingPathComponent("\(jobID.uuidString).f32")
+        let audioSamples = [Float](repeating: 0.01, count: 16_000)
+        try audioSamples.withUnsafeBytes { try Data($0).write(to: audioURL) }
+
+        let tracker = ReprocessingTracker()
+        let repositoryProvider = SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL)
+        let audioArtifacts = AudioJournalArtifactStore(directoryURL: audioDirectory)
+        let maintenanceStore = SQLiteDictationJobMaintenanceStore(
+            repositoryProvider: repositoryProvider,
+            audioArtifacts: audioArtifacts,
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root))
+        maintenanceStore.setAudioRetentionPolicy(.immediately)
+        let jobStore = DurableDictationJobCoordinator(
+            repositoryProvider: repositoryProvider,
+            maintenanceStore: maintenanceStore,
+            audioJournalArtifactStore: audioArtifacts,
+            audioProcessingQueue: AudioProcessingQueue(
+                label: "cortexa.test.reprocess-immediate-audio-retention",
+                qos: .userInitiated))
+        let coordinator = DictationReprocessingCoordinator(
+            jobStore: jobStore,
+            audioArtifacts: jobStore.audioJournalArtifactStore,
+            speechModelArtifactLocator: SpeechModelArtifactLocator(),
+            textProcessor: DictationTextProcessor(),
+            finalTextProcessing: FinalTextPipeline(),
+            aiServiceProvider: { AIProcessingService() },
+            publishFinalTranscript: { event in tracker.recordPublishedTranscript(event.text) },
+            publishDiagnostic: { message in tracker.recordDiagnostic(message) },
+            publishProcessingOutcome: { _ in },
+            injectedOperation: nil,
+            audioTranscriptionOperation: { _, _ in
+                tracker.recordTranscription()
+                return FinalTranscript(text: "Reprocessed transcript", segments: [], language: "de")
+            })
+
+        let task = try XCTUnwrap(coordinator.start(jobID: jobID))
+        try await coordinator.waitForCompletion(of: task)
+
+        XCTAssertEqual(tracker.transcriptionCount, 1)
+        XCTAssertEqual(tracker.publishedTranscript, "Reprocessed transcript")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audioURL.path))
+        XCTAssertTrue(tracker.diagnostics.isEmpty)
+    }
+
     func testReprocessingReportsSavedAIProviderMismatchAndKeepsText() async throws {
         let (tracker, provider) = try await runTextReprocessingWithAI(
             snapshot: makeAISnapshot(providerID: "saved-provider", modelID: "saved-provider::model"),
@@ -516,11 +584,13 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         private var storedAIProviderCallCount = 0
         private var storedPublishedTranscript: String?
         private var storedProcessingOutcome: AIProcessingOutcome?
+        private var storedDiagnostics: [String] = []
 
         var transcriptionCount: Int { withLock { storedTranscriptionCount } }
         var aiProviderCallCount: Int { withLock { storedAIProviderCallCount } }
         var publishedTranscript: String? { withLock { storedPublishedTranscript } }
         var processingOutcome: AIProcessingOutcome? { withLock { storedProcessingOutcome } }
+        var diagnostics: [String] { withLock { storedDiagnostics } }
 
         func recordTranscription() { withLock { storedTranscriptionCount += 1 } }
         func recordAIProviderCall() -> Int {
@@ -534,6 +604,9 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         }
         func recordProcessingOutcome(_ outcome: AIProcessingOutcome) {
             withLock { storedProcessingOutcome = outcome }
+        }
+        func recordDiagnostic(_ diagnostic: String) {
+            withLock { storedDiagnostics.append(diagnostic) }
         }
 
         private func withLock<T>(_ operation: () -> T) -> T {
