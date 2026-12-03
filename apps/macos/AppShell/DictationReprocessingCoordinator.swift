@@ -245,12 +245,19 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                         localeIdentifier: $0.localeIdentifier)
                 })
             let aiSettings = try reprocessingAIConfiguration(snapshot)
+            let aiService = try aiServiceProvider()
+            let aiUnavailableReason = reprocessingAIUnavailableReason(
+                snapshot: snapshot,
+                configuration: aiSettings,
+                service: aiService)
             let processed = await finalTextProcessing.process(
                 text: transcript,
                 input: FinalTextPipelineInput(
                     locale: locale,
                     snippetMatcher: snippetMatcher,
-                    aiService: try aiServiceProvider(),
+                    aiService: aiUnavailableReason == nil
+                        ? aiService
+                        : AIProcessingService(providers: []),
                     configuration: aiSettings,
                     context: nil,
                     dictionaryTerms: snapshot.dictionaryTerms,
@@ -276,7 +283,13 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                     mode: sourceAttempt.pipeline == .live ? .streaming : .finalize,
                     deliveryOutcome: .historyOnlyNoTarget,
                     jobID: jobID))
-            publishProcessingOutcome(processed.outcome)
+            publishProcessingOutcome(
+                aiUnavailableReason.map {
+                    .failedFallback(
+                        text: processed.transcript,
+                        modelID: snapshot.aiModelID,
+                        reason: $0)
+                } ?? processed.outcome)
         } catch {
             let wasCancelled = error is CancellationError || Task.isCancelled
             try jobStore.recordReprocessingFailure(
@@ -344,6 +357,33 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             toneAdjustmentEnabled: snapshot.aiOptions.toneAdjustmentEnabled,
             salutationAdjustmentEnabled: snapshot.aiOptions.salutationAdjustmentEnabled,
             formatAdaptationEnabled: snapshot.aiOptions.formatAdaptationEnabled)
+    }
+
+    private func reprocessingAIUnavailableReason(
+        snapshot: DictationConfigurationSnapshot,
+        configuration: AIProcessingConfiguration,
+        service: AIProcessingService
+    ) -> String? {
+        guard configuration.enabled,
+              configuration.applyToFinalResult,
+              configuration.requiresAIModelInvocation else { return nil }
+        guard let modelID = snapshot.aiModelID else {
+            return "The saved AI selection is unavailable because this attempt has no selected model. Keeping the original text."
+        }
+        guard let providerID = snapshot.aiProviderID else {
+            return "The saved AI selection is unavailable because this attempt has no provider identity. Keeping the original text."
+        }
+        guard let model = service.catalog().model(id: modelID) else {
+            return "The saved AI model \(modelID) is not available in the configured provider catalog. Keeping the original text."
+        }
+        guard model.providerID == providerID else {
+            return "The saved AI model \(modelID) belongs to provider \(model.providerID), but this attempt selected provider \(providerID). Keeping the original text."
+        }
+        guard model.availability.isAvailable else {
+            let reason = model.availability.reason ?? "The saved AI model is currently unavailable."
+            return "The saved AI model \(modelID) is unavailable: \(reason) Keeping the original text."
+        }
+        return nil
     }
 
     private func reprocessingLocale(_ languageCode: String) -> Locale {

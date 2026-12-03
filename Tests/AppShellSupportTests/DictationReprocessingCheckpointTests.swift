@@ -278,6 +278,157 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         XCTAssertTrue(completedAttempts.allSatisfy { $0.asrTranscript == nil })
     }
 
+    func testReprocessingReportsSavedAIProviderMismatchAndKeepsText() async throws {
+        let (tracker, provider) = try await runTextReprocessingWithAI(
+            snapshot: makeAISnapshot(providerID: "saved-provider", modelID: "saved-provider::model"),
+            provider: CountingAIProvider(
+                id: "current-provider",
+                model: AIModelDescriptor(
+                    id: "saved-provider::model",
+                    providerID: "current-provider",
+                    requestModelID: "model",
+                    displayName: "Current model",
+                    providerKind: .remoteAPI,
+                    availability: .available,
+                    quickSettingsEligible: true)))
+
+        XCTAssertEqual(tracker.publishedTranscript, "Saved source text")
+        XCTAssertEqual(provider.callCount, 0)
+        guard case .failedFallback(let text, let modelID, let reason)? = tracker.processingOutcome else {
+            return XCTFail("Expected a visible AI fallback outcome for the provider mismatch.")
+        }
+        XCTAssertEqual(text, "Saved source text")
+        XCTAssertEqual(modelID, "saved-provider::model")
+        XCTAssertTrue(reason.contains("selected provider saved-provider"))
+    }
+
+    func testReprocessingUsesAvailableSavedAIProviderAndModel() async throws {
+        let (tracker, provider) = try await runTextReprocessingWithAI(
+            snapshot: makeAISnapshot(providerID: "saved-provider", modelID: "saved-provider::model"),
+            provider: CountingAIProvider(
+                id: "saved-provider",
+                model: AIModelDescriptor(
+                    id: "saved-provider::model",
+                    providerID: "saved-provider",
+                    requestModelID: "model",
+                    displayName: "Saved model",
+                    providerKind: .remoteAPI,
+                    availability: .available,
+                    quickSettingsEligible: true)))
+
+        XCTAssertEqual(provider.callCount, 1)
+        XCTAssertEqual(tracker.publishedTranscript, "AI reprocessed source text")
+        guard case .processed(_, "saved-provider::model")? = tracker.processingOutcome else {
+            return XCTFail("Expected the saved, available model to process the transcript.")
+        }
+    }
+
+    func testReprocessingReportsUnavailableSavedAIModelAndKeepsText() async throws {
+        let (tracker, provider) = try await runTextReprocessingWithAI(
+            snapshot: makeAISnapshot(providerID: "saved-provider", modelID: "saved-provider::model"),
+            provider: CountingAIProvider(
+                id: "saved-provider",
+                model: AIModelDescriptor(
+                    id: "saved-provider::model",
+                    providerID: "saved-provider",
+                    requestModelID: "model",
+                    displayName: "Unavailable model",
+                    providerKind: .remoteAPI,
+                    availability: .unavailable(reason: "provider removed the model"),
+                    quickSettingsEligible: true)))
+
+        XCTAssertEqual(tracker.publishedTranscript, "Saved source text")
+        XCTAssertEqual(provider.callCount, 0)
+        guard case .failedFallback(let text, let modelID, let reason)? = tracker.processingOutcome else {
+            return XCTFail("Expected a visible AI fallback outcome for the unavailable saved model.")
+        }
+        XCTAssertEqual(text, "Saved source text")
+        XCTAssertEqual(modelID, "saved-provider::model")
+        XCTAssertTrue(reason.contains("provider removed the model"))
+    }
+
+    private func runTextReprocessingWithAI(
+        snapshot: DictationConfigurationSnapshot,
+        provider: CountingAIProvider
+    ) async throws -> (ReprocessingTracker, CountingAIProvider) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("reprocess-ai-provenance-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let jobID = UUID()
+        let createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let attempt = DictationProcessingAttempt(
+            id: UUID(), jobID: jobID, pipeline: .finalize, state: .succeeded,
+            configuration: snapshot, createdAt: createdAt, updatedAt: createdAt,
+            checkpointStage: DictationProcessingCheckpointStage.complete.rawValue,
+            checkpointOffset: 0, failureMessage: nil)
+        try repository.createJobAndAttempt(
+            job: DictationJob(
+                id: jobID, createdAt: createdAt, updatedAt: createdAt,
+                state: .completed, activeResultRevisionID: nil),
+            attempt: attempt)
+        _ = try repository.appendResultRevision(
+            jobID: jobID,
+            attemptID: attempt.id,
+            transcript: "Saved source text",
+            createdAt: createdAt)
+
+        let tracker = ReprocessingTracker()
+        let repositoryProvider = SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL)
+        let audioArtifacts = AudioJournalArtifactStore(directoryURL: audioDirectory)
+        let maintenanceStore = SQLiteDictationJobMaintenanceStore(
+            repositoryProvider: repositoryProvider,
+            audioArtifacts: audioArtifacts,
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root))
+        let jobStore = DurableDictationJobCoordinator(
+            repositoryProvider: repositoryProvider,
+            maintenanceStore: maintenanceStore,
+            audioJournalArtifactStore: audioArtifacts,
+            audioProcessingQueue: AudioProcessingQueue(
+                label: "cortexa.test.reprocess-ai-provenance",
+                qos: .userInitiated))
+        let coordinator = DictationReprocessingCoordinator(
+            jobStore: jobStore,
+            audioArtifacts: jobStore.audioJournalArtifactStore,
+            speechModelArtifactLocator: SpeechModelArtifactLocator(),
+            textProcessor: DictationTextProcessor(),
+            finalTextProcessing: FinalTextPipeline(),
+            aiServiceProvider: { AIProcessingService(providers: [provider]) },
+            publishFinalTranscript: { event in tracker.recordPublishedTranscript(event.text) },
+            publishDiagnostic: { _ in },
+            publishProcessingOutcome: { outcome in tracker.recordProcessingOutcome(outcome) },
+            injectedOperation: nil,
+            audioTranscriptionOperation: nil)
+
+        let task = try XCTUnwrap(coordinator.start(jobID: jobID))
+        try await coordinator.waitForCompletion(of: task)
+        XCTAssertEqual(try repository.resultRevisions(jobID: jobID).count, 2)
+        return (tracker, provider)
+    }
+
+    private func makeAISnapshot(
+        providerID: String,
+        modelID: String
+    ) throws -> DictationConfigurationSnapshot {
+        let data = try JSONEncoder().encode(makeSnapshot())
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["aiProviderID"] = providerID
+        object["aiModelID"] = modelID
+        var aiOptions = try XCTUnwrap(object["aiOptions"] as? [String: Any])
+        aiOptions["enabled"] = true
+        aiOptions["applyToFinalResult"] = true
+        aiOptions["cleanupEnabled"] = true
+        aiOptions["cleanupIntensity"] = 0.8
+        object["aiOptions"] = aiOptions
+        return try JSONDecoder().decode(
+            DictationConfigurationSnapshot.self,
+            from: JSONSerialization.data(withJSONObject: object))
+    }
+
     private func makeSnapshot() -> DictationConfigurationSnapshot {
         DictationConfigurationSnapshot(
             snapshotSchemaVersion: 1, pipelineVersion: 1,
@@ -349,10 +500,12 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         private var storedTranscriptionCount = 0
         private var storedAIProviderCallCount = 0
         private var storedPublishedTranscript: String?
+        private var storedProcessingOutcome: AIProcessingOutcome?
 
         var transcriptionCount: Int { withLock { storedTranscriptionCount } }
         var aiProviderCallCount: Int { withLock { storedAIProviderCallCount } }
         var publishedTranscript: String? { withLock { storedPublishedTranscript } }
+        var processingOutcome: AIProcessingOutcome? { withLock { storedProcessingOutcome } }
 
         func recordTranscription() { withLock { storedTranscriptionCount += 1 } }
         func recordAIProviderCall() -> Int {
@@ -364,11 +517,46 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         func recordPublishedTranscript(_ transcript: String) {
             withLock { storedPublishedTranscript = transcript }
         }
+        func recordProcessingOutcome(_ outcome: AIProcessingOutcome) {
+            withLock { storedProcessingOutcome = outcome }
+        }
 
         private func withLock<T>(_ operation: () -> T) -> T {
             lock.lock()
             defer { lock.unlock() }
             return operation()
+        }
+    }
+
+    private final class CountingAIProvider: AITextProcessingProviding, @unchecked Sendable {
+        let providerID: String
+        let providerKind: AIProviderKind = .remoteAPI
+        private let model: AIModelDescriptor
+        private let lock = NSLock()
+        private var storedCallCount = 0
+
+        var callCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return storedCallCount
+        }
+
+        init(id: String, model: AIModelDescriptor) {
+            providerID = id
+            self.model = model
+        }
+
+        func models() -> [AIModelDescriptor] { [model] }
+
+        func process(_ request: AIProcessingRequest, model: AIModelDescriptor) async throws -> String {
+            recordCall()
+            return "AI reprocessed source text"
+        }
+
+        private func recordCall() {
+            lock.lock()
+            defer { lock.unlock() }
+            storedCallCount += 1
         }
     }
 }
