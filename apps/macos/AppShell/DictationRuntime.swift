@@ -822,8 +822,9 @@ final class DictationRuntime: @unchecked Sendable {
                     invalidateLiveInsertion: { [weak self] generation in
                         self?.notifyLiveCoordinatorOfInvalidation(before: generation)
                     },
-                    resetStreamingEngine: { [weak self] in
-                        self?.speechEngineConfigurationCoordinator.currentEngine().resetStreaming()
+                    cancelStreamingAndWait: { [weak self] in
+                        await self?.speechEngineConfigurationCoordinator.currentEngine()
+                            .cancelStreamingAndWait()
                     },
                     resumePausedPlayback: { [weak self] in
                         guard let self else { return }

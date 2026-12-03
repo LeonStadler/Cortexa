@@ -113,7 +113,7 @@ final class DictationLiveInsertionLifecycleCoordinatorTests: XCTestCase {
                         insertionCoordinator,
                         invalidatedBefore: generation))
                 },
-                resetStreamingEngine: {},
+                cancelStreamingAndWait: {},
                 resumePausedPlayback: {},
                 resetTranscriptStabilizer: {},
                 publishSessionActivity: { _ in },

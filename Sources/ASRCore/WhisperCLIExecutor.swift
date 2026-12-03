@@ -54,7 +54,8 @@ enum WhisperCLIExecutor {
         beamSize: Int,
         outputBase: URL,
         timeout: TimeInterval = 90,
-        debugLog: ((String) -> Void)? = nil
+        debugLog: ((String) -> Void)? = nil,
+        cancellationControl: ASRProcessCancellationControl
     ) throws -> URL {
         try runControlled(
             cliPath: cliPath,
@@ -68,7 +69,7 @@ enum WhisperCLIExecutor {
             outputBase: outputBase,
             timeout: timeout,
             debugLog: debugLog,
-            cancellationControl: nil)
+            cancellationControl: cancellationControl)
     }
 
     private static func runControlled(

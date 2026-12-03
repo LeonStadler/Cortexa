@@ -12,7 +12,7 @@ struct DictationSessionCleanupOperations {
     let cancelStartTask: (UUID) -> Void
     let cancelPendingStreamingInsertion: () -> Void
     let invalidateLiveInsertion: (UInt64) -> Void
-    let resetStreamingEngine: () -> Void
+    let cancelStreamingAndWait: () async -> Void
     let resumePausedPlayback: () -> Void
     let resetTranscriptStabilizer: () -> Void
     let publishSessionActivity: (Bool) -> Void
@@ -54,7 +54,7 @@ struct DictationSessionCleanupCoordinator {
         operations.cancelStartTask(sessionID)
         operations.cancelPendingStreamingInsertion()
         operations.invalidateLiveInsertion(generation)
-        operations.resetStreamingEngine()
+        await operations.cancelStreamingAndWait()
         operations.resumePausedPlayback()
         operations.resetTranscriptStabilizer()
         operations.publishSessionActivity(false)

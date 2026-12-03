@@ -3,9 +3,9 @@ import Foundation
 /// A speech recognizer that can process live audio and persisted recordings.
 ///
 /// `prepare(modelAt:config:)` asynchronously loads and warms the selected model.
-/// Cancellation invalidates the active streaming session and prevents its results from
-/// being published. An implementation may not be able to interrupt underlying native
-/// or subprocess inference already in progress. `releaseResources()` drops model resources.
+/// `cancelStreaming()` immediately invalidates the active session. When an adapter can have
+/// inference still using resources after that call, `cancelStreamingAndWait()` must also drain it
+/// before returning. `releaseResources()` drops model resources.
 public protocol SpeechRecognitionEngine: AnyObject {
     func prepare(modelAt path: URL, config: ASRConfig) async throws
     func startStreaming() throws
@@ -20,6 +20,8 @@ public protocol SpeechRecognitionEngine: AnyObject {
     func stopStreaming() async throws -> FinalTranscript
     func resetStreaming()
     func cancelStreaming()
+    /// Cancels active partial inference and waits until it can no longer consume runtime resources.
+    func cancelStreamingAndWait() async
     func releaseResources()
     func transcribeFile(url: URL) async throws -> FinalTranscript
     func transcribeFile(url: URL, configuration: ASRConfig) async throws -> FinalTranscript
@@ -27,6 +29,12 @@ public protocol SpeechRecognitionEngine: AnyObject {
     var onDiagnostic: ((String) -> Void)? { get set }
     var onPartial: ((PartialTranscript) -> Void)? { get set }
     var onFinalSegment: ((FinalSegment) -> Void)? { get set }
+}
+
+public extension SpeechRecognitionEngine {
+    func cancelStreamingAndWait() async {
+        cancelStreaming()
+    }
 }
 
 public protocol AudioCapture: AnyObject {

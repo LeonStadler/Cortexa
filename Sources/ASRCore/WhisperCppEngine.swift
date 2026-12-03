@@ -23,6 +23,7 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
     private var sequence = 0
     private var decodeVersion = 0
     private var sessionGeneration = 0
+    private var partialCancellationControl: ASRProcessCancellationControl?
 
     // Live partials use at most this much audio; standalone sessions also retain audio for stopStreaming().
     private let maxPartialDecodeWindowSamples = 16_000 * 45
@@ -45,6 +46,7 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
     }
 
     public func prepare(modelAt path: URL, config: ASRConfig) async throws {
+        await cancelStreamingAndWait()
         let generation = stateQueue.sync { () -> Int in
             sessionGeneration += 1
             isStreaming = false
@@ -237,8 +239,15 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
         }
     }
 
+    public func cancelStreamingAndWait() async {
+        cancelStreaming()
+        await withCheckedContinuation { continuation in
+            decodeQueue.async { continuation.resume() }
+        }
+    }
+
     public func resetStreaming() {
-        stateQueue.sync {
+        let cancellationControl = stateQueue.sync { () -> ASRProcessCancellationControl? in
             isStreaming = false
             sessionGeneration += 1
             streamingSamples.removeAll(keepingCapacity: false)
@@ -246,7 +255,9 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             totalStreamingSamples = 0
             sequence = 0
             decodeVersion += 1
+            return partialCancellationControl
         }
+        cancellationControl?.cancel()
         emitDebug("engine.resetStreaming")
     }
 
@@ -255,7 +266,7 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
     }
 
     public func releaseResources() {
-        stateQueue.sync {
+        let cancellationControl = stateQueue.sync { () -> ASRProcessCancellationControl? in
             isStreaming = false
             sessionGeneration += 1
             streamingSamples.removeAll(keepingCapacity: false)
@@ -266,7 +277,9 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             modelPath = nil
             config = nil
             resolvedCLIPath = nil
+            return partialCancellationControl
         }
+        cancellationControl?.cancel()
         emitDebug("engine.releaseResources")
     }
 
@@ -315,9 +328,20 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
     }
 
     private func runPartialDecode(samples: [Float], version: Int, generation: Int) {
+        let cancellationControl = ASRProcessCancellationControl()
+        let admitted = stateQueue.sync { () -> Bool in
+            guard isStreaming, sessionGeneration == generation, decodeVersion == version else {
+                return false
+            }
+            partialCancellationControl = cancellationControl
+            return true
+        }
+        guard admitted else { return }
+
         defer {
-            stateQueue.async { [weak self] in
-                guard let self, self.sessionGeneration == generation else { return }
+            stateQueue.sync {
+                guard partialCancellationControl === cancellationControl else { return }
+                partialCancellationControl = nil
                 self.isDecodingPartial = false
             }
         }
@@ -332,7 +356,12 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
         }
 
         do {
-            let partial = try transcribe(samples: samples, config: snapshot.0, modelPath: snapshot.1, cliPath: snapshot.2)
+            let partial = try transcribe(
+                samples: samples,
+                config: snapshot.0,
+                modelPath: snapshot.1,
+                cliPath: snapshot.2,
+                cancellationControl: cancellationControl)
 
             let update = stateQueue.sync { () -> (shouldPublish: Bool, sequence: Int) in
                 guard isStreaming, sessionGeneration == generation, version == decodeVersion else {
@@ -350,7 +379,13 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
         }
     }
 
-    private func transcribe(samples: [Float], config: ASRConfig, modelPath: URL, cliPath: URL) throws -> FinalTranscript {
+    private func transcribe(
+        samples: [Float],
+        config: ASRConfig,
+        modelPath: URL,
+        cliPath: URL,
+        cancellationControl: ASRProcessCancellationControl
+    ) throws -> FinalTranscript {
         let tempDir = try makeTempDirectory(prefix: "wispr_stream")
         let wavURL = tempDir.appendingPathComponent("input.wav")
         try WAVWriter.writePCMFloat32Mono16k(samples, to: wavURL)
@@ -359,7 +394,12 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             try? FileManager.default.removeItem(at: tempDir)
         }
 
-        return try transcribeWavFile(wavURL: wavURL, config: config, modelPath: modelPath, cliPath: cliPath)
+        return try transcribeWavFile(
+            wavURL: wavURL,
+            config: config,
+            modelPath: modelPath,
+            cliPath: cliPath,
+            cancellationControl: cancellationControl)
     }
 
     private func transcribeAsync(
@@ -383,7 +423,13 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             cliPath: cliPath)
     }
 
-    private func transcribeWavFile(wavURL: URL, config: ASRConfig, modelPath: URL, cliPath: URL) throws -> FinalTranscript {
+    private func transcribeWavFile(
+        wavURL: URL,
+        config: ASRConfig,
+        modelPath: URL,
+        cliPath: URL,
+        cancellationControl: ASRProcessCancellationControl
+    ) throws -> FinalTranscript {
         let tempDir = try makeTempDirectory(prefix: "wispr_decode")
         let outputBase = tempDir.appendingPathComponent("result")
 
@@ -408,7 +454,8 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             outputBase: outputBase,
             debugLog: { [weak self] message in
                 self?.emitDebug(message)
-            }
+            },
+            cancellationControl: cancellationControl
         )
 
         guard FileManager.default.fileExists(atPath: jsonURL.path) else {

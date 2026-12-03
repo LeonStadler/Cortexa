@@ -130,6 +130,56 @@ final class WhisperCppEngineLifecycleTests: XCTestCase {
         XCTAssertNoThrow(try engine.startStreaming())
         engine.resetStreaming()
     }
+
+    func testPrepareCancelsAndDrainsActivePartialProcessBeforeReplacingModel() async throws {
+        #if os(macOS)
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory
+            .appendingPathComponent("whisper_partial_cancel_\(UUID().uuidString)", isDirectory: true)
+        defer { try? fileManager.removeItem(at: root) }
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let marker = root.appendingPathComponent("started")
+        let cli = root.appendingPathComponent("slow-whisper-cli")
+        try Data("#!/bin/sh\ntrap '' INT TERM\necho started > '\(marker.path)'\nexec /bin/sleep 30\n".utf8)
+            .write(to: cli)
+        try fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: cli.path)
+
+        let firstModel = root.appendingPathComponent("first.bin")
+        let replacementModel = root.appendingPathComponent("replacement.bin")
+        try Data([0x01]).write(to: firstModel)
+        try Data([0x02]).write(to: replacementModel)
+
+        let configuration = ASRConfig(
+            languageHint: "en",
+            modelID: "test-model",
+            latencyProfile: .streaming)
+        let engine = WhisperCppEngine(cliPath: cli)
+        let latePartial = expectation(description: "cancelled partial must not be published")
+        latePartial.isInverted = true
+        engine.onPartial = { _ in latePartial.fulfill() }
+        try await engine.prepare(modelAt: firstModel, config: configuration)
+        try engine.startStreaming()
+        let audio = [Float](repeating: 0.1, count: 16_000)
+        try audio.withUnsafeBufferPointer {
+            try engine.pushAudioPCM16kMono($0.baseAddress!, frameCount: $0.count)
+        }
+
+        let startupDeadline = Date().addingTimeInterval(3)
+        while !fileManager.fileExists(atPath: marker.path), Date() < startupDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(fileManager.fileExists(atPath: marker.path), "The fake Whisper process should start.")
+
+        let drainStartedAt = Date()
+        try await engine.prepare(modelAt: replacementModel, config: configuration)
+        XCTAssertLessThan(Date().timeIntervalSince(drainStartedAt), 5)
+        XCTAssertNoThrow(try engine.startStreaming())
+        engine.resetStreaming()
+
+        await fulfillment(of: [latePartial], timeout: 0.1)
+        #endif
+    }
 }
 
 private func XCTAssertThrowsErrorAsync<T>(

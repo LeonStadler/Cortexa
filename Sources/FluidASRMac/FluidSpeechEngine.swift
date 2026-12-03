@@ -245,6 +245,21 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
         resetStreaming()
     }
 
+    public func cancelStreamingAndWait() async {
+        let pending = locked { () -> Task<Void, Never>? in
+            generation &+= 1
+            running = false
+            audio = FluidStreamingAudioBuffer(retention: .fullRecording)
+            committed = []
+            let pending = partialTask
+            partialTask = nil
+            return pending
+        }
+        pending?.cancel()
+        await pending?.value
+        await drainCallbacks()
+    }
+
     public func releaseResources() {
         let pending = locked { () -> Task<Void, Never>? in
             generation &+= 1
