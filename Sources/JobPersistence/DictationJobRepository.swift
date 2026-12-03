@@ -959,6 +959,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     private func migrate() throws {
         try withLock {
+            try sanitizeExistingSchemaMigrationBackups()
             var version = try { () throws -> Int in
                 let statement = try prepare("PRAGMA user_version")
                 defer { sqlite3_finalize(statement) }
@@ -975,11 +976,19 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             if version > 0 && version < 8 {
                 let directory = schemaMigrationBackupDirectory()
                 let backupURL = directory.appendingPathComponent("schema-v\(version)-\(UUID().uuidString).sqlite")
+                let pendingBackupURL = backupURL.appendingPathExtension("pending")
                 do {
-                    try SQLiteDatabaseSnapshot.copy(source: database, to: backupURL)
-                    try SQLiteDatabaseSnapshot.removePersistedPromptContexts(from: backupURL)
+                    try SQLiteDatabaseSnapshot.copy(source: database, to: pendingBackupURL)
+                    try SQLiteDatabaseSnapshot.removePersistedPromptContexts(from: pendingBackupURL)
+                    try FileManager.default.moveItem(at: pendingBackupURL, to: backupURL)
+                    try SecurePersistence.hardenFileIfPresent(at: backupURL)
                 } catch let backupError {
-                    for path in [backupURL.path, backupURL.path + "-wal", backupURL.path + "-shm", backupURL.path + "-journal"] {
+                    for path in [
+                        pendingBackupURL.path, pendingBackupURL.path + "-wal",
+                        pendingBackupURL.path + "-shm", pendingBackupURL.path + "-journal",
+                        backupURL.path, backupURL.path + "-wal", backupURL.path + "-shm",
+                        backupURL.path + "-journal"
+                    ] {
                         if FileManager.default.fileExists(atPath: path) {
                             do { try FileManager.default.removeItem(atPath: path) }
                             catch let cleanupError {
@@ -1250,28 +1259,55 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             .appendingPathComponent("sqlite-schema-backups", isDirectory: true)
     }
 
+    private func sanitizeExistingSchemaMigrationBackups() throws {
+        let fileManager = FileManager.default
+        let directory = schemaMigrationBackupDirectory()
+        guard fileManager.fileExists(atPath: directory.path) else { return }
+        let contents = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        for url in contents where isPendingSchemaMigrationBackupComponent(url.lastPathComponent) {
+            try fileManager.removeItem(at: url)
+        }
+        let backups = contents
+            .filter { isSchemaMigrationBackupComponent($0.lastPathComponent) && $0.pathExtension == "sqlite" }
+        for backup in backups {
+            try SQLiteDatabaseSnapshot.removePersistedPromptContexts(from: backup)
+        }
+    }
+
     private func removeSchemaMigrationBackups() throws {
         let fileManager = FileManager.default
         let directory = schemaMigrationBackupDirectory()
         guard fileManager.fileExists(atPath: directory.path) else { return }
         for url in try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-            let name = url.lastPathComponent
-            let base: String
-            if name.hasSuffix("-wal") || name.hasSuffix("-shm") {
-                base = String(name.dropLast(4))
-            } else if name.hasSuffix("-journal") {
-                base = String(name.dropLast(8))
-            } else {
-                base = name
-            }
-            guard base.hasPrefix("schema-v"), base.hasSuffix(".sqlite") else { continue }
-            let stem = base.dropLast(".sqlite".count)
-            let versionStart = stem.index(stem.startIndex, offsetBy: "schema-v".count)
-            guard let separator = stem[versionStart...].firstIndex(of: "-"),
-                  Int(stem[versionStart..<separator]) != nil,
-                  UUID(uuidString: String(stem[stem.index(after: separator)...])) != nil else { continue }
+            guard isSchemaMigrationBackupComponent(url.lastPathComponent)
+                || isPendingSchemaMigrationBackupComponent(url.lastPathComponent) else { continue }
             try fileManager.removeItem(at: url)
         }
+    }
+
+    private func isSchemaMigrationBackupComponent(_ name: String) -> Bool {
+        isVersionedSchemaMigrationBackupComponent(name, suffix: ".sqlite")
+    }
+
+    private func isPendingSchemaMigrationBackupComponent(_ name: String) -> Bool {
+        isVersionedSchemaMigrationBackupComponent(name, suffix: ".sqlite.pending")
+    }
+
+    private func isVersionedSchemaMigrationBackupComponent(_ name: String, suffix: String) -> Bool {
+        let base: String
+        if name.hasSuffix("-wal") || name.hasSuffix("-shm") {
+            base = String(name.dropLast(4))
+        } else if name.hasSuffix("-journal") {
+            base = String(name.dropLast(8))
+        } else {
+            base = name
+        }
+        guard base.hasPrefix("schema-v"), base.hasSuffix(suffix) else { return false }
+        let stem = base.dropLast(suffix.count)
+        let versionStart = stem.index(stem.startIndex, offsetBy: "schema-v".count)
+        guard let separator = stem[versionStart...].firstIndex(of: "-") else { return false }
+        return Int(stem[versionStart..<separator]) != nil
+            && UUID(uuidString: String(stem[stem.index(after: separator)...])) != nil
     }
 
     private func legacyHistoryImportExists() throws -> Bool {
@@ -1610,27 +1646,7 @@ private enum SQLiteDatabaseSnapshot {
                 message: String(cString: sqlite3_errmsg(destination)),
                 operation: "copy database snapshot")
         }
-        let checkpointResult = sqlite3_wal_checkpoint_v2(destination, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
-        guard checkpointResult == SQLITE_OK else {
-            throw JobPersistenceError.database(
-                code: checkpointResult, message: String(cString: sqlite3_errmsg(destination)),
-                operation: "checkpoint database snapshot")
-        }
-        var journalStatement: OpaquePointer?
-        let journalResult = sqlite3_prepare_v2(destination, "PRAGMA journal_mode = DELETE", -1, &journalStatement, nil)
-        guard journalResult == SQLITE_OK, let journalStatement else {
-            throw JobPersistenceError.database(
-                code: journalResult, message: String(cString: sqlite3_errmsg(destination)),
-                operation: "prepare snapshot journal mode")
-        }
-        let journalStep = sqlite3_step(journalStatement)
-        let journalMode = sqlite3_column_text(journalStatement, 0).map { String(cString: $0) }
-        sqlite3_finalize(journalStatement)
-        guard journalStep == SQLITE_ROW, journalMode?.lowercased() == "delete" else {
-            throw JobPersistenceError.invalidData("SQLite-Sicherung konnte nicht als eigenständige Datei abgeschlossen werden.")
-        }
-        try verify(destination)
-        try SecurePersistence.hardenFileIfPresent(at: destinationURL)
+        try finalizeStandaloneBackup(destination, at: destinationURL, operationPrefix: "snapshot")
     }
 
     static func removePersistedPromptContexts(from url: URL) throws {
@@ -1667,10 +1683,21 @@ private enum SQLiteDatabaseSnapshot {
                 guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                     throw JobPersistenceError.invalidData("Schema backup contains an invalid attempt snapshot object.")
                 }
+                let containsPromptContext = object["aiPromptContext"] != nil
+                    || object["livePromptContext"] != nil
+                    || object["finalPromptContext"] != nil
                 object.removeValue(forKey: "aiPromptContext")
                 object.removeValue(forKey: "livePromptContext")
                 object.removeValue(forKey: "finalPromptContext")
-                snapshots.append((id, try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])))
+                if containsPromptContext {
+                    snapshots.append((id, try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])))
+                }
+            }
+
+            guard !snapshots.isEmpty else {
+                try execute("COMMIT", on: database, operation: "commit unchanged schema backup cleanup")
+                try finalizeStandaloneBackup(database, at: url, operationPrefix: "unchanged schema backup")
+                return
             }
 
             var update: OpaquePointer?
@@ -1713,6 +1740,41 @@ private enum SQLiteDatabaseSnapshot {
             throw operationError
         }
         try execute("VACUUM", on: database, operation: "compact sanitized schema backup")
+        try finalizeStandaloneBackup(database, at: url, operationPrefix: "sanitized schema backup")
+    }
+
+    private static func finalizeStandaloneBackup(
+        _ database: OpaquePointer,
+        at url: URL,
+        operationPrefix: String
+    ) throws {
+        var logFrames: Int32 = -1
+        var checkpointedFrames: Int32 = -1
+        let checkpointResult = sqlite3_wal_checkpoint_v2(
+            database, nil, SQLITE_CHECKPOINT_TRUNCATE, &logFrames, &checkpointedFrames)
+        guard checkpointResult == SQLITE_OK else {
+            throw JobPersistenceError.database(
+                code: checkpointResult,
+                message: String(cString: sqlite3_errmsg(database)),
+                operation: "\(operationPrefix) checkpoint WAL")
+        }
+
+        var journalStatement: OpaquePointer?
+        let journalResult = sqlite3_prepare_v2(
+            database, "PRAGMA journal_mode = DELETE", -1, &journalStatement, nil)
+        guard journalResult == SQLITE_OK, let journalStatement else {
+            throw JobPersistenceError.database(
+                code: journalResult,
+                message: String(cString: sqlite3_errmsg(database)),
+                operation: "\(operationPrefix) journal mode")
+        }
+        let journalStep = sqlite3_step(journalStatement)
+        let journalMode = sqlite3_column_text(journalStatement, 0).map { String(cString: $0) }
+        sqlite3_finalize(journalStatement)
+        guard journalStep == SQLITE_ROW, journalMode?.lowercased() == "delete" else {
+            throw JobPersistenceError.invalidData(
+                "SQLite-Sicherung konnte nicht als eigenständige Datei abgeschlossen werden.")
+        }
         try verify(database)
         try SecurePersistence.hardenFileIfPresent(at: url)
     }

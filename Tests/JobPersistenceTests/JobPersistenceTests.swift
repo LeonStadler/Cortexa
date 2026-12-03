@@ -203,14 +203,30 @@ final class JobPersistenceTests: XCTestCase {
 
         let jobID = try XCTUnwrap(UUID(uuidString: "11111111-1111-4111-8111-111111111111"))
         let attemptID = try XCTUnwrap(UUID(uuidString: "22222222-2222-4222-8222-222222222222"))
+        let staleBackupDirectory = databaseURL.deletingLastPathComponent()
+            .appendingPathComponent("sqlite-schema-backups", isDirectory: true)
+        try FileManager.default.createDirectory(at: staleBackupDirectory, withIntermediateDirectories: true)
+        let staleBackupURL = staleBackupDirectory.appendingPathComponent("schema-v2-\(UUID().uuidString).sqlite")
+        let interruptedBackupURL = staleBackupURL.appendingPathExtension("pending")
+        try FileManager.default.copyItem(at: databaseURL, to: staleBackupURL)
+        try FileManager.default.copyItem(at: databaseURL, to: interruptedBackupURL)
+        let interruptedWALURL = URL(fileURLWithPath: interruptedBackupURL.path + "-wal")
+        try Data("interrupted WAL with historical private context".utf8).write(to: interruptedWALURL)
         do {
             let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: interruptedBackupURL.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: interruptedWALURL.path))
             let migratedSnapshotData = try persistedSnapshotData(databaseURL: databaseURL)
             XCTAssertFalse(migratedSnapshotData.contains(utf8: "Historischer Kontext für Live- und Finaltext"))
             XCTAssertFalse(migratedSnapshotData.contains(utf8: "aiPromptContext"))
             XCTAssertFalse(migratedSnapshotData.contains(utf8: "livePromptContext"))
             XCTAssertFalse(migratedSnapshotData.contains(utf8: "finalPromptContext"))
             try assertPromptContextAbsentFromSQLiteArtifacts(databaseURL: databaseURL)
+            let sanitizedBackupSnapshot = try persistedSnapshotData(databaseURL: staleBackupURL)
+            XCTAssertFalse(sanitizedBackupSnapshot.contains(utf8: "Historischer Kontext für Live- und Finaltext"))
+            XCTAssertFalse(sanitizedBackupSnapshot.contains(utf8: "aiPromptContext"))
+            XCTAssertFalse(sanitizedBackupSnapshot.contains(utf8: "livePromptContext"))
+            XCTAssertFalse(sanitizedBackupSnapshot.contains(utf8: "finalPromptContext"))
             XCTAssertEqual(try repository.job(id: jobID).state, .completed)
             let attempt = try repository.attempt(id: attemptID)
             let snapshot = attempt.configuration
@@ -256,17 +272,18 @@ final class JobPersistenceTests: XCTestCase {
 
         let backupDirectory = databaseURL.deletingLastPathComponent()
             .appendingPathComponent("sqlite-schema-backups", isDirectory: true)
-        let migrationBackupURL = try XCTUnwrap(
-            FileManager.default.contentsOfDirectory(at: backupDirectory, includingPropertiesForKeys: nil)
-                .first { $0.pathExtension == "sqlite" })
-        let sanitizedBackupData = try persistedSnapshotData(databaseURL: migrationBackupURL)
-        XCTAssertFalse(sanitizedBackupData.contains(utf8: "Historischer Kontext für Live- und Finaltext"))
-        XCTAssertFalse(sanitizedBackupData.contains(utf8: "aiPromptContext"))
-        try assertPromptContextAbsentFromSQLiteArtifacts(databaseURL: migrationBackupURL)
-        XCTAssertEqual(
-            try FileManager.default.contentsOfDirectory(at: backupDirectory, includingPropertiesForKeys: nil)
-                .filter { $0.pathExtension == "sqlite" }.count,
-            1)
+        let migrationBackups = try FileManager.default.contentsOfDirectory(
+            at: backupDirectory, includingPropertiesForKeys: nil
+        ).filter { $0.pathExtension == "sqlite" }
+        XCTAssertEqual(migrationBackups.count, 2)
+        for migrationBackup in migrationBackups {
+            let sanitizedBackupData = try persistedSnapshotData(databaseURL: migrationBackup)
+            XCTAssertFalse(sanitizedBackupData.contains(utf8: "Historischer Kontext für Live- und Finaltext"))
+            XCTAssertFalse(sanitizedBackupData.contains(utf8: "aiPromptContext"))
+            XCTAssertFalse(sanitizedBackupData.contains(utf8: "livePromptContext"))
+            XCTAssertFalse(sanitizedBackupData.contains(utf8: "finalPromptContext"))
+            try assertPromptContextAbsentFromSQLiteArtifacts(databaseURL: migrationBackup)
+        }
     }
     func testSchemaMigrationCreatesVerifiedBackupAndDeletionRemovesIt() throws {
         let url = try temporaryDatabaseURL()
