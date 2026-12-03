@@ -39,12 +39,9 @@ final class MacAppState: ObservableObject {
         }
     }
 
-    @Published var visibleMenuBarLanguages: [String] {
-        didSet {
-            preferencesStore.save(
-                visibleMenuBarLanguages, forKey: MacAppPreferencesStore.Keys.visibleMenuBarLanguages)
-            sanitizeVisibleMenuBarLanguages()
-        }
+    var visibleMenuBarLanguages: [String] {
+        get { menuBarPresentationSettingsController.settings.visibleLanguages }
+        set { menuBarPresentationSettingsController.setVisibleLanguages(newValue) }
     }
 
     @Published var performanceProfile: DictationPerformance {
@@ -795,7 +792,8 @@ final class MacAppState: ObservableObject {
         self.menuBarPresentationSettingsController = MenuBarPresentationSettingsController(
             initialSettings: MenuBarPresentationSettingsSnapshot(
                 showShortcutHints: preferences.showMenuBarShortcutHints,
-                compactDesign: preferences.compactMenuBarDesign),
+                compactDesign: preferences.compactMenuBarDesign,
+                visibleLanguages: preferences.visibleMenuBarLanguages),
             preferencesStore: resolvedPreferencesStore)
         self.hotkeySettingsController = HotkeySettingsController(
             initialSettings: HotkeySettingsSnapshot(preferences: preferences),
@@ -832,7 +830,6 @@ final class MacAppState: ObservableObject {
         self.streamingEnabled = preferences.streamingEnabled
         self.selectedLanguage = preferences.selectedLanguage
         self.translationOutputMode = preferences.translationOutputMode
-        self.visibleMenuBarLanguages = preferences.visibleMenuBarLanguages
         self.performanceProfile = preferences.performanceProfile
         self.autoResolveVoiceModelConflicts = preferences.autoResolveVoiceModelConflicts
         self.selectedVoiceProviderID = preferences.selectedVoiceProviderID
@@ -1097,13 +1094,7 @@ final class MacAppState: ObservableObject {
     }
 
     func sanitizeVisibleMenuBarLanguages() {
-        let normalizedLanguages = VisibleMenuBarLanguagePolicy.normalize(visibleMenuBarLanguages)
-        if normalizedLanguages != visibleMenuBarLanguages {
-            visibleMenuBarLanguages = normalizedLanguages
-            preferencesStore.save(
-                normalizedLanguages,
-                forKey: MacAppPreferencesStore.Keys.visibleMenuBarLanguages)
-        }
+        menuBarPresentationSettingsController.normalizeVisibleLanguages()
     }
 
     func openMicrophoneSettings() {

@@ -4,6 +4,7 @@ import Foundation
 struct MenuBarPresentationSettingsSnapshot: Equatable {
     var showShortcutHints: Bool
     var compactDesign: Bool
+    var visibleLanguages: [String]
 }
 
 @MainActor
@@ -32,6 +33,16 @@ final class MenuBarPresentationSettingsController: ObservableObject {
         commit(updated)
     }
 
+    func setVisibleLanguages(_ languages: [String]) {
+        var updated = settings
+        updated.visibleLanguages = VisibleMenuBarLanguagePolicy.normalize(languages)
+        commit(updated)
+    }
+
+    func normalizeVisibleLanguages() {
+        setVisibleLanguages(settings.visibleLanguages)
+    }
+
     private func commit(_ updated: MenuBarPresentationSettingsSnapshot) {
         let previous = settings
         guard previous != updated else { return }
@@ -46,6 +57,11 @@ final class MenuBarPresentationSettingsController: ObservableObject {
             preferencesStore.save(
                 updated.compactDesign,
                 forKey: MacAppPreferencesStore.Keys.compactMenuBarDesign)
+        }
+        if previous.visibleLanguages != updated.visibleLanguages {
+            preferencesStore.save(
+                updated.visibleLanguages,
+                forKey: MacAppPreferencesStore.Keys.visibleMenuBarLanguages)
         }
     }
 }

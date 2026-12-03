@@ -14,7 +14,8 @@ final class MenuBarPresentationSettingsControllerTests: XCTestCase {
         let controller = MenuBarPresentationSettingsController(
             initialSettings: MenuBarPresentationSettingsSnapshot(
                 showShortcutHints: false,
-                compactDesign: false),
+                compactDesign: false,
+                visibleLanguages: ["en"]),
             preferencesStore: preferencesStore)
         var publicationCount = 0
         let observation = controller.objectWillChange.sink { _ in publicationCount += 1 }
@@ -23,12 +24,15 @@ final class MenuBarPresentationSettingsControllerTests: XCTestCase {
         controller.setShowShortcutHints(true)
         controller.setCompactDesign(true)
         controller.setCompactDesign(true)
+        controller.setVisibleLanguages(["de", "invalid"])
 
         XCTAssertEqual(controller.settings, MenuBarPresentationSettingsSnapshot(
             showShortcutHints: true,
-            compactDesign: true))
+            compactDesign: true,
+            visibleLanguages: ["de"]))
         XCTAssertTrue(userDefaults.bool(forKey: MacAppPreferencesStore.Keys.showMenuBarShortcutHints))
         XCTAssertTrue(userDefaults.bool(forKey: MacAppPreferencesStore.Keys.compactMenuBarDesign))
-        XCTAssertEqual(publicationCount, 2)
+        XCTAssertEqual(userDefaults.array(forKey: MacAppPreferencesStore.Keys.visibleMenuBarLanguages) as? [String], ["de"])
+        XCTAssertEqual(publicationCount, 3)
     }
 }

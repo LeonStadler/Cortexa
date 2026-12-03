@@ -858,9 +858,11 @@ final class AppShellCharacterizationTests: XCTestCase {
 
         state.showMenuBarShortcutHints = true
         state.compactMenuBarDesign = true
+        state.visibleMenuBarLanguages = ["de", "invalid"]
 
         XCTAssertTrue(state.showMenuBarShortcutHints)
         XCTAssertTrue(state.compactMenuBarDesign)
+        XCTAssertEqual(state.visibleMenuBarLanguages, ["de"])
         let projectedChange = await eventually { observedChanges > 0 }
         XCTAssertTrue(projectedChange)
     }
