@@ -329,6 +329,16 @@ final class DictationRuntime: @unchecked Sendable {
     }
     private let textTargetPreparationCoordinatorStore =
         SynchronizedLazyValue<DictationTextTargetPreparationCoordinator>()
+    private let sessionTargetBindingCoordinatorStore =
+        SynchronizedLazyValue<DictationSessionTargetBindingCoordinator>()
+    private var sessionTargetBindingCoordinator: DictationSessionTargetBindingCoordinator {
+        sessionTargetBindingCoordinatorStore.value {
+            DictationSessionTargetBindingCoordinator(
+                sessionLock: sessionLock,
+                sessionState: sessionState,
+                liveTextDeliveryCoordinator: liveTextDeliveryCoordinator)
+        }
+    }
     private var textTargetPreparationCoordinator: DictationTextTargetPreparationCoordinator {
         textTargetPreparationCoordinatorStore.value {
             DictationTextTargetPreparationCoordinator(
@@ -1544,31 +1554,11 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func bindTextTarget(_ target: LockedTextTarget?, sessionID: UUID) -> Bool {
-        withSessionLock {
-            guard sessionState.snapshot().sessionID == sessionID else { return false }
-            liveTextDeliveryCoordinator.begin(target: target)
-            let sessionSnapshot = sessionState.snapshot()
-            let bindingID = target == nil ? nil : (sessionSnapshot.targetBindingID ?? UUID())
-            guard sessionState.handle(
-                .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID)) == .applied
-            else {
-                liveTextDeliveryCoordinator.begin(target: nil)
-                return false
-            }
-            return true
-        }
+        sessionTargetBindingCoordinator.bind(target, sessionID: sessionID)
     }
 
     private func clearTextTarget(sessionID: UUID) -> Bool {
-        withSessionLock {
-            guard sessionState.snapshot().sessionID == sessionID else { return false }
-            guard sessionState.handle(
-                .targetAvailabilityChanged(sessionID: sessionID, bindingID: nil)) == .applied
-            else { return false }
-            liveTextDeliveryCoordinator.begin(target: nil)
-            liveTextDeliveryCoordinator.setWaitingForTarget(false)
-            return true
-        }
+        sessionTargetBindingCoordinator.clear(sessionID: sessionID)
     }
 
     private func prepareRuntimeSession(attempt: EffectiveDictationAttempt) throws {

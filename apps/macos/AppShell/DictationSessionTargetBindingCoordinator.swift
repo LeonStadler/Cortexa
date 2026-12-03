@@ -1,0 +1,46 @@
+import Foundation
+import SessionCore
+
+/// Keeps the session's target binding and live delivery target in sync under the runtime lock.
+struct DictationSessionTargetBindingCoordinator {
+    private let sessionLock: NSLock
+    private let sessionState: DictationSessionOwner
+    private let liveTextDeliveryCoordinator: LiveTextDeliveryCoordinator
+
+    init(
+        sessionLock: NSLock,
+        sessionState: DictationSessionOwner,
+        liveTextDeliveryCoordinator: LiveTextDeliveryCoordinator
+    ) {
+        self.sessionLock = sessionLock
+        self.sessionState = sessionState
+        self.liveTextDeliveryCoordinator = liveTextDeliveryCoordinator
+    }
+
+    func bind(_ target: LockedTextTarget?, sessionID: UUID) -> Bool {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+
+        guard sessionState.snapshot().sessionID == sessionID else { return false }
+        let sessionSnapshot = sessionState.snapshot()
+        let bindingID = target == nil ? nil : (sessionSnapshot.targetBindingID ?? UUID())
+        guard sessionState.handle(
+            .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID)) == .applied
+        else { return false }
+        liveTextDeliveryCoordinator.begin(target: target)
+        return true
+    }
+
+    func clear(sessionID: UUID) -> Bool {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+
+        guard sessionState.snapshot().sessionID == sessionID else { return false }
+        guard sessionState.handle(
+            .targetAvailabilityChanged(sessionID: sessionID, bindingID: nil)) == .applied
+        else { return false }
+        liveTextDeliveryCoordinator.begin(target: nil)
+        liveTextDeliveryCoordinator.setWaitingForTarget(false)
+        return true
+    }
+}

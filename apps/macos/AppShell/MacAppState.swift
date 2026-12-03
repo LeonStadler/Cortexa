@@ -278,7 +278,9 @@ final class MacAppState: ObservableObject {
         speechModelController.voiceModelOperationStore
     }
 
-    @Published var recordingStatus: DictationRuntimeStatus = .idle
+    var recordingStatus: DictationRuntimeStatus {
+        dictationStatusProjectionController.recordingStatus
+    }
     var diagnosticsText: String { diagnosticsController.diagnosticsText }
     var debugLogText: String { diagnosticsController.debugLogText }
     var debugModeEnabled: Bool {
@@ -286,7 +288,9 @@ final class MacAppState: ObservableObject {
         set { diagnosticsController.setDebugModeEnabled(newValue) }
     }
     @Published var capabilitySummary: String = ""
-    @Published var lastTranscript: String = ""
+    var lastTranscript: String {
+        dictationStatusProjectionController.lastTranscript
+    }
     var microphonePermissionStatus: PermissionStatus {
         permissionCoordinator.microphonePermissionStatus
     }
@@ -297,7 +301,9 @@ final class MacAppState: ObservableObject {
     @Published var updaterStatusText: String = "Updater wird initialisiert..."
     @Published var updaterConfigured: Bool = false
     @Published var updaterFeedURLText: String = ""
-    @Published var isSessionActive: Bool = false
+    var isSessionActive: Bool {
+        dictationStatusProjectionController.isSessionActive
+    }
 
     private let preferencesStore: MacAppPreferencesStore
     private let initialSpeechModelSelection: SpeechModelSelectionSettingsSnapshot
@@ -323,6 +329,7 @@ final class MacAppState: ObservableObject {
     private let capabilityProfiler = CapabilityProfiler()
     private let aiRemoteProviderSecretStore: AIRemoteProviderSecretStoring
     private let runtimeEventBridge: DictationRuntimeEventBridging
+    private let dictationStatusProjectionController = DictationStatusProjectionController()
     private let relaxDictationRequirementsForTests: Bool
     private let voiceModelInstaller = VoiceModelInstaller()
     let aiProcessingSettingsController: AIProcessingSettingsController
@@ -338,6 +345,7 @@ final class MacAppState: ObservableObject {
     private var dictationModeSettingsControllerObservation: AnyCancellable?
     private var speechModelControllerObservation: AnyCancellable?
     private var diagnosticsControllerObservation: AnyCancellable?
+    private var dictationStatusProjectionControllerObservation: AnyCancellable?
     private var personalDictionaryControllerObservation: AnyCancellable?
     private var hotkeySettingsControllerObservation: AnyCancellable?
     private var audioProcessingSettingsControllerObservation: AnyCancellable?
@@ -860,13 +868,21 @@ final class MacAppState: ObservableObject {
             }
         }
 
+        dictationStatusProjectionControllerObservation =
+            dictationStatusProjectionController.objectWillChange.sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    self?.objectWillChange.send()
+                }
+            }
+
         runtimeEventBridge.connect(
             runtime: self.dictationRuntime,
             handlers: DictationRuntimeEventHandlers(
                 handleStatus: { [weak self] status in
-                    self?.recordingStatus = status
+                    guard let self else { return }
+                    self.dictationStatusProjectionController.updateRecordingStatus(status)
                     if status != .recording {
-                        self?.sessionEntryController.resetHoldSessionActive()
+                        self.sessionEntryController.resetHoldSessionActive()
                     }
                 },
                 handleDiagnostic: { [weak self] diagnostic in
@@ -876,15 +892,16 @@ final class MacAppState: ObservableObject {
                     self?.appendDebug(diagnostic)
                 },
                 handleTranscript: { [weak self] transcript in
-                    self?.lastTranscript = transcript
+                    self?.dictationStatusProjectionController.updateLastTranscript(transcript)
                 },
                 handleFinalTranscript: { [weak self] event in
                     self?.finalDictationEventCoordinator.handle(event)
                 },
                 handleSessionActivityChanged: { [weak self] isActive in
-                    self?.isSessionActive = isActive
+                    guard let self else { return }
+                    self.dictationStatusProjectionController.updateSessionActivity(isActive)
                     if !isActive {
-                        self?.sessionEntryController.resetHoldSessionActive()
+                        self.sessionEntryController.resetHoldSessionActive()
                     }
                 },
                 handlePermissionInteractionFinished: { [weak self] in

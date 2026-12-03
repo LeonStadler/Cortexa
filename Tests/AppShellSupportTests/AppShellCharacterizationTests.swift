@@ -560,6 +560,9 @@ final class AppShellCharacterizationTests: XCTestCase {
         bridge.handlers?.handleTranscript("Zwischenstand")
         XCTAssertEqual(state.lastTranscript, "Zwischenstand")
 
+        bridge.handlers?.handleSessionActivityChanged(true)
+        XCTAssertTrue(state.isSessionActive)
+
         bridge.handlers?.handleFinalTranscript(
             FinalTranscriptEvent(
                 text: "Bridge Ergebnis",
@@ -570,9 +573,27 @@ final class AppShellCharacterizationTests: XCTestCase {
         )
         XCTAssertEqual(state.transcriptHistory.first?.text, "Bridge Ergebnis")
 
+        bridge.handlers?.handleSessionActivityChanged(false)
+        XCTAssertFalse(state.isSessionActive)
+
         permissions.microphoneStatusValue = .denied
         bridge.handlers?.handlePermissionInteractionFinished()
         XCTAssertEqual(state.microphonePermissionStatus, .denied)
+    }
+
+    func testRuntimeStatusProjectionForwardsChangeNotificationToAppShell() async {
+        let bridge = SpyDictationRuntimeEventBridge()
+        let state = makeState(runtimeEventBridge: bridge)
+        var observedChangeCount = 0
+        let observation = state.objectWillChange.sink { _ in observedChangeCount += 1 }
+        let initialChangeCount = observedChangeCount
+
+        bridge.handlers?.handleStatus(.recording)
+
+        XCTAssertEqual(state.recordingStatus, .recording)
+        let forwardedChange = await eventually { observedChangeCount > initialChangeCount }
+        XCTAssertTrue(forwardedChange)
+        withExtendedLifetime(observation) {}
     }
 
     func testHistorySettingsWindowHelpersRouteTabs() {
