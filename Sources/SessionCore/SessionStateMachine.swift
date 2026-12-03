@@ -73,6 +73,11 @@ public struct SessionSnapshot: Sendable {
     public let committedText: String
     public let uncommittedTail: String
 
+    /// True while a start is being prepared or a running session can accept a user command.
+    public var hasActiveCommandSession: Bool {
+        state.isStarting || state.isRunning
+    }
+
     public func acceptsStartTask(sessionID: UUID) -> Bool {
         self.sessionID == sessionID && state.isStarting
     }

@@ -24,6 +24,7 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
         runtime.onStatus = { statuses.append($0) }
 
         await runtime.start(options: Self.startOptions())
+        XCTAssertTrue(runtime.hasActiveCommandSession)
         XCTAssertEqual(capture.waitUntilStartBegins(), .success)
 
         await runtime.cancel()
@@ -31,6 +32,7 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
         try await Task.sleep(nanoseconds: 50_000_000)
 
         XCTAssertFalse(statuses.values.contains(.recording))
+        XCTAssertFalse(runtime.hasActiveCommandSession)
         XCTAssertTrue(capture.didStop)
         XCTAssertTrue(engine.didCancelStreaming)
     }

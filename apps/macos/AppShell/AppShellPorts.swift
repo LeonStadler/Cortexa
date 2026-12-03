@@ -22,6 +22,7 @@ protocol DictationReprocessingControlling: AnyObject {
 }
 
 protocol DictationRuntimeControlling: AnyObject {
+    var hasActiveCommandSession: Bool { get }
     var onStatus: ((DictationRuntimeStatus) -> Void)? { get set }
     var onDiagnostic: ((String) -> Void)? { get set }
     var onDebugEvent: ((String) -> Void)? { get set }
@@ -44,6 +45,10 @@ protocol DictationRuntimeControlling: AnyObject {
     func openAccessibilitySettings()
     func promptAccessibilityTrustFromUser()
     func setAIProcessingService(_ service: AIProcessingService)
+}
+
+extension DictationRuntimeControlling {
+    var hasActiveCommandSession: Bool { false }
 }
 
 protocol GlobalHotkeyRegistering: AnyObject {

@@ -22,6 +22,7 @@ final class AppShellTestPermissionController: PermissionControlling {
 }
 
 final class AppShellTestDictationRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling {
+    var hasActiveCommandSession = false
     var onStatus: ((DictationRuntimeStatus) -> Void)?
     var onDiagnostic: ((String) -> Void)?
     var onDebugEvent: ((String) -> Void)?
@@ -97,6 +98,7 @@ final class AppShellTestDictationRuntime: DictationRuntimeControlling, Dictation
     }
 
     func emitSessionActivityChanged(_ isActive: Bool) {
+        hasActiveCommandSession = isActive
         onSessionActivityChanged?(isActive)
     }
 

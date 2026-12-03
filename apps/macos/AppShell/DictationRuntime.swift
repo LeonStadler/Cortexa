@@ -391,6 +391,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
     private var isStarting: Bool { isStarting(state: sessionState.snapshot().state) }
     private func isStarting(state: SessionState) -> Bool { state.isStarting }
+    var hasActiveCommandSession: Bool { sessionState.snapshot().hasActiveCommandSession }
     private var runningMode: DictationMode? {
         runningMode(sessionState.snapshot().mode)
     }

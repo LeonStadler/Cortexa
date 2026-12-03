@@ -4,6 +4,27 @@ import XCTest
 @testable import SessionCore
 
 final class SessionStateMachineTests: XCTestCase {
+    func testSnapshotMarksOnlyStartingAndRunningSessionsActiveForCommands() {
+        var machine = TranscriptionSessionStateMachine()
+        XCTAssertFalse(machine.snapshot().hasActiveCommandSession)
+
+        let sessionID = UUID()
+        machine.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert))
+        XCTAssertTrue(machine.snapshot().hasActiveCommandSession)
+
+        machine.handle(.recordingStarted(sessionID: sessionID))
+        XCTAssertTrue(machine.snapshot().hasActiveCommandSession)
+
+        machine.handle(.stopRequested(sessionID: sessionID))
+        XCTAssertTrue(machine.snapshot().hasActiveCommandSession)
+
+        machine.handle(.finalSegment(sessionID: sessionID, text: "done"))
+        XCTAssertTrue(machine.snapshot().hasActiveCommandSession)
+
+        machine.handle(.insertSucceeded(sessionID: sessionID, operationID: UUID()))
+        XCTAssertFalse(machine.snapshot().hasActiveCommandSession)
+    }
+
     func testSessionStateActivityClassification() {
         let runningStates: [SessionState] = [
             .recording,

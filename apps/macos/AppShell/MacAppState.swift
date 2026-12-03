@@ -565,7 +565,7 @@ final class MacAppState: ObservableObject {
             self?.dictationBlockedReason
         },
         isSessionActive: { [weak self] in
-            self?.isSessionActive ?? false
+            self?.dictationRuntime.hasActiveCommandSession ?? false
         },
         holdToDictateEnabled: { [weak self] in
             self?.holdToDictateEnabled ?? false

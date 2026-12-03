@@ -860,6 +860,7 @@ private final class StubPermissionController: PermissionControlling {
 }
 
 private final class StubDictationRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling {
+    var hasActiveCommandSession = false
     var onStatus: ((DictationRuntimeStatus) -> Void)?
     var onDiagnostic: ((String) -> Void)?
     var onDebugEvent: ((String) -> Void)?
@@ -959,6 +960,7 @@ private final class StubDictationRuntime: DictationRuntimeControlling, Dictation
     func setAIProcessingService(_ service: AIProcessingService) {}
 
     func emitSessionActivityChanged(_ isActive: Bool) {
+        hasActiveCommandSession = isActive
         onSessionActivityChanged?(isActive)
     }
 
