@@ -142,17 +142,14 @@ final class MacAppState: ObservableObject {
         }
     }
 
-    @Published var showMenuBarShortcutHints: Bool {
-        didSet {
-            preferencesStore.save(
-                showMenuBarShortcutHints, forKey: MacAppPreferencesStore.Keys.showMenuBarShortcutHints)
-        }
+    var showMenuBarShortcutHints: Bool {
+        get { menuBarPresentationSettingsController.settings.showShortcutHints }
+        set { menuBarPresentationSettingsController.setShowShortcutHints(newValue) }
     }
 
-    @Published var compactMenuBarDesign: Bool {
-        didSet {
-            preferencesStore.save(compactMenuBarDesign, forKey: MacAppPreferencesStore.Keys.compactMenuBarDesign)
-        }
+    var compactMenuBarDesign: Bool {
+        get { menuBarPresentationSettingsController.settings.compactDesign }
+        set { menuBarPresentationSettingsController.setCompactDesign(newValue) }
     }
 
     var showInDock: Bool {
@@ -340,6 +337,7 @@ final class MacAppState: ObservableObject {
     let audioProcessingSettingsController: AudioProcessingSettingsController
     let textDeliverySettingsController: TextDeliverySettingsController
     let appLifecycleSettingsController: AppLifecycleSettingsController
+    private let menuBarPresentationSettingsController: MenuBarPresentationSettingsController
     private let hotkeyManager: GlobalHotkeyRegistering
     let dictationRuntime: DictationRuntimeControlling
     let dictationJobs: DictationJobPersistenceControlling
@@ -372,6 +370,7 @@ final class MacAppState: ObservableObject {
     private var audioProcessingSettingsControllerObservation: AnyCancellable?
     private var textDeliverySettingsControllerObservation: AnyCancellable?
     private var appLifecycleSettingsControllerObservation: AnyCancellable?
+    private var menuBarPresentationSettingsControllerObservation: AnyCancellable?
     private var startupTask: Task<Void, Never>?
 
     private lazy var dictationStartOptionsProvider = DictationStartOptionsProvider(
@@ -800,6 +799,11 @@ final class MacAppState: ObservableObject {
 
         let preferences = resolvedPreferencesStore.loadInitialState(
             currentLaunchOnLoginEnabled: Self.currentLaunchOnLoginEnabled())
+        self.menuBarPresentationSettingsController = MenuBarPresentationSettingsController(
+            initialSettings: MenuBarPresentationSettingsSnapshot(
+                showShortcutHints: preferences.showMenuBarShortcutHints,
+                compactDesign: preferences.compactMenuBarDesign),
+            preferencesStore: resolvedPreferencesStore)
         self.hotkeySettingsController = HotkeySettingsController(
             initialSettings: HotkeySettingsSnapshot(preferences: preferences),
             preferencesStore: resolvedPreferencesStore,
@@ -841,8 +845,6 @@ final class MacAppState: ObservableObject {
         self.selectedVoiceModelID = preferences.selectedVoiceModelID
         self.voiceLanguageOverrides = preferences.voiceLanguageOverrides
         self.liveRewriteScope = preferences.liveRewriteScope
-        self.showMenuBarShortcutHints = preferences.showMenuBarShortcutHints
-        self.compactMenuBarDesign = preferences.compactMenuBarDesign
         self.debugModeEnabled = preferences.debugModeEnabled
         self.voiceModelActiveDuration = preferences.voiceModelActiveDuration
         self.soundEffectsEnabled = preferences.soundEffectsEnabled
@@ -976,6 +978,12 @@ final class MacAppState: ObservableObject {
                 self?.objectWillChange.send()
             }
         }
+        menuBarPresentationSettingsControllerObservation =
+            menuBarPresentationSettingsController.objectWillChange.sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    self?.objectWillChange.send()
+                }
+            }
         appLifecycleSettingsController.connect(effects: lifecyclePolicyFacade)
         registerSelectedHotkey(force: true)
 

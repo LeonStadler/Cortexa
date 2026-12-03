@@ -848,6 +848,21 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertTrue(projectedChange)
     }
 
+    func testMenuBarPresentationSettingsProjectToUIAndNotifyChanges() async {
+        let state = makeState()
+        var observedChanges = 0
+        let observation = state.objectWillChange.sink { _ in observedChanges += 1 }
+        defer { observation.cancel() }
+
+        state.showMenuBarShortcutHints = true
+        state.compactMenuBarDesign = true
+
+        XCTAssertTrue(state.showMenuBarShortcutHints)
+        XCTAssertTrue(state.compactMenuBarDesign)
+        let projectedChange = await eventually { observedChanges > 0 }
+        XCTAssertTrue(projectedChange)
+    }
+
     private func makeState(
         permissionController: StubPermissionController = StubPermissionController(),
         runtime: StubDictationRuntime = StubDictationRuntime(),
