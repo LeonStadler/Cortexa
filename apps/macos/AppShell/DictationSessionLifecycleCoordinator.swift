@@ -5,6 +5,9 @@ struct DictationSessionLifecycleOperations: Sendable {
     let cleanupIsActive: @Sendable () -> Bool
     let waitForCleanup: @Sendable () async -> Void
     let stopActiveSession: @Sendable (UUID) async -> Void
+    let startSession: @Sendable (DictationStartOptions) async -> Void
+    let publishStatus: @Sendable (DictationRuntimeStatus, UUID) -> Void
+    let publishDebug: @Sendable (String) -> Void
     let waitForJournalFinish: @Sendable () async -> Void
     let admitCancellation: @Sendable (UUID) -> Bool
     let waitForDurableJobStart: @Sendable (UUID) async -> Bool
@@ -89,6 +92,44 @@ actor DictationSessionLifecycleCoordinator {
 
         await operations.waitForCleanup()
         await operations.waitForJournalFinish()
+    }
+
+    func toggle(decision: SessionToggleDecision, options: DictationStartOptions) async {
+        switch decision {
+        case let .cancelStart(sessionID):
+            guard await cancel(sessionID: sessionID) else {
+                operations.publishDiagnostic("Der Diktatabschluss läuft bereits.")
+                return
+            }
+            operations.publishStatus(.idle, sessionID)
+            operations.publishDiagnostic("Start wurde abgebrochen.")
+        case let .stop(sessionID):
+            Task { [operations] in
+                await operations.stopActiveSession(sessionID)
+            }
+        case .start:
+            await operations.startSession(options)
+        case .ignore:
+            return
+        }
+    }
+
+    func cancelCurrentSession(decision: SessionCancelDecision) async {
+        switch decision {
+        case .missingSessionID:
+            operations.publishDebug("dictation.cancel.begin")
+        case .notRunning:
+            operations.publishDiagnostic(DictationRuntimeError.notRunning.localizedDescription)
+        case let .cancel(sessionID):
+            operations.publishDebug("dictation.cancel.begin")
+            guard await cancel(sessionID: sessionID) else {
+                operations.publishDiagnostic("Der Diktatabschluss läuft bereits.")
+                return
+            }
+            operations.publishStatus(.idle, sessionID)
+            operations.publishDiagnostic("Diktat wurde abgebrochen.")
+            operations.publishDebug("dictation.cancel.completed")
+        }
     }
 
     private func removeStartTask(for sessionID: UUID, registrationID: UUID) {

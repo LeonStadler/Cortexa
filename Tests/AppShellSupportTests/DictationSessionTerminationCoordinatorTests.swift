@@ -97,6 +97,9 @@ final class DictationSessionTerminationCoordinatorTests: XCTestCase {
                 cleanupIsActive: { false },
                 waitForCleanup: { trace.append("cleanup") },
                 stopActiveSession: { trace.append("stop:\($0.uuidString)") },
+                startSession: { _ in },
+                publishStatus: { _, _ in },
+                publishDebug: { _ in },
                 waitForJournalFinish: { trace.append("journal") },
                 admitCancellation: { sessionID in
                     trace.append("cancel:\(sessionID.uuidString)")

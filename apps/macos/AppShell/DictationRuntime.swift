@@ -416,6 +416,13 @@ final class DictationRuntime: @unchecked Sendable {
                     stopActiveSession: { [weak self] sessionID in
                         await self?.stop(sessionID: sessionID)
                     },
+                    startSession: { [weak self] options in
+                        await self?.start(options: options)
+                    },
+                    publishStatus: { [weak self] status, sessionID in
+                        self?.publishStatus(status, forSessionID: sessionID)
+                    },
+                    publishDebug: { [weak self] event in self?.publishDebug(event) },
                     waitForJournalFinish: { [weak self] in
                         await self?.waitForJournalFinish()
                     },
@@ -1445,46 +1452,12 @@ final class DictationRuntime: @unchecked Sendable {
 
     func toggle(options: DictationStartOptions) async {
         let decision = sessionState.toggleDecision()
-
-        switch decision {
-        case let .cancelStart(sessionID):
-            guard await cancelActiveSession(sessionID: sessionID) else {
-                publishDiagnostic("Der Diktatabschluss läuft bereits.")
-                return
-            }
-            publishStatus(.idle, forSessionID: sessionID)
-            publishDiagnostic("Start wurde abgebrochen.")
-        case let .stop(sessionID):
-            Task {
-                await stop(sessionID: sessionID)
-            }
-        case .start:
-            await start(options: options)
-        case .ignore:
-            return
-        }
+        await sessionLifecycleCoordinator.toggle(decision: decision, options: options)
     }
 
     func cancel() async {
         let decision = sessionState.cancelDecision()
-
-        guard case let .cancel(sessionID) = decision else {
-            if case .missingSessionID = decision {
-                publishDebug("dictation.cancel.begin")
-                return
-            }
-            publishDiagnostic(DictationRuntimeError.notRunning.localizedDescription)
-            return
-        }
-
-        publishDebug("dictation.cancel.begin")
-        guard await cancelActiveSession(sessionID: sessionID) else {
-            publishDiagnostic("Der Diktatabschluss läuft bereits.")
-            return
-        }
-        publishStatus(.idle, forSessionID: sessionID)
-        publishDiagnostic("Diktat wurde abgebrochen.")
-        publishDebug("dictation.cancel.completed")
+        await sessionLifecycleCoordinator.cancelCurrentSession(decision: decision)
     }
 
     func finishDictationAndPrepareForTermination() async {
@@ -1499,10 +1472,6 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func prepareForTermination(decision: SessionTerminationDecision) async {
         await sessionLifecycleCoordinator.prepareForTermination(decision: decision)
-    }
-
-    private func cancelActiveSession(sessionID: UUID) async -> Bool {
-        await sessionLifecycleCoordinator.cancel(sessionID: sessionID)
     }
 
     private func prepareAccessibilityPermission(

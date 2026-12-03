@@ -379,7 +379,6 @@ final class MacAppState: ObservableObject {
     @Published var isSessionActive: Bool = false
 
     private let preferencesStore: MacAppPreferencesStore
-    private let sessionConfigurationBuilder: SessionConfigurationBuilder
     private let hotkeyManager: GlobalHotkeyRegistering
     let dictationRuntime: DictationRuntimeControlling
     let dictationJobs: DictationJobPersistenceControlling
@@ -408,6 +407,39 @@ final class MacAppState: ObservableObject {
     private var speechModelControllerObservation: AnyCancellable?
     private var diagnosticsControllerObservation: AnyCancellable?
     private var personalDictionaryControllerObservation: AnyCancellable?
+
+    private lazy var dictationStartOptionsProvider = DictationStartOptionsProvider(
+        settingsSnapshot: { [unowned self] in
+            SessionConfigurationSettingsSnapshot(
+                streamingEnabled: self.streamingEnabled,
+                selectedLanguage: self.selectedLanguage,
+                translationOutputMode: self.translationOutputMode,
+                performanceProfile: self.performanceProfile,
+                selectedVoiceProviderID: self.selectedVoiceProviderID,
+                selectedVoiceModelID: self.selectedVoiceModelID,
+                voiceLanguageOverrides: self.voiceLanguageOverrides,
+                voiceModels: self.voiceModels,
+                installedVoiceModelFileNames: self.installedVoiceModelFileNames,
+                liveRewriteScope: self.liveRewriteScope,
+                snippetRules: self.snippetRules,
+                finalResultDeliveryMode: self.finalResultDeliveryMode,
+                clipboardFallbackWhenNoTarget: self.clipboardFallbackWhenNoTarget,
+                simulateKeypresses: self.simulateKeypresses,
+                restoreClipboardAfterPaste: self.restoreClipboardAfterPaste,
+                autoSendAfterPaste: self.autoSendAfterPaste,
+                muteMusicWhileDictating: self.muteMusicWhileDictating,
+                dictionaryTerms: self.dictionaryTerms,
+                contextAwarenessMode: self.contextAwarenessMode,
+                aiProcessing: self.aiProcessingConfiguration,
+                audioProcessing: self.audioProcessingConfiguration,
+                soundFeedback: self.soundFeedbackConfiguration)
+        },
+        focusedContextText: { [unowned self] maxLength in
+            self.bestEffortFocusedContextText(maxLength: maxLength)
+        },
+        dictionaryHintPrompt: { [unowned self] in
+            self.buildDictionaryHintPrompt()
+        })
 
     private lazy var permissionCoordinator = PermissionCoordinator(
         permissionController: permissionController,
@@ -465,7 +497,7 @@ final class MacAppState: ObservableObject {
     lazy var sessionEntryController = SessionEntryController(
         dictationRuntime: dictationRuntime,
         currentStartOptions: { [weak self] in
-            self?.currentStartOptions()
+            self?.dictationStartOptionsProvider.currentStartOptions()
                 ?? DictationStartOptions(
                     mode: .finalize,
                     language: .german,
@@ -792,7 +824,6 @@ final class MacAppState: ObservableObject {
         self.onboardingStore = OnboardingStore(userDefaults: userDefaults)
         let resolvedPreferencesStore = MacAppPreferencesStore(userDefaults: userDefaults)
         self.preferencesStore = resolvedPreferencesStore
-        self.sessionConfigurationBuilder = SessionConfigurationBuilder()
 
         let preferences = resolvedPreferencesStore.loadInitialState(
             currentLaunchOnLoginEnabled: Self.currentLaunchOnLoginEnabled())
@@ -1202,45 +1233,6 @@ final class MacAppState: ObservableObject {
 
     func appendAudit(_ line: String) {
         diagnosticsController.appendAudit(line)
-    }
-
-    private func currentStartOptions() -> DictationStartOptions {
-        sessionConfigurationBuilder.build(from: sessionConfigurationInput())
-    }
-
-    private func sessionConfigurationInput() -> SessionConfigurationInput {
-        let settings = SessionConfigurationSettingsSnapshot(
-            streamingEnabled: streamingEnabled,
-            selectedLanguage: selectedLanguage,
-            translationOutputMode: translationOutputMode,
-            performanceProfile: performanceProfile,
-            selectedVoiceProviderID: selectedVoiceProviderID,
-            selectedVoiceModelID: selectedVoiceModelID,
-            voiceLanguageOverrides: voiceLanguageOverrides,
-            voiceModels: voiceModels,
-            installedVoiceModelFileNames: installedVoiceModelFileNames,
-            liveRewriteScope: liveRewriteScope,
-            snippetRules: snippetRules,
-            finalResultDeliveryMode: finalResultDeliveryMode,
-            clipboardFallbackWhenNoTarget: clipboardFallbackWhenNoTarget,
-            simulateKeypresses: simulateKeypresses,
-            restoreClipboardAfterPaste: restoreClipboardAfterPaste,
-            autoSendAfterPaste: autoSendAfterPaste,
-            muteMusicWhileDictating: muteMusicWhileDictating,
-            dictionaryTerms: dictionaryTerms,
-            contextAwarenessMode: contextAwarenessMode,
-            aiProcessing: aiProcessingConfiguration,
-            audioProcessing: audioProcessingConfiguration,
-            soundFeedback: soundFeedbackConfiguration
-        )
-
-        return SessionConfigurationInputFactory().make(
-            from: settings,
-            focusedContextText: { maxLength in
-                self.bestEffortFocusedContextText(maxLength: maxLength)
-            },
-            dictionaryHintPrompt: { self.buildDictionaryHintPrompt() }
-        )
     }
 
     private func refreshOperationalState(reason: String) {
