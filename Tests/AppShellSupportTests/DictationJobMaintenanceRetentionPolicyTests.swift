@@ -4,6 +4,42 @@ import XCTest
 @testable import AppShellSupport
 
 final class DictationJobMaintenanceRetentionPolicyTests: XCTestCase {
+    func testCleanupReportsCompletedJobMissingActiveResultAndPreservesAudio() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("retention-missing-active-result-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let jobID = UUID()
+        let completedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        try repository.createJob(
+            DictationJob(
+                id: jobID,
+                createdAt: completedAt,
+                updatedAt: completedAt,
+                state: .completed,
+                activeResultRevisionID: nil))
+        let audioURL = audioDirectory.appendingPathComponent("\(jobID.uuidString).f32")
+        try Data([1, 2, 3, 4]).write(to: audioURL)
+        let store = SQLiteDictationJobMaintenanceStore(
+            repositoryProvider: SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL),
+            audioArtifacts: AudioJournalArtifactStore(directoryURL: audioDirectory),
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root))
+
+        XCTAssertThrowsError(try store.cleanupCompletedAudioJournals(policy: .immediately, now: completedAt)) { error in
+            guard let runtimeError = error as? DictationRuntimeError,
+                  case let .audioRetentionCleanupFailed(failures) = runtimeError else {
+                XCTFail("Expected a typed retention failure, got \(error)")
+                return
+            }
+            XCTAssertEqual(failures, ["\(jobID.uuidString): abgeschlossener Job ohne aktive Ergebnisversion"])
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audioURL.path))
+    }
+
     func testPolicyExtensionDuringRemovalAppliesBeforeNextJournal() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("retention-policy-race-\(UUID().uuidString)", isDirectory: true)

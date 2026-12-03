@@ -146,21 +146,21 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
 
     func cleanupCompletedAudioJournals(policy: AudioRetentionPolicy, now: Date) throws {
         let repository = try repositoryProvider.openRepository()
-        let completedJobs = try repository.listJobs(limit: Int.max).filter { $0.state == .completed }
+        let completedJobs = try repository.listCompletedAudioRetentionCandidates()
         var failures: [String] = []
         for job in completedJobs {
-            guard let activeRevision = try repository.resultRevisions(jobID: job.id).first(where: \.isActive) else {
-                failures.append("\(job.id.uuidString): abgeschlossener Job ohne aktive Ergebnisversion")
+            guard let completedAt = job.activeResultCreatedAt else {
+                failures.append("\(job.jobID.uuidString): abgeschlossener Job ohne aktive Ergebnisversion")
                 continue
             }
             do {
                 _ = try removeAudioJournalIfExpired(
-                    jobID: job.id,
-                    completedAt: activeRevision.createdAt,
+                    jobID: job.jobID,
+                    completedAt: completedAt,
                     fallbackPolicy: policy,
                     now: now)
             } catch {
-                failures.append("\(job.id.uuidString): \(error.localizedDescription)")
+                failures.append("\(job.jobID.uuidString): \(error.localizedDescription)")
             }
         }
         guard failures.isEmpty else { throw DictationRuntimeError.audioRetentionCleanupFailed(failures) }

@@ -8,6 +8,7 @@ public protocol DictationJobRepository: Sendable {
     func beginAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws
     func job(id: UUID) throws -> DictationJob
     func listJobs(limit: Int) throws -> [DictationJob]
+    func listCompletedAudioRetentionCandidates() throws -> [CompletedAudioRetentionCandidate]
     func listRecoveryJobs() throws -> [DictationJob]
     func activeHistoryJobIDs() throws -> Set<UUID>
     func listActiveHistoryResults() throws -> [StoredHistoryResult]
@@ -38,6 +39,16 @@ public protocol DictationJobRepository: Sendable {
     func importLegacyHistory(_ records: [LegacyTranscriptRecord]) throws -> Int
     func didImportLegacyHistory() throws -> Bool
     func deleteJob(id: UUID) throws
+}
+
+public struct CompletedAudioRetentionCandidate: Equatable, Sendable {
+    public let jobID: UUID
+    public let activeResultCreatedAt: Date?
+
+    public init(jobID: UUID, activeResultCreatedAt: Date?) {
+        self.jobID = jobID
+        self.activeResultCreatedAt = activeResultCreatedAt
+    }
 }
 
 public final class SQLiteDictationJobRepository: DictationJobRepository, @unchecked Sendable {
@@ -256,6 +267,49 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 jobs.append(try decodeJob(statement))
             }
             return jobs
+        }
+    }
+
+    /// Reads only the identifiers and completion timestamps needed by audio retention.
+    /// A completed job without a valid active result remains visible with a nil timestamp.
+    public func listCompletedAudioRetentionCandidates() throws -> [CompletedAudioRetentionCandidate] {
+        try withLock {
+            let statement = try prepare("""
+                SELECT jobs.id, active_result.created_at
+                FROM jobs
+                LEFT JOIN result_revisions AS active_result
+                    ON active_result.id = jobs.active_result_revision_id
+                    AND active_result.job_id = jobs.id
+                    AND active_result.is_active = 1
+                WHERE jobs.state = 'completed'
+                ORDER BY jobs.created_at DESC, jobs.id
+                """)
+            defer { sqlite3_finalize(statement) }
+            var candidates: [CompletedAudioRetentionCandidate] = []
+            while true {
+                let result = sqlite3_step(statement)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else {
+                    throw databaseError("list completed audio-retention candidates")
+                }
+                guard let jobID = uuid(statement, column: 0) else {
+                    throw JobPersistenceError.invalidData("Malformed completed audio-retention job id.")
+                }
+                let activeResultCreatedAt: Date?
+                let timestampType = sqlite3_column_type(statement, 1)
+                if timestampType == SQLITE_FLOAT || timestampType == SQLITE_INTEGER {
+                    let timestamp = sqlite3_column_double(statement, 1)
+                    activeResultCreatedAt = timestamp.isFinite
+                        ? Date(timeIntervalSince1970: timestamp)
+                        : nil
+                } else {
+                    activeResultCreatedAt = nil
+                }
+                candidates.append(CompletedAudioRetentionCandidate(
+                    jobID: jobID,
+                    activeResultCreatedAt: activeResultCreatedAt))
+            }
+            return candidates
         }
     }
 
@@ -752,14 +806,14 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 guard sqlite3_step(statement) == SQLITE_ROW else { throw databaseError("read schema version") }
                 return Int(sqlite3_column_int(statement, 0))
             }()
-            guard version <= 6 else {
+            guard version <= 7 else {
                 throw JobPersistenceError.invalidData("Database schema version \(version) is newer than this app supports.")
             }
             try verifyDatabaseIntegrity()
             try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
             try verifyForeignKeyIntegrity()
 
-            if version > 0 && version < 6 {
+            if version > 0 && version < 7 {
                 let directory = schemaMigrationBackupDirectory()
                 let backupURL = directory.appendingPathComponent("schema-v\(version)-\(UUID().uuidString).sqlite")
                 do {
@@ -891,6 +945,17 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 try checkpointSanitizedPromptContext()
                 try execute("PRAGMA user_version = 6", operation: "set jobs schema version 6")
                 version = 6
+            }
+
+            if version == 6 {
+                try execute("""
+                    BEGIN IMMEDIATE;
+                    CREATE INDEX IF NOT EXISTS jobs_state_created_at_idx
+                        ON jobs(state, created_at DESC, id);
+                    PRAGMA user_version = 7;
+                    COMMIT;
+                    """, operation: "migrate jobs v7")
+                version = 7
             }
         }
     }
@@ -1535,7 +1600,7 @@ private enum SQLiteDatabaseSnapshot {
             throw JobPersistenceError.invalidData("Database snapshot has no schema version.")
         }
         let version = Int(sqlite3_column_int(versionStatement, 0))
-        guard version > 0, version <= 6 else {
+        guard version > 0, version <= 7 else {
             throw JobPersistenceError.invalidData("Database snapshot has unsupported schema version \(version).")
         }
     }
