@@ -959,7 +959,6 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     private func migrate() throws {
         try withLock {
-            try sanitizeExistingSchemaMigrationBackups()
             var version = try { () throws -> Int in
                 let statement = try prepare("PRAGMA user_version")
                 defer { sqlite3_finalize(statement) }
@@ -970,6 +969,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 throw JobPersistenceError.invalidData("Database schema version \(version) is newer than this app supports.")
             }
             try verifyDatabaseIntegrity()
+            try sanitizeExistingSchemaMigrationBackups()
             try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
             try verifyForeignKeyIntegrity()
 
@@ -983,19 +983,12 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                     try FileManager.default.moveItem(at: pendingBackupURL, to: backupURL)
                     try SecurePersistence.hardenFileIfPresent(at: backupURL)
                 } catch let backupError {
-                    for path in [
-                        pendingBackupURL.path, pendingBackupURL.path + "-wal",
-                        pendingBackupURL.path + "-shm", pendingBackupURL.path + "-journal",
-                        backupURL.path, backupURL.path + "-wal", backupURL.path + "-shm",
-                        backupURL.path + "-journal"
-                    ] {
-                        if FileManager.default.fileExists(atPath: path) {
-                            do { try FileManager.default.removeItem(atPath: path) }
-                            catch let cleanupError {
-                                throw JobPersistenceError.invalidData(
-                                    "SQLite-Sicherung fehlgeschlagen: \(backupError.localizedDescription); unvollständige Sicherung konnte nicht entfernt werden: \(cleanupError.localizedDescription)")
-                            }
-                        }
+                    do {
+                        try removeSchemaMigrationBackupArtifacts(at: pendingBackupURL)
+                        try removeSchemaMigrationBackupArtifacts(at: backupURL)
+                    } catch let cleanupError {
+                        throw JobPersistenceError.invalidData(
+                            "SQLite-Sicherung fehlgeschlagen: \(backupError.localizedDescription); unvollständige Sicherung konnte nicht entfernt werden: \(cleanupError.localizedDescription)")
                     }
                     throw backupError
                 }
@@ -1270,7 +1263,24 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         let backups = contents
             .filter { isSchemaMigrationBackupComponent($0.lastPathComponent) && $0.pathExtension == "sqlite" }
         for backup in backups {
-            try SQLiteDatabaseSnapshot.removePersistedPromptContexts(from: backup)
+            do {
+                try SQLiteDatabaseSnapshot.removePersistedPromptContexts(from: backup)
+            } catch let sanitationError {
+                do {
+                    try removeSchemaMigrationBackupArtifacts(at: backup)
+                } catch let cleanupError {
+                    throw JobPersistenceError.invalidData(
+                        "Schema-Migrationssicherung \(backup.lastPathComponent) konnte nicht bereinigt (\(sanitationError.localizedDescription)) oder entfernt (\(cleanupError.localizedDescription)) werden.")
+                }
+            }
+        }
+    }
+
+    private func removeSchemaMigrationBackupArtifacts(at backupURL: URL) throws {
+        let fileManager = FileManager.default
+        for path in [backupURL.path, backupURL.path + "-wal", backupURL.path + "-shm", backupURL.path + "-journal"] {
+            guard fileManager.fileExists(atPath: path) else { continue }
+            try fileManager.removeItem(atPath: path)
         }
     }
 

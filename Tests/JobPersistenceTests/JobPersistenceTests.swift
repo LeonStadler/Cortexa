@@ -285,6 +285,34 @@ final class JobPersistenceTests: XCTestCase {
             try assertPromptContextAbsentFromSQLiteArtifacts(databaseURL: migrationBackup)
         }
     }
+
+    func testInvalidExistingSchemaBackupDoesNotBlockValidJobDatabase() throws {
+        let databaseURL = try temporaryDatabaseURL()
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        do {
+            let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+            try repository.createJobAndAttempt(job: job, attempt: attempt)
+        }
+
+        let backupDirectory = databaseURL.deletingLastPathComponent()
+            .appendingPathComponent("sqlite-schema-backups", isDirectory: true)
+        try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
+        let backupURL = backupDirectory.appendingPathComponent("schema-v7-\(UUID().uuidString).sqlite")
+        let walURL = URL(fileURLWithPath: backupURL.path + "-wal")
+        try Data("corrupt backup with historical private context".utf8).write(to: backupURL)
+        try Data("partial WAL".utf8).write(to: walURL)
+
+        let reopened = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+
+        XCTAssertEqual(try reopened.job(id: job.id), job)
+        XCTAssertEqual(try reopened.attempt(id: attempt.id), attempt)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backupURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: walURL.path))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(
+            at: backupDirectory, includingPropertiesForKeys: nil).isEmpty)
+    }
+
     func testSchemaMigrationCreatesVerifiedBackupAndDeletionRemovesIt() throws {
         let url = try temporaryDatabaseURL()
         let job = makeJob()
