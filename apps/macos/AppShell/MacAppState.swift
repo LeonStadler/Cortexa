@@ -216,10 +216,9 @@ final class MacAppState: ObservableObject {
 
     @Published var voiceModelActiveDuration: VoiceModelActiveDuration {
         didSet {
-            preferencesStore.save(
-                voiceModelActiveDuration.rawValue, forKey: MacAppPreferencesStore.Keys.voiceModelActiveDuration
-            )
-            dictationRuntime.setVoiceModelActiveDuration(voiceModelActiveDuration)
+            settingsEffectsCoordinator.voiceModelActiveDurationDidChange(
+                from: oldValue,
+                to: voiceModelActiveDuration)
         }
     }
 
@@ -263,16 +262,17 @@ final class MacAppState: ObservableObject {
 
     @Published var historyRetentionPolicy: HistoryRetentionPolicy {
         didSet {
-            preferencesStore.save(
-                historyRetentionPolicy.rawValue, forKey: MacAppPreferencesStore.Keys.historyRetentionPolicy)
-            pruneHistoryIfNeeded()
+            settingsEffectsCoordinator.historyRetentionPolicyDidChange(
+                from: oldValue,
+                to: historyRetentionPolicy)
         }
     }
 
     @Published var audioRetentionPolicy: AudioRetentionPolicy {
         didSet {
-            preferencesStore.save(audioRetentionPolicy.rawValue, forKey: MacAppPreferencesStore.Keys.audioRetentionPolicy)
-            dictationJobs.setAudioRetentionPolicy(audioRetentionPolicy)
+            settingsEffectsCoordinator.audioRetentionPolicyDidChange(
+                from: oldValue,
+                to: audioRetentionPolicy)
         }
     }
 
@@ -440,6 +440,19 @@ final class MacAppState: ObservableObject {
         dictionaryHintPrompt: { [unowned self] in
             self.buildDictionaryHintPrompt()
         })
+
+    private lazy var settingsEffectsCoordinator = MacAppSettingsEffectsCoordinator(
+        operations: MacAppSettingsEffectsOperations(
+            persistStringPreference: { [unowned self] value, key in
+                self.preferencesStore.save(value, forKey: key)
+            },
+            setVoiceModelActiveDuration: { [unowned self] duration in
+                self.dictationRuntime.setVoiceModelActiveDuration(duration)
+            },
+            pruneHistory: { [unowned self] in self.pruneHistoryIfNeeded() },
+            setAudioRetentionPolicy: { [unowned self] policy in
+                self.dictationJobs.setAudioRetentionPolicy(policy)
+            }))
 
     private lazy var permissionCoordinator = PermissionCoordinator(
         permissionController: permissionController,
