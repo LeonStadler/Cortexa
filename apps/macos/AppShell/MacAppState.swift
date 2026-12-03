@@ -126,19 +126,14 @@ final class MacAppState: ObservableObject {
         set { hotkeySettingsController.setModeSwitchShortcut(newValue) }
     }
 
-    @Published var finalResultDeliveryMode: FinalResultDeliveryMode {
-        didSet {
-            preferencesStore.save(
-                finalResultDeliveryMode.rawValue, forKey: MacAppPreferencesStore.Keys.finalResultDeliveryMode)
-        }
+    var finalResultDeliveryMode: FinalResultDeliveryMode {
+        get { textDeliverySettingsController.settings.finalResultDeliveryMode }
+        set { textDeliverySettingsController.setFinalResultDeliveryMode(newValue) }
     }
 
-    @Published var clipboardFallbackWhenNoTarget: Bool {
-        didSet {
-            preferencesStore.save(
-                clipboardFallbackWhenNoTarget,
-                forKey: MacAppPreferencesStore.Keys.clipboardFallbackWhenNoTarget)
-        }
+    var clipboardFallbackWhenNoTarget: Bool {
+        get { textDeliverySettingsController.settings.clipboardFallbackWhenNoTarget }
+        set { textDeliverySettingsController.setClipboardFallbackWhenNoTarget(newValue) }
     }
 
     @Published var liveRewriteScope: LiveRewriteScope {
@@ -252,23 +247,19 @@ final class MacAppState: ObservableObject {
         }
     }
 
-    @Published var autoSendAfterPaste: Bool {
-        didSet {
-            preferencesStore.save(autoSendAfterPaste, forKey: MacAppPreferencesStore.Keys.autoSendAfterPaste)
-        }
+    var autoSendAfterPaste: Bool {
+        get { textDeliverySettingsController.settings.autoSendAfterPaste }
+        set { textDeliverySettingsController.setAutoSendAfterPaste(newValue) }
     }
 
-    @Published var restoreClipboardAfterPaste: Bool {
-        didSet {
-            preferencesStore.save(
-                restoreClipboardAfterPaste, forKey: MacAppPreferencesStore.Keys.restoreClipboardAfterPaste)
-        }
+    var restoreClipboardAfterPaste: Bool {
+        get { textDeliverySettingsController.settings.restoreClipboardAfterPaste }
+        set { textDeliverySettingsController.setRestoreClipboardAfterPaste(newValue) }
     }
 
-    @Published var simulateKeypresses: Bool {
-        didSet {
-            preferencesStore.save(simulateKeypresses, forKey: MacAppPreferencesStore.Keys.simulateKeypresses)
-        }
+    var simulateKeypresses: Bool {
+        get { textDeliverySettingsController.settings.simulateKeypresses }
+        set { textDeliverySettingsController.setSimulateKeypresses(newValue) }
     }
 
     @Published var muteMusicWhileDictating: Bool {
@@ -357,6 +348,7 @@ final class MacAppState: ObservableObject {
     private let preferencesStore: MacAppPreferencesStore
     let hotkeySettingsController: HotkeySettingsController
     let audioProcessingSettingsController: AudioProcessingSettingsController
+    let textDeliverySettingsController: TextDeliverySettingsController
     private let hotkeyManager: GlobalHotkeyRegistering
     let dictationRuntime: DictationRuntimeControlling
     let dictationJobs: DictationJobPersistenceControlling
@@ -387,6 +379,7 @@ final class MacAppState: ObservableObject {
     private var personalDictionaryControllerObservation: AnyCancellable?
     private var hotkeySettingsControllerObservation: AnyCancellable?
     private var audioProcessingSettingsControllerObservation: AnyCancellable?
+    private var textDeliverySettingsControllerObservation: AnyCancellable?
 
     private lazy var dictationStartOptionsProvider = DictationStartOptionsProvider(
         settingsSnapshot: { [unowned self] in
@@ -836,6 +829,9 @@ final class MacAppState: ObservableObject {
         self.audioProcessingSettingsController = AudioProcessingSettingsController(
             initialSettings: AudioProcessingSettingsSnapshot(preferences: preferences),
             preferencesStore: resolvedPreferencesStore)
+        self.textDeliverySettingsController = TextDeliverySettingsController(
+            initialSettings: TextDeliverySettingsSnapshot(preferences: preferences),
+            preferencesStore: resolvedPreferencesStore)
         self.aiProcessingSettingsController = AIProcessingSettingsController(
             initialSettings: AIProcessingSettingsSnapshot(
                 enabled: preferences.aiProcessingEnabled,
@@ -866,8 +862,6 @@ final class MacAppState: ObservableObject {
         self.selectedVoiceProviderID = preferences.selectedVoiceProviderID
         self.selectedVoiceModelID = preferences.selectedVoiceModelID
         self.voiceLanguageOverrides = preferences.voiceLanguageOverrides
-        self.finalResultDeliveryMode = preferences.finalResultDeliveryMode
-        self.clipboardFallbackWhenNoTarget = preferences.clipboardFallbackWhenNoTarget
         self.liveRewriteScope = preferences.liveRewriteScope
         self.showMenuBarShortcutHints = preferences.showMenuBarShortcutHints
         self.compactMenuBarDesign = preferences.compactMenuBarDesign
@@ -880,9 +874,6 @@ final class MacAppState: ObservableObject {
         self.soundEffectsVolume = preferences.soundEffectsVolume
         self.historyRetentionPolicy = preferences.historyRetentionPolicy
         self.audioRetentionPolicy = preferences.audioRetentionPolicy
-        self.autoSendAfterPaste = preferences.autoSendAfterPaste
-        self.restoreClipboardAfterPaste = preferences.restoreClipboardAfterPaste
-        self.simulateKeypresses = preferences.simulateKeypresses
         self.muteMusicWhileDictating = preferences.muteMusicWhileDictating
         self.contextAwarenessMode = preferences.contextAwarenessMode
         self.dictionaryAutoAddEnabled = preferences.dictionaryAutoAddEnabled
@@ -993,6 +984,11 @@ final class MacAppState: ObservableObject {
             }
         }
         audioProcessingSettingsControllerObservation = audioProcessingSettingsController.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.objectWillChange.send()
+            }
+        }
+        textDeliverySettingsControllerObservation = textDeliverySettingsController.objectWillChange.sink { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
                 self?.objectWillChange.send()
             }

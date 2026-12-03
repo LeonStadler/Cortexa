@@ -324,6 +324,10 @@ final class AppShellCharacterizationTests: XCTestCase {
         let state = makeState(permissionController: permissions, runtime: runtime)
 
         state.finalResultDeliveryMode = .clipboardOnly
+        state.clipboardFallbackWhenNoTarget = true
+        state.simulateKeypresses = true
+        state.restoreClipboardAfterPaste = true
+        state.autoSendAfterPaste = true
         state.streamingEnabled = true
         state.toggleTranscriptionFromUI()
 
@@ -332,6 +336,10 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertEqual(runtime.toggleCalls.count, 1)
         XCTAssertEqual(runtime.toggleCalls.first?.mode, .finalize)
         XCTAssertEqual(runtime.toggleCalls.first?.finalResultDeliveryMode, .clipboardOnly)
+        XCTAssertTrue(runtime.toggleCalls.first?.clipboardFallbackWhenNoTarget == true)
+        XCTAssertTrue(runtime.toggleCalls.first?.simulateKeypresses == true)
+        XCTAssertTrue(runtime.toggleCalls.first?.restoreClipboardAfterPaste == true)
+        XCTAssertTrue(runtime.toggleCalls.first?.autoSendAfterPaste == true)
     }
 
     func testToggleTranscriptionUsesStreamingModeWhenEnabled() async {
@@ -780,6 +788,38 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertEqual(
             capturedConfiguration,
             AudioProcessingConfiguration(noiseSuppressionLevel: 0.35))
+        let projectedChange = await eventually { observedChanges > 0 }
+        XCTAssertTrue(projectedChange)
+    }
+
+    func testTextDeliverySettingsProjectToUIAndStartOptions() async {
+        let runtime = StubDictationRuntime()
+        let state = makeState(runtime: runtime)
+        var observedChanges = 0
+        let observation = state.objectWillChange.sink { _ in observedChanges += 1 }
+        defer { observation.cancel() }
+
+        state.finalResultDeliveryMode = .clipboardOnly
+        state.clipboardFallbackWhenNoTarget = true
+        state.simulateKeypresses = true
+        state.restoreClipboardAfterPaste = true
+        state.autoSendAfterPaste = true
+
+        XCTAssertEqual(state.finalResultDeliveryMode, .clipboardOnly)
+        XCTAssertTrue(state.clipboardFallbackWhenNoTarget)
+        XCTAssertTrue(state.simulateKeypresses)
+        XCTAssertTrue(state.restoreClipboardAfterPaste)
+        XCTAssertTrue(state.autoSendAfterPaste)
+        state.toggleTranscriptionFromUI()
+
+        let commandCompleted = await eventually { runtime.toggleCalls.count == 1 }
+        XCTAssertTrue(commandCompleted)
+        let options = runtime.toggleCalls[0]
+        XCTAssertEqual(options.finalResultDeliveryMode, .clipboardOnly)
+        XCTAssertTrue(options.clipboardFallbackWhenNoTarget)
+        XCTAssertTrue(options.simulateKeypresses)
+        XCTAssertTrue(options.restoreClipboardAfterPaste)
+        XCTAssertTrue(options.autoSendAfterPaste)
         let projectedChange = await eventually { observedChanges > 0 }
         XCTAssertTrue(projectedChange)
     }
