@@ -164,7 +164,43 @@ final class DictationRuntime: @unchecked Sendable {
         initialService: AIProcessingService())
     private let soundFeedbackPlayer = SoundFeedbackPlayer()
     private let sessionLock = NSLock()
-    private var activeModelRemovalLeases: [String: UUID] = [:]
+    private let speechModelRemovalCoordinatorStore =
+        SynchronizedLazyValue<SpeechModelRemovalCoordinator>()
+    private var speechModelRemovalCoordinator: SpeechModelRemovalCoordinator {
+        speechModelRemovalCoordinatorStore.value {
+            SpeechModelRemovalCoordinator(
+                sessionLock: sessionLock,
+                operations: SpeechModelRemovalCoordinatorOperations(
+                    sessionActivity: { [weak self] in
+                        guard let self else {
+                            return SpeechModelRemovalSessionActivity(isActive: true, isStarting: true)
+                        }
+                        let session = self.sessionState.snapshot()
+                        return SpeechModelRemovalSessionActivity(
+                            isActive: self.isRunning(state: session.state),
+                            isStarting: self.isStarting(state: session.state))
+                    },
+                    reserveRuntime: { [weak self] request in
+                        guard let self else { throw CancellationError() }
+                        try self.speechEngineConfigurationCoordinator.reserveModelRemoval(
+                            modelID: request.modelID,
+                            token: request.token,
+                            sessionIsActive: request.sessionIsActive,
+                            sessionIsStarting: request.sessionIsStarting)
+                    },
+                    releaseRuntime: { [weak self] lease in
+                        guard let self else { throw CancellationError() }
+                        return try self.speechEngineConfigurationCoordinator.releaseModelForRemoval(lease)
+                    },
+                    endRuntime: { [weak self] lease in
+                        self?.speechEngineConfigurationCoordinator.endModelRemoval(lease)
+                    },
+                    cancelRuntimeUnload: { [weak self] in self?.cancelRuntimeUnloadTask() },
+                    rebindCallbacksAfterRelease: { [weak self] in
+                        self?.bindEngineCallbacks(forSessionID: nil)
+                    }))
+        }
+    }
     private let sessionStartAdmissionCoordinatorStore =
         SynchronizedLazyValue<DictationSessionStartAdmissionCoordinator>()
     private var sessionStartAdmissionCoordinator: DictationSessionStartAdmissionCoordinator {
@@ -1783,37 +1819,11 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func beginModelRemoval(modelID: String) throws -> SpeechModelRemovalLease {
-        let lease = try withSessionLock { () throws -> SpeechModelRemovalLease in
-            let session = sessionState.snapshot()
-            let token = UUID()
-            try speechEngineConfigurationCoordinator.reserveModelRemoval(
-                modelID: modelID,
-                token: token,
-                sessionIsActive: isRunning(state: session.state),
-                sessionIsStarting: isStarting(state: session.state))
-            activeModelRemovalLeases[modelID] = token
-            return SpeechModelRemovalLease(modelID: modelID, token: token)
-        }
-
-        cancelRuntimeUnloadTask()
-        do {
-            let releasedLoadedModel = try speechEngineConfigurationCoordinator.releaseModelForRemoval(lease)
-            if releasedLoadedModel {
-                bindEngineCallbacks(forSessionID: nil)
-            }
-            return lease
-        } catch {
-            endModelRemoval(lease)
-            throw error
-        }
+        try speechModelRemovalCoordinator.begin(modelID: modelID)
     }
 
     func endModelRemoval(_ lease: SpeechModelRemovalLease) {
-        withSessionLock {
-            guard activeModelRemovalLeases[lease.modelID] == lease.token else { return }
-            activeModelRemovalLeases.removeValue(forKey: lease.modelID)
-            speechEngineConfigurationCoordinator.endModelRemoval(lease)
-        }
+        speechModelRemovalCoordinator.end(lease)
     }
 
     private func currentAIProcessingConfiguration() -> AIProcessingConfiguration {
