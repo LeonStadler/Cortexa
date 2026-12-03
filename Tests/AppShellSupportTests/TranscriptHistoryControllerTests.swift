@@ -8,7 +8,7 @@ import XCTest
 
 @MainActor
 final class TranscriptHistoryControllerTests: XCTestCase {
-    func testLoadHistoryPrunesExpiredEntriesAfterLegacyImport() {
+    func testLoadHistoryPrunesExpiredEntriesAfterLegacyImport() async {
         let oldEntry = TranscriptHistoryEntry(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
             createdAt: Date().addingTimeInterval(-10 * 24 * 60 * 60),
@@ -38,7 +38,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             appendAudit: { audits.append($0) }
         )
 
-        controller.loadHistory()
+        await controller.loadHistory()
 
         XCTAssertEqual(controller.transcriptHistory, [freshEntry])
         XCTAssertEqual(store.retiredLegacyHistoryCallCount, 1)
@@ -46,7 +46,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertTrue(audits.isEmpty)
     }
 
-    func testLoadHistoryClearsStateWhenLoadingFails() {
+    func testLoadHistoryClearsStateWhenLoadingFails() async {
         let store = AppShellTestHistoryStore(loadResult: [])
         store.loadError = AppShellTestHistoryStoreError.loadFailed
 
@@ -60,13 +60,13 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             appendDiagnostic: { diagnostics.append($0) }
         )
 
-        controller.loadHistory()
+        await controller.loadHistory()
 
         XCTAssertEqual(controller.transcriptHistory, [])
         XCTAssertTrue(diagnostics.first?.hasPrefix("History-Load fehlgeschlagen:") == true)
     }
 
-    func testPersistentHistoryRemainsAvailableWhenLegacyLoadFails() {
+    func testPersistentHistoryRemainsAvailableWhenLegacyLoadFails() async {
         let store = AppShellTestHistoryStore(loadResult: [])
         store.loadError = AppShellTestHistoryStoreError.loadFailed
         let saved = TranscriptHistoryEntry(text: "SQLite result", languageCode: "de", mode: "finalize")
@@ -78,14 +78,14 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             loadPersistentHistory: { [saved] },
             appendDiagnostic: { diagnostics.append($0) })
 
-        controller.loadHistory()
+        await controller.loadHistory()
 
         XCTAssertEqual(controller.transcriptHistory, [saved])
         XCTAssertTrue(diagnostics.contains { $0.hasPrefix("History-Load fehlgeschlagen:") })
         XCTAssertEqual(store.retiredLegacyHistoryCallCount, 0)
     }
 
-    func testLegacyEntriesRemainAvailableWhenBothImportAndPersistentReadFail() {
+    func testLegacyEntriesRemainAvailableWhenBothImportAndPersistentReadFail() async {
         let legacy = TranscriptHistoryEntry(text: "Legacy", languageCode: "de", mode: "finalize")
         let store = AppShellTestHistoryStore(loadResult: [legacy])
         let initialHistory: [TranscriptHistoryEntry] = []
@@ -97,14 +97,14 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             importLegacyHistory: { _ in throw AppShellTestHistoryStoreError.importFailed },
             appendDiagnostic: { diagnostics.append($0) })
 
-        controller.loadHistory()
+        await controller.loadHistory()
 
         XCTAssertEqual(controller.transcriptHistory, [legacy])
         XCTAssertTrue(diagnostics.contains { $0.hasPrefix("Gespeicherte History konnte ebenfalls nicht geladen werden:") })
         XCTAssertEqual(store.retiredLegacyHistoryCallCount, 0)
     }
 
-    func testLoadHistoryKeepsReadableLegacyEntriesWhenImportFails() {
+    func testLoadHistoryKeepsReadableLegacyEntriesWhenImportFails() async {
         let legacyEntry = TranscriptHistoryEntry(text: "still available", languageCode: "de", mode: "finalize")
         let store = AppShellTestHistoryStore(loadResult: [legacyEntry])
         let initialHistory: [TranscriptHistoryEntry] = []
@@ -116,42 +116,42 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             appendDiagnostic: { diagnostics.append($0) }
         )
 
-        controller.loadHistory()
+        await controller.loadHistory()
 
         XCTAssertEqual(controller.transcriptHistory, [legacyEntry])
         XCTAssertEqual(store.retiredLegacyHistoryCallCount, 0)
         XCTAssertTrue(diagnostics.first?.hasPrefix("History-Load fehlgeschlagen:") == true)
     }
 
-    func testLegacyHistoryCanBeRetriedWhenRetirementFailsAfterImport() {
+    func testLegacyHistoryCanBeRetriedWhenRetirementFailsAfterImport() async {
         let legacyEntry = TranscriptHistoryEntry(text: "imported once", languageCode: "de", mode: "finalize")
         let store = AppShellTestHistoryStore(loadResult: [legacyEntry])
         store.retireError = AppShellTestHistoryStoreError.deleteFailed
         let initialHistory: [TranscriptHistoryEntry] = []
-        var importCallCount = 0
+        let importCallCount = SendableTestCounter()
         let controller = makeController(
             historyStore: store,
             initialTranscriptHistory: initialHistory,
             loadPersistentHistory: { [legacyEntry] },
             importLegacyHistory: { entries in
-                importCallCount += 1
-                return importCallCount == 1 ? entries.count : 0
+                let count = importCallCount.increment()
+                return count == 1 ? entries.count : 0
             }
         )
 
-        controller.loadHistory()
+        await controller.loadHistory()
         XCTAssertEqual(controller.transcriptHistory, [legacyEntry])
-        XCTAssertEqual(importCallCount, 1)
+        XCTAssertEqual(importCallCount.value, 1)
         XCTAssertEqual(store.retiredLegacyHistoryCallCount, 0)
 
         store.retireError = nil
-        controller.loadHistory()
+        await controller.loadHistory()
         XCTAssertEqual(controller.transcriptHistory, [legacyEntry])
-        XCTAssertEqual(importCallCount, 2)
+        XCTAssertEqual(importCallCount.value, 2)
         XCTAssertEqual(store.retiredLegacyHistoryCallCount, 1)
     }
 
-    func testLegacyFileChangedByOlderAppIsPreservedAfterPriorImport() throws {
+    func testLegacyFileChangedByOlderAppIsPreservedAfterPriorImport() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("history-old-writer-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -183,17 +183,17 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             importLegacyHistory: { try makeJobPersistenceAdapter(for: runtime).importLegacyHistoryEntries($0) },
             appendDiagnostic: { diagnostics.append($0) })
 
-        controller.loadHistory()
+        await controller.loadHistory()
 
         XCTAssertEqual(try Data(contentsOf: sourceURL), sourceData)
-        XCTAssertEqual(controller.transcriptHistory, [legacyOnly, sqliteOnly, changed])
+        XCTAssertEqual(controller.transcriptHistory, [legacyOnly, sqliteOnly, original])
         XCTAssertEqual(Set(try makeJobPersistenceAdapter(for: runtime).loadCompletedHistoryEntries().map(\.text)), ["Original", "Nur SQLite"])
         XCTAssertTrue(diagnostics.contains { $0.contains("Abgleich ist erforderlich") })
         XCTAssertTrue(diagnostics.contains { $0.contains("gespeicherte Version in SQLite") })
         XCTAssertThrowsError(try makeJobPersistenceAdapter(for: runtime).deleteHistoryJob(id: sqliteOnly.id))
     }
 
-    func testLoadHistoryReconcilesCompletedJobResultsAndUsesPersistentTextAsCanonical() {
+    func testLoadHistoryReconcilesCompletedJobResultsAndUsesPersistentTextAsCanonical() async {
         let sharedID = UUID()
         let savedEntry = TranscriptHistoryEntry(
             id: sharedID,
@@ -226,11 +226,245 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             appendDiagnostic: { diagnostics.append($0) }
         )
 
-        controller.loadHistory()
+        await controller.loadHistory()
 
         XCTAssertEqual(controller.transcriptHistory, [recoveredEntry, persistentVersion])
         XCTAssertEqual(store.retiredLegacyHistoryCallCount, 1)
         XCTAssertTrue(diagnostics.contains("1 abgeschlossene Diktate aus dem Job-Speicher wiederhergestellt."))
+    }
+
+    func testSlowLoadMergesNewFinalTranscriptWithPersistedHistory() async {
+        let persisted = TranscriptHistoryEntry(text: "older result", languageCode: "de", mode: "finalize")
+        let gate = BlockingHistoryOperation()
+        let controller = makeController(
+            loadPersistentHistory: {
+                gate.waitUntilReleased()
+                return [persisted]
+            }
+        )
+
+        let load = Task { await controller.loadHistory() }
+        await gate.waitUntilStarted()
+        controller.handleFinalTranscript(FinalTranscriptEvent(
+            text: "new result",
+            languageCode: "de",
+            mode: .finalize,
+            deliveryOutcome: .historyOnlyNoTarget
+        ))
+        gate.release()
+        await load.value
+
+        XCTAssertEqual(controller.transcriptHistory.first?.text, "new result")
+        XCTAssertTrue(controller.transcriptHistory.contains(where: { $0.id == persisted.id }))
+        XCTAssertEqual(controller.transcriptHistory.map(\.text), ["new result", "older result"])
+    }
+
+    func testLoadRetentionDeletionRunsOffMainActorAndFailedDeletionStaysVisible() async {
+        let expired = TranscriptHistoryEntry(
+            createdAt: Date(timeIntervalSince1970: 1),
+            text: "keep when delete fails",
+            languageCode: "de",
+            mode: "finalize"
+        )
+        var diagnostics: [String] = []
+        let controller = makeController(
+            historyStore: AppShellTestHistoryStore(loadResult: [expired]),
+            currentHistoryRetentionPolicy: { .sevenDays },
+            loaderDeletePersistentJob: { _ in
+                XCTAssertFalse(Thread.isMainThread)
+                throw AppShellTestHistoryStoreError.deleteFailed
+            },
+            loadPersistentHistory: { [expired] },
+            appendDiagnostic: { diagnostics.append($0) }
+        )
+
+        await controller.loadHistory()
+
+        XCTAssertEqual(controller.transcriptHistory, [expired])
+        XCTAssertTrue(diagnostics.contains { $0.contains("konnte nicht gelöscht werden") })
+    }
+
+    func testRetentionDeletedFinalTranscriptDoesNotReappearFromOverlay() async {
+        let jobID = UUID()
+        let expiredPersistentVersion = TranscriptHistoryEntry(
+            id: jobID,
+            createdAt: Date(timeIntervalSince1970: 1),
+            text: "expired persisted version",
+            languageCode: "de",
+            mode: "finalize"
+        )
+        let recentEntries = (0..<500).map { index in
+            TranscriptHistoryEntry(
+                createdAt: Date(timeIntervalSinceNow: -Double(index)),
+                text: "recent \(index)",
+                languageCode: "de",
+                mode: "finalize"
+            )
+        }
+        let controller = makeController(
+            currentHistoryRetentionPolicy: { .sevenDays },
+            loaderDeletePersistentJob: { _ in },
+            loadPersistentHistory: { [expiredPersistentVersion] + recentEntries }
+        )
+
+        controller.handleFinalTranscript(FinalTranscriptEvent(
+            text: "new final",
+            languageCode: "de",
+            mode: .finalize,
+            deliveryOutcome: .historyOnlyNoTarget,
+            jobID: jobID
+        ))
+        XCTAssertTrue(controller.transcriptHistory.contains(where: { $0.id == jobID }))
+
+        await controller.loadHistory()
+
+        XCTAssertFalse(controller.transcriptHistory.contains(where: { $0.id == jobID }))
+        XCTAssertEqual(controller.transcriptHistory.count, 500)
+    }
+
+    func testSlowLoadCannotRestoreExplicitlyDeletedHistoryEntry() async {
+        let entry = TranscriptHistoryEntry(text: "deleted", languageCode: "de", mode: "finalize")
+        let gate = BlockingHistoryOperation()
+        let controller = makeController(
+            initialTranscriptHistory: [entry],
+            loadPersistentHistory: {
+                gate.waitUntilReleased()
+                return [entry]
+            }
+        )
+
+        let load = Task { await controller.loadHistory() }
+        await gate.waitUntilStarted()
+        controller.removeHistoryEntry(entry.id)
+        gate.release()
+        await load.value
+
+        XCTAssertTrue(controller.transcriptHistory.isEmpty)
+    }
+
+    func testSlowLoadCannotRestoreClearedHistory() async {
+        let entry = TranscriptHistoryEntry(text: "cleared", languageCode: "de", mode: "finalize")
+        let gate = BlockingHistoryOperation()
+        let controller = makeController(
+            initialTranscriptHistory: [entry],
+            loadPersistentHistory: {
+                gate.waitUntilReleased()
+                return [entry]
+            }
+        )
+
+        let load = Task { await controller.loadHistory() }
+        await gate.waitUntilStarted()
+        controller.clearHistory()
+        gate.release()
+        await load.value
+
+        XCTAssertTrue(controller.transcriptHistory.isEmpty)
+    }
+
+    func testClearDuringInitialLoadDeletesPersistentHistoryJobs() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("history-clear-during-load-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = DictationRuntime(storageRootDirectory: root)
+        let jobs = makeJobPersistenceAdapter(for: runtime)
+        let entry = TranscriptHistoryEntry(text: "must be deleted", languageCode: "de", mode: "finalize")
+        _ = try jobs.importLegacyHistoryEntries([entry])
+        let gate = BlockingHistoryOperation()
+        let controller = makeController(
+            deletePersistentJob: { try jobs.deleteHistoryJob(id: $0) },
+            loaderDeletePersistentJob: { try jobs.deleteHistoryJob(id: $0) },
+            loadPersistentHistory: {
+                gate.waitUntilReleased()
+                return try jobs.loadCompletedHistoryEntries()
+            }
+        )
+
+        let load = Task { await controller.loadHistory() }
+        await gate.waitUntilStarted()
+        controller.clearHistory()
+        gate.release()
+        await load.value
+
+        var persistentEntries = try jobs.loadCompletedHistoryEntries()
+        for _ in 0..<100 where !persistentEntries.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+            persistentEntries = try jobs.loadCompletedHistoryEntries()
+        }
+
+        XCTAssertTrue(persistentEntries.isEmpty)
+        XCTAssertTrue(controller.transcriptHistory.isEmpty)
+    }
+
+    func testFinalTranscriptDuringDeferredClearRemainsVisible() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("history-final-during-clear-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = DictationRuntime(storageRootDirectory: root)
+        let jobs = makeJobPersistenceAdapter(for: runtime)
+        let oldEntry = TranscriptHistoryEntry(text: "old history", languageCode: "de", mode: "finalize")
+        _ = try jobs.importLegacyHistoryEntries([oldEntry])
+        let initialLoadGate = BlockingHistoryOperation()
+        let clearDeleteGate = BlockingHistoryOperation()
+        var diagnostics: [String] = []
+        let controller = makeController(
+            deletePersistentJob: { try jobs.deleteHistoryJob(id: $0) },
+            loaderDeletePersistentJob: { id in
+                clearDeleteGate.waitUntilReleased()
+                try jobs.deleteHistoryJob(id: id)
+            },
+            loadPersistentHistory: {
+                initialLoadGate.waitUntilReleased()
+                return try jobs.loadCompletedHistoryEntries()
+            },
+            appendDiagnostic: { diagnostics.append($0) }
+        )
+
+        let load = Task { await controller.loadHistory() }
+        await initialLoadGate.waitUntilStarted()
+        controller.clearHistory()
+        initialLoadGate.release()
+        await load.value
+        await clearDeleteGate.waitUntilStarted()
+
+        let newEntry = TranscriptHistoryEntry(text: "new dictation", languageCode: "de", mode: "finalize")
+        controller.handleFinalTranscript(FinalTranscriptEvent(
+            text: newEntry.text,
+            languageCode: newEntry.languageCode,
+            mode: .finalize,
+            deliveryOutcome: .historyOnlyNoTarget,
+            jobID: newEntry.id
+        ))
+        clearDeleteGate.release()
+
+        for _ in 0..<100 where !diagnostics.contains("History geleert") {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let persistentEntries = try jobs.loadCompletedHistoryEntries()
+
+        XCTAssertTrue(diagnostics.contains("History geleert"))
+        XCTAssertFalse(persistentEntries.contains(where: { $0.id == oldEntry.id }))
+        XCTAssertTrue(controller.transcriptHistory.contains(where: { $0.id == newEntry.id }))
+    }
+
+    func testConcurrentHistoryLoadsSerializeLegacyImport() async {
+        let legacy = TranscriptHistoryEntry(text: "legacy", languageCode: "de", mode: "finalize")
+        let probe = HistoryLoadConcurrencyProbe()
+        let controller = makeController(
+            historyStore: AppShellTestHistoryStore(loadResult: [legacy]),
+            loadPersistentHistory: { [legacy] },
+            importLegacyHistory: { entries in
+                probe.performImport()
+                return entries.count
+            }
+        )
+
+        async let firstLoad: Void = controller.loadHistory()
+        async let secondLoad: Void = controller.loadHistory()
+        _ = await (firstLoad, secondLoad)
+
+        XCTAssertEqual(probe.maximumConcurrentImports, 1)
+        XCTAssertEqual(probe.importCount, 2)
     }
 
     func testHandleFinalTranscriptTrimsTextAndLogsOutcome() {
@@ -737,26 +971,119 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         initialTranscriptHistory: [TranscriptHistoryEntry] = [],
         currentHistoryRetentionPolicy: @escaping () -> HistoryRetentionPolicy = { .forever },
         deletePersistentJob: @escaping (UUID) throws -> Void = { _ in },
-        loadPersistentHistory: @escaping () throws -> [TranscriptHistoryEntry] = { [] },
-        importLegacyHistory: @escaping ([TranscriptHistoryEntry]) throws -> Int = { $0.count },
-        retireLegacyHistory: (() throws -> Void)? = nil,
+        loaderDeletePersistentJob: @escaping @Sendable (UUID) throws -> Void = { _ in },
+        loadPersistentHistory: @escaping @Sendable () throws -> [TranscriptHistoryEntry] = { [] },
+        importLegacyHistory: @escaping @Sendable ([TranscriptHistoryEntry]) throws -> Int = { $0.count },
+        retireLegacyHistory: (@Sendable () throws -> Void)? = nil,
         appendDiagnostic: @escaping (String) -> Void = { _ in },
         appendAudit: @escaping (String) -> Void = { _ in }
     ) -> TranscriptHistoryController {
-        TranscriptHistoryController(
+        let historyLoader = TranscriptHistoryLoader(
+            historyStore: historyStore,
+            loadPersistentHistory: loadPersistentHistory,
+            importLegacyHistory: importLegacyHistory,
+            deletePersistentJob: loaderDeletePersistentJob,
+            retireLegacyHistory: retireLegacyHistory ?? { try historyStore.retireLegacyHistory() }
+        )
+        return TranscriptHistoryController(
+            historyLoader: historyLoader,
             historyStore: historyStore,
             clipboard: clipboard,
             initialTranscriptHistory: initialTranscriptHistory,
             currentHistoryRetentionPolicy: currentHistoryRetentionPolicy,
             deletePersistentJob: deletePersistentJob,
-            loadPersistentHistory: loadPersistentHistory,
-            importLegacyHistory: importLegacyHistory,
-            retireLegacyHistory: retireLegacyHistory ?? { try historyStore.retireLegacyHistory() },
             appendDiagnostic: appendDiagnostic,
             appendAudit: appendAudit
         )
     }
 
+}
+
+private final class SendableTestCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+
+    func increment() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        count += 1
+        return count
+    }
+}
+
+private final class BlockingHistoryOperation: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var started = false
+    private var released = false
+
+    func waitUntilReleased() {
+        condition.lock()
+        started = true
+        condition.broadcast()
+        while !released {
+            condition.wait()
+        }
+        condition.unlock()
+    }
+
+    func waitUntilStarted() async {
+        while true {
+            if isStarted() { return }
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
+    private func isStarted() -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return started
+    }
+
+    func release() {
+        condition.lock()
+        released = true
+        condition.broadcast()
+        condition.unlock()
+    }
+}
+
+private final class HistoryLoadConcurrencyProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var activeImports = 0
+    private var highestConcurrentImports = 0
+    private var completedImports = 0
+
+    var maximumConcurrentImports: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return highestConcurrentImports
+    }
+
+    var importCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return completedImports
+    }
+
+    func performImport() {
+        lock.lock()
+        activeImports += 1
+        highestConcurrentImports = max(highestConcurrentImports, activeImports)
+        lock.unlock()
+
+        Thread.sleep(forTimeInterval: 0.01)
+
+        lock.lock()
+        activeImports -= 1
+        completedImports += 1
+        lock.unlock()
+    }
 }
 
 private final class StubHistoryClipboard: HistoryClipboardWriting {

@@ -20,7 +20,7 @@ struct AppStartupDataOperations {
     let loadDictionary: () -> Void
     let performMaintenance: (AudioRetentionPolicy) -> AppStartupMaintenanceReport
     let appendDiagnostic: (String) -> Void
-    let loadHistory: () -> Void
+    let loadHistory: () async -> Void
     let refreshRecoverableDictations: () -> Void
     let updateCapabilitySummary: () -> Void
     let rebuildAIProcessingStack: (String) -> Void
@@ -60,7 +60,7 @@ final class AppStartupCoordinator {
         self.operations = operations
     }
 
-    func start(configuration: AppStartupConfiguration) {
+    func start(configuration: AppStartupConfiguration) async {
         operations.data.loadSnippets()
         operations.data.loadDictionary()
 
@@ -69,8 +69,6 @@ final class AppStartupCoordinator {
             operations.data.appendDiagnostic(AppStartupMaintenanceDiagnosticMapper.message(for: event))
         }
 
-        operations.data.loadHistory()
-        operations.data.refreshRecoverableDictations()
         operations.data.updateCapabilitySummary()
         operations.data.rebuildAIProcessingStack("initial-load")
         operations.data.updateUpdaterState()
@@ -87,10 +85,14 @@ final class AppStartupCoordinator {
         operations.lifecycle.refreshPermissionStates()
         operations.lifecycle.beginPermissionLaunchStabilization()
 
-        guard configuration.mode == .standard else { return }
-        operations.lifecycle.schedulePermissionRefresh()
-        operations.lifecycle.applyActivationPolicy()
-        operations.lifecycle.syncLaunchOnLogin()
-        operations.lifecycle.startAppLifecycle()
+        if configuration.mode == .standard {
+            operations.lifecycle.schedulePermissionRefresh()
+            operations.lifecycle.applyActivationPolicy()
+            operations.lifecycle.syncLaunchOnLogin()
+            operations.lifecycle.startAppLifecycle()
+        }
+
+        await operations.data.loadHistory()
+        operations.data.refreshRecoverableDictations()
     }
 }

@@ -25,6 +25,7 @@ final class AppShellCharacterizationTests: XCTestCase {
             accessibility: .granted
         )
         let state = makeState(permissionController: permissions)
+        await state.waitForStartup()
 
         XCTAssertEqual(state.accessibilityPermissionStatus, .granted)
 
@@ -40,7 +41,7 @@ final class AppShellCharacterizationTests: XCTestCase {
         withExtendedLifetime(observation) {}
     }
 
-    func testStartupMaintenanceFailureDoesNotSkipLaterStepsAndProjectsDiagnostics() {
+    func testStartupMaintenanceFailureDoesNotSkipLaterStepsAndProjectsDiagnostics() async {
         let runtime = StubDictationRuntime()
         runtime.pendingDeletionCleanupError = NSError(
             domain: "startup-test",
@@ -50,6 +51,7 @@ final class AppShellCharacterizationTests: XCTestCase {
         runtime.interruptedJobIDs = [UUID()]
 
         let state = makeState(runtime: runtime)
+        await state.waitForStartup()
 
         XCTAssertEqual(
             runtime.startupMaintenanceOrder,
@@ -165,6 +167,7 @@ final class AppShellCharacterizationTests: XCTestCase {
         )
         jobs.recoverableDictations = [dictation]
         let state = makeState(runtime: runtime, jobs: jobs, reprocessor: reprocessor)
+        await state.waitForStartup()
 
         XCTAssertEqual(state.recoverableDictations.map(\.id), [dictation.id])
         XCTAssertEqual(jobs.loadRecoverableCallCount, 1)
@@ -177,7 +180,7 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertTrue(didReprocess)
     }
 
-    func testRecoveryProjectionReportsPersistenceLoadFailure() {
+    func testRecoveryProjectionReportsPersistenceLoadFailure() async {
         let jobs = AppShellTestDictationJobPersistence()
         jobs.recoverableDictationsLoadError = NSError(
             domain: "recovery-test",
@@ -186,6 +189,7 @@ final class AppShellCharacterizationTests: XCTestCase {
         )
 
         let state = makeState(jobs: jobs)
+        await state.waitForStartup()
 
         XCTAssertTrue(state.recoverableDictations.isEmpty)
         XCTAssertEqual(state.recoverableDictationsLoadError, "recovery database unavailable")
@@ -403,7 +407,7 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertEqual(runtime.toggleCalls.count, 2)
     }
 
-    func testHistoryLoadsAndPrunesAccordingToRetentionPolicy() {
+    func testHistoryLoadsAndPrunesAccordingToRetentionPolicy() async {
         let oldEntry = TranscriptHistoryEntry(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
             createdAt: Date().addingTimeInterval(-10 * 24 * 60 * 60),
@@ -420,11 +424,15 @@ final class AppShellCharacterizationTests: XCTestCase {
         )
         let historyStore = MemoryHistoryStore(loadResult: [oldEntry, freshEntry])
         let state = makeState(historyStore: historyStore)
+        await state.waitForStartup()
 
         XCTAssertEqual(state.transcriptHistory, [freshEntry, oldEntry])
 
         state.historyRetentionPolicy = .sevenDays
-
+        let retentionApplied = await eventually {
+            state.transcriptHistory == [freshEntry]
+        }
+        XCTAssertTrue(retentionApplied)
         XCTAssertEqual(state.transcriptHistory, [freshEntry])
     }
 
@@ -928,7 +936,7 @@ private final class StubPermissionController: PermissionControlling {
     }
 }
 
-private final class StubDictationRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling {
+private final class StubDictationRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling, @unchecked Sendable {
     var isSessionRunning = false
     var onStatus: ((DictationRuntimeStatus) -> Void)?
     var onDiagnostic: ((String) -> Void)?
@@ -1065,7 +1073,7 @@ private final class StubSecretStore: AIRemoteProviderSecretStoring, @unchecked S
     }
 }
 
-private final class MemoryHistoryStore: TranscriptHistoryStoring {
+private final class MemoryHistoryStore: TranscriptHistoryStoring, @unchecked Sendable {
     var loadResult: [TranscriptHistoryEntry]
     private(set) var retiredLegacyHistoryCallCount = 0
 

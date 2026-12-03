@@ -2,24 +2,24 @@ import AudioCore
 import Foundation
 
 final class DictationJobPersistenceAdapter: DictationJobPersistenceControlling {
-    private let deleteOperation: (UUID) throws -> Void
-    private let markInterruptedOperation: () throws -> [UUID]
-    private let loadRecoverableOperation: () throws -> [RecoverableDictationSummary]
-    private let loadHistoryOperation: () throws -> [TranscriptHistoryEntry]
-    private let importHistoryOperation: ([TranscriptHistoryEntry]) throws -> Int
-    private let setRetentionPolicyOperation: (AudioRetentionPolicy) -> Void
-    private let cleanupPendingDeletionsOperation: () throws -> [UUID]
-    private let cleanupOrphanedAudioOperation: () throws -> Int
+    private let deleteOperation: @Sendable (UUID) throws -> Void
+    private let markInterruptedOperation: @Sendable () throws -> [UUID]
+    private let loadRecoverableOperation: @Sendable () throws -> [RecoverableDictationSummary]
+    private let loadHistoryOperation: @Sendable () throws -> [TranscriptHistoryEntry]
+    private let importHistoryOperation: @Sendable ([TranscriptHistoryEntry]) throws -> Int
+    private let setRetentionPolicyOperation: @Sendable (AudioRetentionPolicy) -> Void
+    private let cleanupPendingDeletionsOperation: @Sendable () throws -> [UUID]
+    private let cleanupOrphanedAudioOperation: @Sendable () throws -> Int
 
     init(
-        deleteHistoryJob: @escaping (UUID) throws -> Void,
-        markOrphanedJobsInterrupted: @escaping () throws -> [UUID],
-        loadRecoverableDictations: @escaping () throws -> [RecoverableDictationSummary],
-        loadCompletedHistoryEntries: @escaping () throws -> [TranscriptHistoryEntry],
-        importLegacyHistoryEntries: @escaping ([TranscriptHistoryEntry]) throws -> Int,
-        setAudioRetentionPolicy: @escaping (AudioRetentionPolicy) -> Void,
-        cleanupPendingJobDeletions: @escaping () throws -> [UUID],
-        cleanupOrphanedAudioArtifacts: @escaping () throws -> Int
+        deleteHistoryJob: @escaping @Sendable (UUID) throws -> Void,
+        markOrphanedJobsInterrupted: @escaping @Sendable () throws -> [UUID],
+        loadRecoverableDictations: @escaping @Sendable () throws -> [RecoverableDictationSummary],
+        loadCompletedHistoryEntries: @escaping @Sendable () throws -> [TranscriptHistoryEntry],
+        importLegacyHistoryEntries: @escaping @Sendable ([TranscriptHistoryEntry]) throws -> Int,
+        setAudioRetentionPolicy: @escaping @Sendable (AudioRetentionPolicy) -> Void,
+        cleanupPendingJobDeletions: @escaping @Sendable () throws -> [UUID],
+        cleanupOrphanedAudioArtifacts: @escaping @Sendable () throws -> Int
     ) {
         self.deleteOperation = deleteHistoryJob
         self.markInterruptedOperation = markOrphanedJobsInterrupted

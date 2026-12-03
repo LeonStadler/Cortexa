@@ -6,7 +6,7 @@ struct SpeechModelRemovalLease: Equatable, Sendable {
     let token: UUID
 }
 
-protocol DictationJobPersistenceControlling: AnyObject {
+protocol DictationJobPersistenceControlling: AnyObject, Sendable {
     func deleteHistoryJob(id: UUID) throws
     func markOrphanedJobsInterrupted() throws -> [UUID]
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary]

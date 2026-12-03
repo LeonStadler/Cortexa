@@ -4,11 +4,11 @@ import XCTest
 
 @MainActor
 final class AppStartupCoordinatorTests: XCTestCase {
-    func testStartupPreservesMaintenanceRecoveryAndLifecycleOrder() {
+    func testStartupPreservesMaintenanceRecoveryAndLifecycleOrder() async {
         let recorder = StartupStepRecorder()
         let coordinator = makeCoordinator(recorder: recorder)
 
-        coordinator.start(configuration: AppStartupConfiguration(
+        await coordinator.start(configuration: AppStartupConfiguration(
             audioRetentionPolicy: .sevenDays,
             selectedModelRuntime: .whisperCpp,
             onboardingIsComplete: true,
@@ -20,8 +20,6 @@ final class AppStartupCoordinatorTests: XCTestCase {
             "load-dictionary",
             "maintenance:sevenDays",
             "diagnostic",
-            "load-history",
-            "refresh-recoverable",
             "capabilities",
             "ai:initial-load",
             "updater",
@@ -34,14 +32,16 @@ final class AppStartupCoordinatorTests: XCTestCase {
             "schedule-permission-refresh",
             "activation-policy",
             "launch-on-login",
-            "app-lifecycle"
+            "app-lifecycle",
+            "load-history",
+            "refresh-recoverable"
         ])
     }
 
-    func testModelPreparationUsesSelectedRuntimeAndOnboardingState() {
+    func testModelPreparationUsesSelectedRuntimeAndOnboardingState() async {
         let unknownModelRecorder = StartupStepRecorder()
         let unknownModelCoordinator = makeCoordinator(recorder: unknownModelRecorder)
-        unknownModelCoordinator.start(configuration: AppStartupConfiguration(
+        await unknownModelCoordinator.start(configuration: AppStartupConfiguration(
             audioRetentionPolicy: .immediately,
             selectedModelRuntime: .unregistered,
             onboardingIsComplete: false,
@@ -53,7 +53,7 @@ final class AppStartupCoordinatorTests: XCTestCase {
 
         let fluidModelRecorder = StartupStepRecorder()
         let fluidModelCoordinator = makeCoordinator(recorder: fluidModelRecorder)
-        fluidModelCoordinator.start(configuration: AppStartupConfiguration(
+        await fluidModelCoordinator.start(configuration: AppStartupConfiguration(
             audioRetentionPolicy: .immediately,
             selectedModelRuntime: .fluidAudio,
             onboardingIsComplete: true,
@@ -64,11 +64,11 @@ final class AppStartupCoordinatorTests: XCTestCase {
         XCTAssertFalse(fluidModelRecorder.steps.contains("prepare-model-if-available"))
     }
 
-    func testIsolatedTestStartupLoadsStateButSkipsSystemHooks() {
+    func testIsolatedTestStartupLoadsStateButSkipsSystemHooks() async {
         let recorder = StartupStepRecorder()
         let coordinator = makeCoordinator(recorder: recorder)
 
-        coordinator.start(configuration: AppStartupConfiguration(
+        await coordinator.start(configuration: AppStartupConfiguration(
             audioRetentionPolicy: .thirtyDays,
             selectedModelRuntime: .nemoSpeech,
             onboardingIsComplete: true,
@@ -77,10 +77,12 @@ final class AppStartupCoordinatorTests: XCTestCase {
 
         XCTAssertTrue(recorder.steps.contains("load-history"))
         XCTAssertTrue(recorder.steps.contains("refresh-recoverable"))
-        XCTAssertEqual(Array(recorder.steps.suffix(3)), [
+        XCTAssertEqual(Array(recorder.steps.suffix(5)), [
             "observe-controllers",
             "refresh-permissions",
-            "permission-stabilization"
+            "permission-stabilization",
+            "load-history",
+            "refresh-recoverable"
         ])
         XCTAssertFalse(recorder.steps.contains("schedule-permission-refresh"))
         XCTAssertFalse(recorder.steps.contains("activation-policy"))
@@ -88,7 +90,37 @@ final class AppStartupCoordinatorTests: XCTestCase {
         XCTAssertFalse(recorder.steps.contains("app-lifecycle"))
     }
 
-    private func makeCoordinator(recorder: StartupStepRecorder) -> AppStartupCoordinator {
+    func testStartupWaitsForAsyncHistoryBeforeLoadingRecovery() async {
+        let recorder = StartupStepRecorder()
+        let pause = StartupHistoryPause()
+        let coordinator = makeCoordinator(recorder: recorder, historyPause: pause)
+        let startup = Task { @MainActor in
+            await coordinator.start(configuration: AppStartupConfiguration(
+                audioRetentionPolicy: .forever,
+                selectedModelRuntime: .unregistered,
+                onboardingIsComplete: false,
+                voiceModelActiveDuration: .forever,
+                mode: .isolatedTest))
+        }
+
+        await pause.waitUntilStarted()
+        XCTAssertTrue(recorder.steps.contains("capabilities"))
+        XCTAssertTrue(recorder.steps.contains("ai:initial-load"))
+        XCTAssertTrue(recorder.steps.contains("observe-controllers"))
+        XCTAssertTrue(recorder.steps.contains("refresh-permissions"))
+        XCTAssertFalse(recorder.steps.contains("refresh-recoverable"))
+        await pause.resume()
+        await startup.value
+
+        let historyIndex = try! XCTUnwrap(recorder.steps.firstIndex(of: "load-history"))
+        let recoveryIndex = try! XCTUnwrap(recorder.steps.firstIndex(of: "refresh-recoverable"))
+        XCTAssertLessThan(historyIndex, recoveryIndex)
+    }
+
+    private func makeCoordinator(
+        recorder: StartupStepRecorder,
+        historyPause: StartupHistoryPause? = nil
+    ) -> AppStartupCoordinator {
         let data = AppStartupDataOperations(
             loadSnippets: { recorder.record("load-snippets") },
             loadDictionary: { recorder.record("load-dictionary") },
@@ -98,7 +130,10 @@ final class AppStartupCoordinatorTests: XCTestCase {
                     events: [.pendingDeletionsCompleted(count: 1)])
             },
             appendDiagnostic: { _ in recorder.record("diagnostic") },
-            loadHistory: { recorder.record("load-history") },
+            loadHistory: {
+                recorder.record("load-history")
+                if let historyPause { await historyPause.wait() }
+            },
             refreshRecoverableDictations: { recorder.record("refresh-recoverable") },
             updateCapabilitySummary: { recorder.record("capabilities") },
             rebuildAIProcessingStack: { recorder.record("ai:\($0)") },
@@ -119,6 +154,33 @@ final class AppStartupCoordinatorTests: XCTestCase {
             data: data,
             runtime: runtime,
             lifecycle: lifecycle))
+    }
+}
+
+private actor StartupHistoryPause {
+    private var started = false
+    private var startedWaiter: CheckedContinuation<Void, Never>?
+    private var resumeWaiter: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        started = true
+        startedWaiter?.resume()
+        startedWaiter = nil
+        await withCheckedContinuation { continuation in
+            resumeWaiter = continuation
+        }
+    }
+
+    func waitUntilStarted() async {
+        guard !started else { return }
+        await withCheckedContinuation { continuation in
+            startedWaiter = continuation
+        }
+    }
+
+    func resume() {
+        resumeWaiter?.resume()
+        resumeWaiter = nil
     }
 }
 

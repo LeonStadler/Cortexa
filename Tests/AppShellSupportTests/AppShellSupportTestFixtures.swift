@@ -21,7 +21,7 @@ final class AppShellTestPermissionController: PermissionControlling {
     }
 }
 
-final class AppShellTestDictationRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling {
+final class AppShellTestDictationRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling, @unchecked Sendable {
     var isSessionRunning = false
     var onStatus: ((DictationRuntimeStatus) -> Void)?
     var onDiagnostic: ((String) -> Void)?
@@ -107,7 +107,7 @@ final class AppShellTestDictationRuntime: DictationRuntimeControlling, Dictation
     }
 }
 
-final class AppShellTestDictationJobPersistence: DictationJobPersistenceControlling {
+final class AppShellTestDictationJobPersistence: DictationJobPersistenceControlling, @unchecked Sendable {
     var recoverableDictations: [RecoverableDictationSummary] = []
     var recoverableDictationsLoadError: Error?
     private(set) var deleteCalls: [UUID] = []
@@ -149,7 +149,7 @@ enum AppShellTestHistoryStoreError: Error {
     case importFailed
 }
 
-final class AppShellTestHistoryStore: TranscriptHistoryStoring {
+final class AppShellTestHistoryStore: TranscriptHistoryStoring, @unchecked Sendable {
     var loadResult: [TranscriptHistoryEntry]
     var loadError: Error?
     var retireError: Error?

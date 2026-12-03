@@ -372,6 +372,7 @@ final class MacAppState: ObservableObject {
     private var audioProcessingSettingsControllerObservation: AnyCancellable?
     private var textDeliverySettingsControllerObservation: AnyCancellable?
     private var appLifecycleSettingsControllerObservation: AnyCancellable?
+    private var startupTask: Task<Void, Never>?
 
     private lazy var dictationStartOptionsProvider = DictationStartOptionsProvider(
         settingsSnapshot: { [unowned self] in
@@ -556,44 +557,30 @@ final class MacAppState: ObservableObject {
             self?.holdToDictateEnabled ?? false
         }
     )
+    private lazy var transcriptHistoryLoader = TranscriptHistoryLoader(
+        historyStore: historyStore,
+        loadPersistentHistory: { [jobs = dictationJobs] in
+            try jobs.loadCompletedHistoryEntries()
+        },
+        importLegacyHistory: { [jobs = dictationJobs] entries in
+            try jobs.importLegacyHistoryEntries(entries)
+        },
+        deletePersistentJob: { [jobs = dictationJobs] id in
+            try jobs.deleteHistoryJob(id: id)
+        },
+        retireLegacyHistory: { [historyStore] in
+            try historyStore.retireLegacyHistory()
+        }
+    )
     private lazy var transcriptHistoryController = TranscriptHistoryController(
+        historyLoader: transcriptHistoryLoader,
         historyStore: historyStore,
         initialTranscriptHistory: [],
         currentHistoryRetentionPolicy: { [weak self] in
             self?.historyRetentionPolicy ?? .forever
         },
-        deletePersistentJob: { [weak jobs = dictationJobs] id in
-            guard let jobs else {
-                throw NSError(
-                    domain: "AppShell.TranscriptHistory",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Diktatspeicher ist nicht verfügbar."]
-                )
-            }
+        deletePersistentJob: { [jobs = dictationJobs] id in
             try jobs.deleteHistoryJob(id: id)
-        },
-        loadPersistentHistory: { [weak jobs = dictationJobs] in
-            guard let jobs else {
-                throw NSError(
-                    domain: "AppShell.TranscriptHistory",
-                    code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "Diktatspeicher ist nicht verfügbar."]
-                )
-            }
-            return try jobs.loadCompletedHistoryEntries()
-        },
-        importLegacyHistory: { [weak jobs = dictationJobs] entries in
-            guard let jobs else {
-                throw NSError(
-                    domain: "AppShell.TranscriptHistory",
-                    code: 3,
-                    userInfo: [NSLocalizedDescriptionKey: "Diktatspeicher ist nicht verfügbar."]
-                )
-            }
-            return try jobs.importLegacyHistoryEntries(entries)
-        },
-        retireLegacyHistory: { [historyStore] in
-            try historyStore.retireLegacyHistory()
         },
         appendDiagnostic: { [weak self] line in
             self?.appendDiagnostic(line)
@@ -616,7 +603,7 @@ final class MacAppState: ObservableObject {
             try self.dictationJobs.deleteHistoryJob(id: jobID)
         },
         currentHistory: { [weak self] in self?.transcriptHistory ?? [] },
-        reloadHistory: { [weak self] in self?.transcriptHistoryController.loadHistory() },
+        reloadHistory: { [weak self] in await self?.transcriptHistoryController.loadHistory() },
         copyHistoryEntry: { [weak self] entry in self?.transcriptHistoryController.copyHistoryEntry(entry) },
         appendDiagnostic: { [weak self] message in self?.appendDiagnostic(message) }
     )
@@ -751,7 +738,7 @@ final class MacAppState: ObservableObject {
             self.snippetController.persistSnippets()
         },
         loadHistory: { [unowned self] in
-            self.transcriptHistoryController.loadHistory()
+            await self.transcriptHistoryController.loadHistory()
         }
     )
     lazy var lifecyclePolicyFacade = MacAppStateLifecyclePolicyFacade(
@@ -1014,7 +1001,7 @@ final class MacAppState: ObservableObject {
                             .perform(audioRetentionPolicy: policy)
                     },
                     appendDiagnostic: { self.appendDiagnostic($0) },
-                    loadHistory: { self.transcriptHistoryController.loadHistory() },
+                    loadHistory: { await self.transcriptHistoryController.loadHistory() },
                     refreshRecoverableDictations: { self.refreshRecoverableDictations() },
                     updateCapabilitySummary: { self.updateCapabilitySummary() },
                     rebuildAIProcessingStack: { self.rebuildAIProcessingStack(reason: $0) },
@@ -1042,13 +1029,19 @@ final class MacAppState: ObservableObject {
                     syncLaunchOnLogin: { self.syncLaunchOnLogin() },
                     startAppLifecycle: { self.appLifecycleCoordinator.start() })))
 
-        startupCoordinator.start(
-            configuration: AppStartupConfiguration(
+        let configuration = AppStartupConfiguration(
                 audioRetentionPolicy: audioRetentionPolicy,
                 selectedModelRuntime: selectedVoiceModel?.runtime,
                 onboardingIsComplete: onboardingStore.isComplete,
                 voiceModelActiveDuration: voiceModelActiveDuration,
-                mode: mode))
+                mode: mode)
+        startupTask = Task { @MainActor in
+            await startupCoordinator.start(configuration: configuration)
+        }
+    }
+
+    func waitForStartup() async {
+        await startupTask?.value
     }
 
     private func observeStartupControllers() {
@@ -1143,7 +1136,7 @@ final class MacAppState: ObservableObject {
     }
 
     func reloadTranscriptHistory() {
-        transcriptHistoryController.loadHistory()
+        transcriptHistoryController.requestHistoryReload()
     }
 
     func copyAllHistoryToClipboard() {

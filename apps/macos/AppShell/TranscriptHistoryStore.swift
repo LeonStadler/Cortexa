@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import SnippetCore
 
-protocol TranscriptHistoryStoring {
+protocol TranscriptHistoryStoring: Sendable {
     func load() throws -> [TranscriptHistoryEntry]
     func retireLegacyHistory() throws
     func exportText(entries: [TranscriptHistoryEntry], to destinationURL: URL) throws
@@ -24,11 +24,10 @@ private enum TranscriptHistoryStoreError: Error, LocalizedError {
 
 struct TranscriptHistoryStore: TranscriptHistoryStoring {
     let fileURL: URL
-    private let fileManager: FileManager
+    private var fileManager: FileManager { .default }
 
-    init(fileURL: URL, fileManager: FileManager = .default) {
+    init(fileURL: URL) {
         self.fileURL = fileURL
-        self.fileManager = fileManager
     }
 
     func load() throws -> [TranscriptHistoryEntry] {

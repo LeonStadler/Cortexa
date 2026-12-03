@@ -4,12 +4,12 @@ import Foundation
 final class MacAppStatePersistenceFacade {
     private let loadSnippetsBlock: () -> Void
     private let persistSnippetsBlock: () -> Void
-    private let loadHistoryBlock: () -> Void
+    private let loadHistoryBlock: () async -> Void
 
     init(
         loadSnippets: @escaping () -> Void,
         persistSnippets: @escaping () -> Void,
-        loadHistory: @escaping () -> Void
+        loadHistory: @escaping () async -> Void
     ) {
         self.loadSnippetsBlock = loadSnippets
         self.persistSnippetsBlock = persistSnippets
@@ -24,8 +24,8 @@ final class MacAppStatePersistenceFacade {
         persistSnippetsBlock()
     }
 
-    func loadHistory() {
-        loadHistoryBlock()
+    func loadHistory() async {
+        await loadHistoryBlock()
     }
 }
 
@@ -38,7 +38,7 @@ extension MacAppState {
         persistenceFacade.persistSnippets()
     }
 
-    func loadHistory() {
-        persistenceFacade.loadHistory()
+    func loadHistory() async {
+        await persistenceFacade.loadHistory()
     }
 }

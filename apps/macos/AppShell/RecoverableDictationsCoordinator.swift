@@ -11,7 +11,7 @@ final class RecoverableDictationsCoordinator: ObservableObject {
     private let reprocessDictation: (UUID) async throws -> Void
     private let deleteDictation: (UUID) throws -> Void
     private let currentHistory: () -> [TranscriptHistoryEntry]
-    private let reloadHistory: () -> Void
+    private let reloadHistory: () async -> Void
     private let copyHistoryEntry: (TranscriptHistoryEntry) -> Void
     private let appendDiagnostic: (String) -> Void
 
@@ -20,7 +20,7 @@ final class RecoverableDictationsCoordinator: ObservableObject {
         reprocessDictation: @escaping (UUID) async throws -> Void,
         deleteDictation: @escaping (UUID) throws -> Void,
         currentHistory: @escaping () -> [TranscriptHistoryEntry],
-        reloadHistory: @escaping () -> Void,
+        reloadHistory: @escaping () async -> Void,
         copyHistoryEntry: @escaping (TranscriptHistoryEntry) -> Void,
         appendDiagnostic: @escaping (String) -> Void
     ) {
@@ -53,7 +53,7 @@ final class RecoverableDictationsCoordinator: ObservableObject {
             do {
                 try await self.reprocessDictation(jobID)
                 self.refresh()
-                self.reloadHistory()
+                await self.reloadHistory()
             } catch is CancellationError {
                 self.appendDiagnostic(
                     "Die Wiederverarbeitung wurde unterbrochen und kann erneut gestartet werden.")

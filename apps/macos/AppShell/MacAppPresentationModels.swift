@@ -4,7 +4,7 @@ import Foundation
 import SwiftUI
 
 
-struct TranscriptHistoryEntry: Identifiable, Codable, Equatable {
+struct TranscriptHistoryEntry: Identifiable, Codable, Equatable, Sendable {
     let id: UUID
     let createdAt: Date
     let text: String
@@ -174,7 +174,7 @@ enum VoiceModelActiveDuration: String, CaseIterable, Identifiable {
     }
 }
 
-enum HistoryRetentionPolicy: String, CaseIterable, Identifiable {
+enum HistoryRetentionPolicy: String, CaseIterable, Identifiable, Sendable {
     case sevenDays
     case thirtyDays
     case ninetyDays

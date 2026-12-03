@@ -2,17 +2,6 @@ import AppKit
 import Combine
 import Foundation
 
-private enum HistoryMigrationError: Error, LocalizedError {
-    case incompleteImport(Int)
-
-    var errorDescription: String? {
-        switch self {
-        case let .incompleteImport(count):
-            return "Die alte History kann nicht entfernt werden: Für \(count) Einträge fehlt noch ein bestätigter SQLite-Datensatz."
-        }
-    }
-}
-
 protocol HistoryClipboardWriting: AnyObject {
     @discardableResult
     func clearContents() -> Int
@@ -43,99 +32,70 @@ final class SystemHistoryClipboard: HistoryClipboardWriting {
 final class TranscriptHistoryController: ObservableObject {
     @Published private(set) var transcriptHistory: [TranscriptHistoryEntry]
 
+    private let historyLoader: TranscriptHistoryLoader
     private let historyStore: TranscriptHistoryStoring
     private let clipboard: HistoryClipboardWriting
     private let currentHistoryRetentionPolicy: () -> HistoryRetentionPolicy
     private let deletePersistentJob: (UUID) throws -> Void
-    private let loadPersistentHistory: () throws -> [TranscriptHistoryEntry]
-    private let importLegacyHistory: ([TranscriptHistoryEntry]) throws -> Int
-    private let retireLegacyHistory: () throws -> Void
-    private let appendDiagnostic: (String) -> Void
+    private let appendDiagnostic: @MainActor (String) -> Void
     private let appendAudit: (String) -> Void
+    private var unconfirmedFinalEntries: [UUID: TranscriptHistoryEntry] = [:]
+    private var activeHistoryLoadCount = 0
 
     init(
+        historyLoader: TranscriptHistoryLoader,
         historyStore: TranscriptHistoryStoring,
         clipboard: HistoryClipboardWriting = SystemHistoryClipboard(),
         initialTranscriptHistory: [TranscriptHistoryEntry],
         currentHistoryRetentionPolicy: @escaping () -> HistoryRetentionPolicy,
         deletePersistentJob: @escaping (UUID) throws -> Void = { _ in },
-        loadPersistentHistory: @escaping () throws -> [TranscriptHistoryEntry] = { [] },
-        importLegacyHistory: @escaping ([TranscriptHistoryEntry]) throws -> Int,
-        retireLegacyHistory: @escaping () throws -> Void,
-        appendDiagnostic: @escaping (String) -> Void,
+        appendDiagnostic: @escaping @MainActor (String) -> Void,
         appendAudit: @escaping (String) -> Void
     ) {
         self.transcriptHistory = initialTranscriptHistory
+        self.historyLoader = historyLoader
         self.historyStore = historyStore
         self.clipboard = clipboard
         self.currentHistoryRetentionPolicy = currentHistoryRetentionPolicy
         self.deletePersistentJob = deletePersistentJob
-        self.loadPersistentHistory = loadPersistentHistory
-        self.importLegacyHistory = importLegacyHistory
-        self.retireLegacyHistory = retireLegacyHistory
         self.appendDiagnostic = appendDiagnostic
         self.appendAudit = appendAudit
     }
 
-    func loadHistory() {
-        var retainedLegacyEntries: [TranscriptHistoryEntry]?
-        do {
-            let savedEntries = try historyStore.load()
-            retainedLegacyEntries = savedEntries
-            let importedCount = try importLegacyHistory(savedEntries)
-            let persistentEntries = try loadPersistentHistory()
-            let persistentIDs = Set(persistentEntries.map(\.id))
-            let missingLegacyIDs = savedEntries.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                .map(\.id)
-                .filter { !persistentIDs.contains($0) }
-            guard missingLegacyIDs.isEmpty else {
-                throw HistoryMigrationError.incompleteImport(missingLegacyIDs.count)
-            }
-            try retireLegacyHistory()
-            let savedIDs = Set(savedEntries.map(\.id))
-            let recoveredEntries = persistentEntries.filter { !savedIDs.contains($0.id) }
-            let mergedEntries = persistentEntries.sorted {
-                if $0.createdAt == $1.createdAt { return $0.id.uuidString < $1.id.uuidString }
-                return $0.createdAt > $1.createdAt
-            }
-            transcriptHistory = mergedEntries
-            if importedCount > 0 {
-                appendDiagnostic("\(importedCount) Einträge aus der bisherigen History dauerhaft übernommen.")
-            }
-            if !recoveredEntries.isEmpty {
-                appendDiagnostic("\(recoveredEntries.count) abgeschlossene Diktate aus dem Job-Speicher wiederhergestellt.")
-            }
-            pruneHistoryIfNeeded()
-            appendDiagnostic("History geladen: \(transcriptHistory.count)")
-        } catch {
-            appendDiagnostic("History-Load fehlgeschlagen: \(error.localizedDescription)")
-            let legacyEntries = retainedLegacyEntries ?? []
-            do {
-                let persistentEntries = try loadPersistentHistory()
-                let legacyIDs = Set(legacyEntries.map(\.id))
-                let visibleEntries = legacyEntries + persistentEntries.filter { !legacyIDs.contains($0.id) }
-                transcriptHistory = visibleEntries.sorted {
-                    if $0.createdAt == $1.createdAt { return $0.id.uuidString < $1.id.uuidString }
-                    return $0.createdAt > $1.createdAt
-                }
-                if !legacyEntries.isEmpty && !persistentEntries.isEmpty {
-                    appendDiagnostic("Alte und gespeicherte History werden gemeinsam angezeigt. Bei gleicher ID bleibt die gespeicherte Version in SQLite erhalten; der Abgleich ist offen.")
-                }
-            } catch {
-                appendDiagnostic("Gespeicherte History konnte ebenfalls nicht geladen werden: \(error.localizedDescription)")
-                transcriptHistory = legacyEntries
-            }
+    func loadHistory() async {
+        historyLoadGeneration &+= 1
+        await loadHistory(requestedGeneration: historyLoadGeneration)
+    }
+
+    func requestHistoryReload() {
+        historyLoadGeneration &+= 1
+        let requestedGeneration = historyLoadGeneration
+        Task { await loadHistory(requestedGeneration: requestedGeneration) }
+    }
+
+    private func loadHistory(requestedGeneration: UInt64) async {
+        activeHistoryLoadCount += 1
+        defer { activeHistoryLoadCount -= 1 }
+        let result = await historyLoader.load(
+            retentionPolicy: currentHistoryRetentionPolicy(),
+            now: Date()
+        )
+        guard requestedGeneration == historyLoadGeneration else { return }
+        let persistedIDs = Set(result.entries.map(\.id))
+        unconfirmedFinalEntries = unconfirmedFinalEntries.filter {
+            !persistedIDs.contains($0.key) && !result.deletedEntryIDs.contains($0.key)
         }
+        transcriptHistory = Self.merging(
+            canonicalEntries: result.entries,
+            recentEntries: Array(unconfirmedFinalEntries.values)
+        )
+        let visibleIDs = Set(transcriptHistory.map(\.id))
+        unconfirmedFinalEntries = unconfirmedFinalEntries.filter { visibleIDs.contains($0.key) }
+        result.diagnostics.forEach(appendDiagnostic)
     }
 
     func pruneHistoryIfNeeded() {
-        let oldEntries = transcriptHistory
-        let remaining = applyingRetentionAndLimit(to: oldEntries)
-        guard remaining != oldEntries else { return }
-        transcriptHistory = remaining
-        appendDiagnostic(
-            "History bereinigt: \(remaining.count) Einträge verbleiben; fehlgeschlagene Löschungen bleiben erhalten."
-        )
+        requestHistoryReload()
     }
 
     func handleFinalTranscript(_ event: FinalTranscriptEvent) {
@@ -153,6 +113,9 @@ final class TranscriptHistoryController: ObservableObject {
         entries.insert(entry, at: 0)
         entries = applyingRetentionAndLimit(to: entries)
         transcriptHistory = entries
+        if activeHistoryLoadCount > 0 && entries.contains(where: { $0.id == entry.id }) {
+            unconfirmedFinalEntries[entry.id] = entry
+        }
         appendDiagnostic("History gespeichert (\(transcriptHistory.count) Einträge)")
         switch event.deliveryOutcome {
         case .inserted:
@@ -212,18 +175,51 @@ final class TranscriptHistoryController: ObservableObject {
     func removeHistoryEntry(_ entryID: UUID) {
         let entries = transcriptHistory
         guard let target = entries.first(where: { $0.id == entryID }) else { return }
+        invalidatePendingHistoryLoads()
         do {
             try deletePersistentJob(target.id)
         } catch {
             appendDiagnostic("History-Eintrag \(target.id.uuidString) konnte nicht vollständig gelöscht werden: \(error.localizedDescription)")
             return
         }
+        unconfirmedFinalEntries.removeValue(forKey: target.id)
         transcriptHistory = entries.filter { $0.id != entryID }
     }
 
     func clearHistory() {
+        invalidatePendingHistoryLoads()
+        guard activeHistoryLoadCount == 0 else {
+            let requestedGeneration = historyLoadGeneration
+            Task { await clearHistory(requestedGeneration: requestedGeneration) }
+            return
+        }
         let remaining = deletingPersistentJobs(for: transcriptHistory)
         transcriptHistory = remaining
+        let remainingIDs = Set(remaining.map(\.id))
+        unconfirmedFinalEntries = unconfirmedFinalEntries.filter { remainingIDs.contains($0.key) }
+        reportClearResult(remaining: remaining)
+    }
+
+    private func clearHistory(requestedGeneration: UInt64) async {
+        activeHistoryLoadCount += 1
+        defer { activeHistoryLoadCount -= 1 }
+        let result = await historyLoader.clear(now: Date())
+        guard requestedGeneration == historyLoadGeneration else { return }
+        let persistedIDs = Set(result.entries.map(\.id))
+        unconfirmedFinalEntries = unconfirmedFinalEntries.filter {
+            !persistedIDs.contains($0.key) && !result.deletedEntryIDs.contains($0.key)
+        }
+        transcriptHistory = Self.merging(
+            canonicalEntries: result.entries,
+            recentEntries: Array(unconfirmedFinalEntries.values)
+        )
+        let visibleIDs = Set(transcriptHistory.map(\.id))
+        unconfirmedFinalEntries = unconfirmedFinalEntries.filter { visibleIDs.contains($0.key) }
+        result.diagnostics.forEach(appendDiagnostic)
+        reportClearResult(remaining: result.entries)
+    }
+
+    private func reportClearResult(remaining: [TranscriptHistoryEntry]) {
         if remaining.isEmpty {
             appendDiagnostic("History geleert")
             appendAudit("history.clear")
@@ -260,6 +256,7 @@ final class TranscriptHistoryController: ObservableObject {
         for entry in entries {
             do {
                 try deletePersistentJob(entry.id)
+                unconfirmedFinalEntries.removeValue(forKey: entry.id)
             } catch {
                 failed.append(entry)
                 appendDiagnostic(
@@ -268,6 +265,24 @@ final class TranscriptHistoryController: ObservableObject {
             }
         }
         return failed
+    }
+
+    private var historyLoadGeneration: UInt64 = 0
+
+    private func invalidatePendingHistoryLoads() {
+        historyLoadGeneration &+= 1
+    }
+
+    private static func merging(
+        canonicalEntries: [TranscriptHistoryEntry],
+        recentEntries: [TranscriptHistoryEntry]
+    ) -> [TranscriptHistoryEntry] {
+        let canonicalIDs = Set(canonicalEntries.map(\.id))
+        return (canonicalEntries + recentEntries.filter { !canonicalIDs.contains($0.id) })
+            .sorted {
+                if $0.createdAt == $1.createdAt { return $0.id.uuidString < $1.id.uuidString }
+                return $0.createdAt > $1.createdAt
+            }
     }
 
     private static func displayDate(_ date: Date) -> String {
