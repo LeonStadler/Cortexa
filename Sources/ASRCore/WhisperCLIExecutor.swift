@@ -69,6 +69,8 @@ enum WhisperCLIExecutor {
         let stdoutPipe = Pipe()
         process.standardError = stderrPipe
         process.standardOutput = stdoutPipe
+        let stderrReader = ProcessPipeReader(handle: stderrPipe.fileHandleForReading)
+        let stdoutReader = ProcessPipeReader(handle: stdoutPipe.fileHandleForReading)
 
         let startedAt = Date()
         let terminationSemaphore = DispatchSemaphore(value: 0)
@@ -102,8 +104,8 @@ enum WhisperCLIExecutor {
         }
 
         let duration = String(format: "%.2f", Date().timeIntervalSince(startedAt))
-        let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        let stdoutData = stdoutReader.readData()
+        let stderrData = stderrReader.readData()
         let stdoutText = String(data: stdoutData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let stderrText = String(data: stderrData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
@@ -200,3 +202,28 @@ enum WhisperCLIExecutor {
         return "\(text.prefix(maxLength))…"
     }
 }
+
+#if os(macOS)
+private final class ProcessPipeReader: @unchecked Sendable {
+    private let lock = NSLock()
+    private let completion = DispatchSemaphore(value: 0)
+    private var data = Data()
+
+    init(handle: FileHandle) {
+        DispatchQueue.global(qos: .utility).async { [self] in
+            let capturedData = handle.readDataToEndOfFile()
+            lock.lock()
+            data = capturedData
+            lock.unlock()
+            completion.signal()
+        }
+    }
+
+    func readData() -> Data {
+        completion.wait()
+        lock.lock()
+        defer { lock.unlock() }
+        return data
+    }
+}
+#endif

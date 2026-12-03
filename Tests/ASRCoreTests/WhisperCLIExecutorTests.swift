@@ -120,5 +120,35 @@ final class WhisperCLIExecutorTests: XCTestCase {
 
         XCTAssertEqual(resolved, explicitCLI)
     }
+
+    func testRunDrainsLargeStandardOutputAndErrorWhileProcessRuns() throws {
+        #if os(macOS)
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory
+            .appendingPathComponent("whisper_cli_pipe_drain_\(UUID().uuidString)", isDirectory: true)
+        defer { try? fileManager.removeItem(at: root) }
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let cli = root.appendingPathComponent("noisy-cli")
+        try Data("#!/bin/sh\nhead -c 131072 /dev/zero\nhead -c 131072 /dev/zero >&2\n".utf8)
+            .write(to: cli)
+        try fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: cli.path)
+
+        let resultURL = try WhisperCLIExecutor.run(
+            cliPath: cli,
+            modelPath: root.appendingPathComponent("model.bin"),
+            inputWav: root.appendingPathComponent("input.wav"),
+            languageHint: "en",
+            initialPrompt: nil,
+            translationMode: .original,
+            threads: 1,
+            beamSize: 1,
+            outputBase: root.appendingPathComponent("result"),
+            timeout: 3,
+            debugLog: nil)
+
+        XCTAssertEqual(resultURL, root.appendingPathComponent("result.json"))
+        #endif
+    }
 }
 #endif
