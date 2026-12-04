@@ -41,6 +41,16 @@ final class DictationSessionOwner: @unchecked Sendable {
         synchronizedState.handle(.recordingStarted(sessionID: sessionID), forSessionID: sessionID)
     }
 
+    func recordAudioChunk(sessionID: UUID) -> SessionEventDisposition {
+        synchronizedState.handle(.audioChunk(sessionID: sessionID), forSessionID: sessionID)
+    }
+
+    func interruptAudio(sessionID: UUID, reason: String) -> SessionEventDisposition {
+        synchronizedState.handle(
+            .audioInterrupted(sessionID: sessionID, reason: reason),
+            forSessionID: sessionID)
+    }
+
     func commitStableTranscript(
         sessionID: UUID,
         committedPrefix: String,

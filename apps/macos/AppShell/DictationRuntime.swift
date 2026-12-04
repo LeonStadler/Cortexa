@@ -434,9 +434,6 @@ final class DictationRuntime: @unchecked Sendable {
                     guard let self else { throw CancellationError() }
                     return self.speechEngineConfigurationCoordinator.currentEngine()
                 },
-                sessionEventHandler: { [weak self] event, sessionID in
-                    self?.handleSessionEvent(event, forSessionID: sessionID) ?? .ignoredStaleSession
-                },
                 abortHandler: { [weak self] reason, sessionID in
                     await self?.abortSession(reason: reason, requiredActiveSession: sessionID)
                 })
@@ -1304,7 +1301,11 @@ final class DictationRuntime: @unchecked Sendable {
                             sequence: request.sequence,
                             text: request.text)
                     }
-                    return await self.liveTextProcessingUseCase.process(request)
+                    let result = await self.liveTextProcessingUseCase.process(request)
+                    return LiveInsertionResult(
+                        generation: result.generation,
+                        sequence: result.sequence,
+                        text: result.text)
                 },
                 deliver: { [weak self] result in
                     guard let self,

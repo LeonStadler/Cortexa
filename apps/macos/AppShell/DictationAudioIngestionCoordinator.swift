@@ -7,7 +7,6 @@ import SessionCore
 final class DictationAudioIngestionCoordinator: @unchecked Sendable {
     typealias AudioConfigurationProvider = () -> AudioProcessingConfiguration
     typealias EngineProvider = () throws -> any SpeechRecognitionEngine
-    typealias SessionEventHandler = (SessionEvent, UUID) -> SessionEventDisposition
     typealias AbortHandler = @Sendable (String, UUID) async -> Void
 
     private let captureCoordinator: AudioCaptureSessionCoordinator
@@ -16,7 +15,6 @@ final class DictationAudioIngestionCoordinator: @unchecked Sendable {
     private let sessionState: DictationSessionOwner
     private let audioConfigurationProvider: AudioConfigurationProvider
     private let engineProvider: EngineProvider
-    private let sessionEventHandler: SessionEventHandler
     private let abortHandler: AbortHandler
 
     init(
@@ -26,7 +24,6 @@ final class DictationAudioIngestionCoordinator: @unchecked Sendable {
         sessionState: DictationSessionOwner,
         audioConfigurationProvider: @escaping AudioConfigurationProvider,
         engineProvider: @escaping EngineProvider,
-        sessionEventHandler: @escaping SessionEventHandler,
         abortHandler: @escaping AbortHandler
     ) {
         self.captureCoordinator = captureCoordinator
@@ -35,7 +32,6 @@ final class DictationAudioIngestionCoordinator: @unchecked Sendable {
         self.sessionState = sessionState
         self.audioConfigurationProvider = audioConfigurationProvider
         self.engineProvider = engineProvider
-        self.sessionEventHandler = sessionEventHandler
         self.abortHandler = abortHandler
     }
 
@@ -64,9 +60,7 @@ final class DictationAudioIngestionCoordinator: @unchecked Sendable {
                 let reason = self.reason(for: event)
                 Task { [weak self] in
                     guard let self else { return }
-                    _ = self.sessionEventHandler(
-                        .audioInterrupted(sessionID: sessionID, reason: reason),
-                        sessionID)
+                    _ = self.sessionState.interruptAudio(sessionID: sessionID, reason: reason)
                     await self.abortHandler("Audioaufnahme fehlgeschlagen: \(reason)", sessionID)
                 }
             })
@@ -119,16 +113,14 @@ final class DictationAudioIngestionCoordinator: @unchecked Sendable {
         else { return }
 
         do {
-            guard sessionEventHandler(.audioChunk(sessionID: sessionID), sessionID) == .applied else {
+            guard sessionState.recordAudioChunk(sessionID: sessionID) == .applied else {
                 return
             }
             try engineProvider().pushAudioPCM16kMono(
                 processed.samples,
                 frameCount: processed.samples.count)
         } catch {
-            _ = sessionEventHandler(
-                .audioInterrupted(sessionID: sessionID, reason: error.localizedDescription),
-                sessionID)
+            _ = sessionState.interruptAudio(sessionID: sessionID, reason: error.localizedDescription)
             scheduleAbort("Audio push failed: \(error.localizedDescription)", sessionID: sessionID)
         }
     }

@@ -1,4 +1,5 @@
 import AIProcessingCore
+import DictationOrchestrationCore
 import Foundation
 
 /// Applies the existing stage-specific policy for AI outcome diagnostics.

@@ -102,7 +102,7 @@ final class LiveTextPipelineTests: XCTestCase {
         let result = await useCase.process(
             LiveInsertionRequest(generation: 4, sequence: 12, text: "Live-Text"))
 
-        XCTAssertEqual(result, LiveInsertionResult(generation: 4, sequence: 12, text: "Live-Text"))
+        XCTAssertEqual(result, LiveTextProcessingResult(generation: 4, sequence: 12, text: "Live-Text"))
         XCTAssertEqual(reportedOutcome, .processed(text: "Live-Text", modelID: "live-pipeline-model"))
         let request = await recorder.capturedRequest()
         XCTAssertEqual(request?.stage, .live)
@@ -126,7 +126,7 @@ final class LiveTextPipelineTests: XCTestCase {
         let result = await useCase.process(
             LiveInsertionRequest(generation: 3, sequence: 8, text: "Rohtext"))
 
-        XCTAssertEqual(result, LiveInsertionResult(generation: 3, sequence: 8, text: "Rohtext"))
+        XCTAssertEqual(result, LiveTextProcessingResult(generation: 3, sequence: 8, text: "Rohtext"))
         XCTAssertEqual(snapshotLoads, 0)
         XCTAssertEqual(missingInputDiagnostics, 0)
     }

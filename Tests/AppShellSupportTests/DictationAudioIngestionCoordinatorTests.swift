@@ -34,9 +34,6 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
             sessionState: sessionState,
             audioConfigurationProvider: { AudioProcessingConfiguration() },
             engineProvider: { engine },
-            sessionEventHandler: { event, activeSessionID in
-                sessionState.handle(event, forSessionID: activeSessionID)
-            },
             abortHandler: { _, _ in XCTFail("Unexpected audio ingestion abort") })
 
         try coordinator.start(sessionID: sessionID)
@@ -92,6 +89,35 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
         XCTAssertEqual(engine.pushedSampleCount, 0)
     }
 
+    func testCaptureInterruptionUpdatesSessionBeforeRequestingAbort() async throws {
+        let sessionID = UUID()
+        let sessionState = makeRunningSession(sessionID: sessionID)
+        let capture = RecordingAudioCapture()
+        let captureCoordinator = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: AudioProcessingQueue(
+                label: "dictation-audio-interruption-test",
+                qos: .userInitiated),
+            maximumBufferedFrames: 2_000)
+        let abortRequested = expectation(description: "interruption transition precedes abort")
+        let coordinator = makeCoordinator(
+            captureCoordinator: captureCoordinator,
+            journal: RecordingAudioJournalStore(appendError: nil),
+            engine: RecordingSpeechRecognitionEngine(),
+            sessionState: sessionState,
+            abortHandler: { _, activeSessionID in
+                XCTAssertEqual(activeSessionID, sessionID)
+                XCTAssertEqual(
+                    sessionState.snapshot().state,
+                    .error(recoverable: true, message: "Audio interruption: route changed"))
+                abortRequested.fulfill()
+            })
+
+        try coordinator.start(sessionID: sessionID)
+        capture.interrupt(.routeChanged(description: "route changed"))
+        await fulfillment(of: [abortRequested], timeout: 2)
+    }
+
     func testCaptureChunkFromPreviousSessionIsIgnored() async throws {
         let activeSessionID = UUID()
         let sessionState = makeRunningSession(sessionID: activeSessionID)
@@ -144,9 +170,6 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
                 return AudioProcessingConfiguration()
             },
             engineProvider: { engine },
-            sessionEventHandler: { event, activeSessionID in
-                sessionState.handle(event, forSessionID: activeSessionID)
-            },
             abortHandler: { _, _ in XCTFail("A stop race must not abort the session.") })
 
         try coordinator.start(sessionID: sessionID)
@@ -180,9 +203,6 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
             sessionState: sessionState,
             audioConfigurationProvider: { AudioProcessingConfiguration() },
             engineProvider: { engine },
-            sessionEventHandler: { event, activeSessionID in
-                sessionState.handle(event, forSessionID: activeSessionID)
-            },
             abortHandler: abortHandler)
     }
 
@@ -206,6 +226,10 @@ private final class RecordingAudioCapture: AudioCapture {
 
     func emit(_ chunk: AudioChunk) {
         onChunk?(chunk)
+    }
+
+    func interrupt(_ event: AudioInterruptionEvent) {
+        onInterruption?(event)
     }
 }
 

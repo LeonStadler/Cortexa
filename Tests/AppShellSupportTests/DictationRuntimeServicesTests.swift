@@ -3,6 +3,7 @@ import AIProcessingCore
 import ASRCore
 import AVFoundation
 import AudioCore
+import DictationOrchestrationCore
 import Foundation
 import SnippetCore
 import XCTest
