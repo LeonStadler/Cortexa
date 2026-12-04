@@ -149,12 +149,9 @@ final class MacAppState: ObservableObject {
         set { appLifecycleSettingsController.setAutomaticallyCheckForUpdates(newValue) }
     }
 
-    @Published var voiceModelActiveDuration: VoiceModelActiveDuration {
-        didSet {
-            settingsEffectsCoordinator.voiceModelActiveDurationDidChange(
-                from: oldValue,
-                to: voiceModelActiveDuration)
-        }
+    var voiceModelActiveDuration: VoiceModelActiveDuration {
+        get { speechRuntimeSettingsController.voiceModelActiveDuration }
+        set { speechRuntimeSettingsController.setVoiceModelActiveDuration(newValue) }
     }
 
     var automaticMicrophoneGainBoost: Bool {
@@ -302,6 +299,7 @@ final class MacAppState: ObservableObject {
     private let preferencesStore: MacAppPreferencesStore
     private let initialSpeechModelSelection: SpeechModelSelectionSettingsSnapshot
     private let initialDataRetentionSettings: DataRetentionSettingsSnapshot
+    private let initialVoiceModelActiveDuration: VoiceModelActiveDuration
     private let initialDebugModeEnabled: Bool
     private let initialDictionaryAutoAddEnabled: Bool
     let dictationModeSettingsController: DictationModeSettingsController
@@ -349,6 +347,7 @@ final class MacAppState: ObservableObject {
     private var menuBarPresentationSettingsControllerObservation: AnyCancellable?
     private var soundFeedbackSettingsControllerObservation: AnyCancellable?
     private var dataRetentionSettingsControllerObservation: AnyCancellable?
+    private var speechRuntimeSettingsControllerObservation: AnyCancellable?
     private var startupTask: Task<Void, Never>?
 
     private lazy var dictationStartOptionsProvider = DictationStartOptionsProvider(
@@ -384,14 +383,12 @@ final class MacAppState: ObservableObject {
             self.buildDictionaryHintPrompt()
         })
 
-    private lazy var settingsEffectsCoordinator = MacAppSettingsEffectsCoordinator(
-        operations: MacAppSettingsEffectsOperations(
-            persistStringPreference: { [unowned self] value, key in
-                self.preferencesStore.save(value, forKey: key)
-            },
-            setVoiceModelActiveDuration: { [unowned self] duration in
-                self.dictationRuntime.setVoiceModelActiveDuration(duration)
-            }))
+    private lazy var speechRuntimeSettingsController = SpeechRuntimeSettingsController(
+        voiceModelActiveDuration: initialVoiceModelActiveDuration,
+        preferencesStore: preferencesStore,
+        setVoiceModelActiveDuration: { [unowned self] duration in
+            self.dictationRuntime.setVoiceModelActiveDuration(duration)
+        })
 
     private lazy var dataRetentionSettingsController = DataRetentionSettingsController(
         initialSettings: initialDataRetentionSettings,
@@ -767,6 +764,7 @@ final class MacAppState: ObservableObject {
             selectedVoiceModelID: preferences.selectedVoiceModelID,
             voiceLanguageOverrides: preferences.voiceLanguageOverrides)
         self.initialDataRetentionSettings = DataRetentionSettingsSnapshot(preferences: preferences)
+        self.initialVoiceModelActiveDuration = preferences.voiceModelActiveDuration
         self.initialDebugModeEnabled = preferences.debugModeEnabled
         self.initialDictionaryAutoAddEnabled = preferences.dictionaryAutoAddEnabled
         self.soundFeedbackSettingsController = SoundFeedbackSettingsController(
@@ -814,7 +812,6 @@ final class MacAppState: ObservableObject {
         self.dictationModeSettingsController = DictationModeSettingsController(
             initialSettings: DictationModeSettingsSnapshot(preferences: preferences),
             preferencesStore: resolvedPreferencesStore)
-        self.voiceModelActiveDuration = preferences.voiceModelActiveDuration
         self.aiProviderControllerInitialSettings = AIProviderControllerInitialSettings(
             remoteProviders: preferences.remoteProviders,
             selectedRemoteProviderID: preferences.selectedRemoteProviderID)
@@ -1025,6 +1022,12 @@ final class MacAppState: ObservableObject {
     private func observeStartupControllers() {
         dataRetentionSettingsControllerObservation =
             dataRetentionSettingsController.objectWillChange.sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    self?.objectWillChange.send()
+                }
+            }
+        speechRuntimeSettingsControllerObservation =
+            speechRuntimeSettingsController.objectWillChange.sink { [weak self] _ in
                 DispatchQueue.main.async { [weak self] in
                     self?.objectWillChange.send()
                 }

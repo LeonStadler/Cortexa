@@ -1015,6 +1015,21 @@ final class AppShellCharacterizationTests: XCTestCase {
         XCTAssertTrue(projectedChange)
     }
 
+    func testVoiceModelActiveDurationProjectsToRuntimeAndNotifiesChanges() async {
+        let runtime = StubDictationRuntime()
+        let state = makeState(runtime: runtime)
+        var observedChanges = 0
+        let observation = state.objectWillChange.sink { _ in observedChanges += 1 }
+        defer { observation.cancel() }
+
+        state.voiceModelActiveDuration = .fiveMinutes
+
+        XCTAssertEqual(state.voiceModelActiveDuration, .fiveMinutes)
+        XCTAssertEqual(runtime.setVoiceModelActiveDurationCalls, [.fiveMinutes])
+        let projectedChange = await eventually { observedChanges > 0 }
+        XCTAssertTrue(projectedChange)
+    }
+
     private func makeState(
         permissionController: StubPermissionController = StubPermissionController(),
         runtime: StubDictationRuntime = StubDictationRuntime(),
