@@ -69,6 +69,9 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
     private let database: OpaquePointer
     private let databaseURL: URL
     private let lock = NSLock()
+    private var schemaBackupStore: SQLiteSchemaBackupStore {
+        SQLiteSchemaBackupStore(databaseURL: databaseURL)
+    }
 
     public init(databaseURL: URL) throws {
         self.databaseURL = databaseURL
@@ -487,7 +490,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     public func beginJobDeletion(id: UUID, updatedAt: Date) throws {
         try withLock {
-            try removeSchemaMigrationBackups()
+            try schemaBackupStore.removeSchemaMigrationBackups()
             let statement = try prepare("UPDATE jobs SET state = ?, updated_at = ? WHERE id = ? AND state != ?")
             defer { sqlite3_finalize(statement) }
             try bind(DictationJobState.deleting.rawValue, at: 1, to: statement, operation: "mark job deleting")
@@ -963,7 +966,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 )
             }
 
-            try removeSchemaMigrationBackups()
+            try schemaBackupStore.removeSchemaMigrationBackups()
             let statement = try prepare("DELETE FROM jobs WHERE id = ? AND state = ?")
             defer { sqlite3_finalize(statement) }
             try bind(id.uuidString, at: 1, to: statement, operation: "delete job id")
@@ -997,24 +1000,24 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 throw JobPersistenceError.invalidData("Database schema version \(version) is newer than this app supports.")
             }
             try verifyDatabaseIntegrity()
-            try sanitizeExistingSchemaMigrationBackups()
+            try schemaBackupStore.sanitizeExistingSchemaMigrationBackups()
             try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
             try verifyForeignKeyIntegrity()
 
             if version > 0 && version < 8 {
-                let directory = schemaMigrationBackupDirectory()
+                let directory = schemaBackupStore.schemaMigrationBackupDirectory()
                 let backupURL = directory.appendingPathComponent("schema-v\(version)-\(UUID().uuidString).sqlite")
                 let pendingBackupURL = backupURL.appendingPathExtension("pending")
                 do {
                     try SQLiteDatabaseSnapshot.copy(source: database, to: pendingBackupURL)
                     try SQLiteDatabaseSnapshot.removePersistedPromptContexts(from: pendingBackupURL)
-                    try removeSchemaMigrationBackupSidecars(at: pendingBackupURL)
+                    try schemaBackupStore.removeSchemaMigrationBackupSidecars(at: pendingBackupURL)
                     try FileManager.default.moveItem(at: pendingBackupURL, to: backupURL)
                     try SecurePersistence.hardenFileIfPresent(at: backupURL)
                 } catch let backupError {
                     do {
-                        try removeSchemaMigrationBackupArtifacts(at: pendingBackupURL)
-                        try removeSchemaMigrationBackupArtifacts(at: backupURL)
+                        try schemaBackupStore.removeSchemaMigrationBackupArtifacts(at: pendingBackupURL)
+                        try schemaBackupStore.removeSchemaMigrationBackupArtifacts(at: backupURL)
                     } catch let cleanupError {
                         throw JobPersistenceError.invalidData(
                             "SQLite-Sicherung fehlgeschlagen: \(backupError.localizedDescription); unvollständige Sicherung konnte nicht entfernt werden: \(cleanupError.localizedDescription)")
@@ -1274,87 +1277,6 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             throw JobPersistenceError.invalidData(
                 "SQLite foreign key check failed: \(violations.prefix(8).joined(separator: "; "))")
         }
-    }
-
-    private func schemaMigrationBackupDirectory() -> URL {
-        databaseURL.deletingLastPathComponent()
-            .appendingPathComponent("sqlite-schema-backups", isDirectory: true)
-    }
-
-    private func sanitizeExistingSchemaMigrationBackups() throws {
-        let fileManager = FileManager.default
-        let directory = schemaMigrationBackupDirectory()
-        guard fileManager.fileExists(atPath: directory.path) else { return }
-        let contents = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        for url in contents where isPendingSchemaMigrationBackupComponent(url.lastPathComponent) {
-            try fileManager.removeItem(at: url)
-        }
-        let backups = contents
-            .filter { isSchemaMigrationBackupComponent($0.lastPathComponent) && $0.pathExtension == "sqlite" }
-        for backup in backups {
-            do {
-                try SQLiteDatabaseSnapshot.removePersistedPromptContexts(from: backup)
-            } catch let sanitationError {
-                do {
-                    try removeSchemaMigrationBackupArtifacts(at: backup)
-                } catch let cleanupError {
-                    throw JobPersistenceError.invalidData(
-                        "Schema-Migrationssicherung \(backup.lastPathComponent) konnte nicht bereinigt (\(sanitationError.localizedDescription)) oder entfernt (\(cleanupError.localizedDescription)) werden.")
-                }
-            }
-        }
-    }
-
-    private func removeSchemaMigrationBackupArtifacts(at backupURL: URL) throws {
-        let fileManager = FileManager.default
-        for path in [backupURL.path, backupURL.path + "-wal", backupURL.path + "-shm", backupURL.path + "-journal"] {
-            guard fileManager.fileExists(atPath: path) else { continue }
-            try fileManager.removeItem(atPath: path)
-        }
-    }
-
-    private func removeSchemaMigrationBackupSidecars(at backupURL: URL) throws {
-        let fileManager = FileManager.default
-        for path in [backupURL.path + "-wal", backupURL.path + "-shm", backupURL.path + "-journal"] {
-            guard fileManager.fileExists(atPath: path) else { continue }
-            try fileManager.removeItem(atPath: path)
-        }
-    }
-
-    private func removeSchemaMigrationBackups() throws {
-        let fileManager = FileManager.default
-        let directory = schemaMigrationBackupDirectory()
-        guard fileManager.fileExists(atPath: directory.path) else { return }
-        for url in try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-            guard isSchemaMigrationBackupComponent(url.lastPathComponent)
-                || isPendingSchemaMigrationBackupComponent(url.lastPathComponent) else { continue }
-            try fileManager.removeItem(at: url)
-        }
-    }
-
-    private func isSchemaMigrationBackupComponent(_ name: String) -> Bool {
-        isVersionedSchemaMigrationBackupComponent(name, suffix: ".sqlite")
-    }
-
-    private func isPendingSchemaMigrationBackupComponent(_ name: String) -> Bool {
-        isVersionedSchemaMigrationBackupComponent(name, suffix: ".sqlite.pending")
-    }
-
-    private func isVersionedSchemaMigrationBackupComponent(_ name: String, suffix: String) -> Bool {
-        let base: String
-        if name.hasSuffix("-wal") || name.hasSuffix("-shm") {
-            base = String(name.dropLast(4))
-        } else if name.hasSuffix("-journal") {
-            base = String(name.dropLast(8))
-        } else {
-            base = name
-        }
-        guard base.hasPrefix("schema-v"), base.hasSuffix(suffix) else { return false }
-        let stem = base.dropLast(suffix.count)
-        let versionStart = stem.index(stem.startIndex, offsetBy: "schema-v".count)
-        guard let separator = stem[versionStart...].firstIndex(of: "-") else { return false }
-        return Int(stem[versionStart..<separator]) != nil
-            && UUID(uuidString: String(stem[stem.index(after: separator)...])) != nil
     }
 
     private func legacyHistoryImportExists() throws -> Bool {
