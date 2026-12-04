@@ -49,7 +49,7 @@ let package = Package(
         ),
         .target(
             name: "DictationOrchestrationCore",
-            dependencies: ["AIProcessingCore", "ASRCore", "SessionCore", "SnippetCore"]
+            dependencies: ["AIProcessingCore", "ASRCore", "AudioCore", "SessionCore", "SnippetCore"]
         ),
         .target(
             name: "AppShellSupport",
@@ -104,7 +104,7 @@ let package = Package(
         .testTarget(
             name: "DictationOrchestrationCoreTests",
             dependencies: [
-                "DictationOrchestrationCore", "AIProcessingCore", "ASRCore", "SessionCore", "SnippetCore"
+                "DictationOrchestrationCore", "AIProcessingCore", "ASRCore", "AudioCore", "SessionCore", "SnippetCore"
             ]
         ),
         .testTarget(

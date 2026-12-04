@@ -1,7 +1,6 @@
 import AudioCore
-import Foundation
+import DictationOrchestrationCore
 import XCTest
-@testable import AppShellSupport
 
 final class FinalTranscriptAcceptancePolicyTests: XCTestCase {
     private let policy = FinalTranscriptAcceptancePolicy()

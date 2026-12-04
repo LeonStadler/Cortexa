@@ -1,7 +1,8 @@
 import AudioCore
 import Foundation
 
-struct FinalTranscriptAcceptancePolicy {
+/// Applies the audio-aware acceptance rule used before persisting or delivering a final ASR result.
+public struct FinalTranscriptAcceptancePolicy: Sendable {
     private let suspiciousTokens: Set<String> = ["musik", "music", "you", "thanks"]
     private let placeholderTokens: Set<String> = [
         "blank audio",
@@ -15,7 +16,9 @@ struct FinalTranscriptAcceptancePolicy {
         "stille",
     ]
 
-    func shouldDiscard(_ text: String, speechActivity: SpeechActivitySnapshot) -> Bool {
+    public init() {}
+
+    public func shouldDiscard(_ text: String, speechActivity: SpeechActivitySnapshot) -> Bool {
         let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return true }
 
