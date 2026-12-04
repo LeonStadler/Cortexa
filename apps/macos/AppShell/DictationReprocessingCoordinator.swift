@@ -8,18 +8,16 @@ import SnippetCore
 
 final class DictationReprocessingCoordinator: @unchecked Sendable {
     typealias Operation = @Sendable (UUID) async throws -> Void
+    typealias AudioTranscriptionOperation = DictationReprocessingAudioTranscriber.Operation
     typealias AIServiceProvider = @Sendable () throws -> AIProcessingService
     typealias FinalTranscriptPublisher = @Sendable (FinalTranscriptEvent) -> Void
     typealias DiagnosticPublisher = @Sendable (String) -> Void
     typealias ProcessingOutcomePublisher = @Sendable (AIProcessingOutcome) -> Void
-    typealias AudioTranscriptionOperation = @Sendable (
-        DictationConfigurationSnapshot, URL
-    ) async throws -> FinalTranscript
 
     private let lock = NSLock()
     private let jobStore: any DictationReprocessingJobStoring
     private let audioArtifacts: any AudioJournalArtifactAccessing
-    private let speechModelArtifactLocator: SpeechModelArtifactLocator
+    private let audioTranscriber: DictationReprocessingAudioTranscribing
     private let textProcessor: DictationTextProcessor
     private let finalTextProcessing: any FinalTextProcessing
     private let aiServiceProvider: AIServiceProvider
@@ -27,7 +25,6 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
     private let publishDiagnostic: DiagnosticPublisher
     private let publishProcessingOutcome: ProcessingOutcomePublisher
     private let injectedOperation: Operation?
-    private let audioTranscriptionOperation: AudioTranscriptionOperation?
     private var activeJobIDValue: UUID?
     private var activeTaskValue: Task<Void, Error>?
 
@@ -46,7 +43,9 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
     ) {
         self.jobStore = jobStore
         self.audioArtifacts = audioArtifacts
-        self.speechModelArtifactLocator = speechModelArtifactLocator
+        self.audioTranscriber = DictationReprocessingAudioTranscriber(
+            speechModelArtifactLocator: speechModelArtifactLocator,
+            operation: audioTranscriptionOperation)
         self.textProcessor = textProcessor
         self.finalTextProcessing = finalTextProcessing
         self.aiServiceProvider = aiServiceProvider
@@ -54,7 +53,6 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         self.publishDiagnostic = publishDiagnostic
         self.publishProcessingOutcome = publishProcessingOutcome
         self.injectedOperation = injectedOperation
-        self.audioTranscriptionOperation = audioTranscriptionOperation
     }
 
     private func withLock<T>(_ work: () throws -> T) rethrows -> T {
@@ -205,20 +203,9 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                     encoding: .float32)
                 audioJournalReadLease?.release()
                 try Task.checkCancellation()
-                let final: FinalTranscript
-                if let audioTranscriptionOperation {
-                    final = try await audioTranscriptionOperation(
-                        sourceAttempt.configuration,
-                        temporaryWAVURL)
-                } else {
-                    let (engine, modelURL, config) = try reprocessingEngine(for: sourceAttempt.configuration)
-                    defer { engine.releaseResources() }
-                    try await engine.prepare(modelAt: modelURL, config: config)
-                    try Task.checkCancellation()
-                    final = try await engine.transcribeFile(
-                        url: temporaryWAVURL,
-                        configuration: config)
-                }
+                let final = try await audioTranscriber.transcribe(
+                    configuration: sourceAttempt.configuration,
+                    audioURL: temporaryWAVURL)
                 try jobStore.saveReprocessingASRCheckpoint(
                     attemptID: attempt.id,
                     transcript: final.text,
@@ -302,27 +289,6 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             if wasCancelled { throw CancellationError() }
             throw error
         }
-    }
-
-    private func reprocessingEngine(
-        for snapshot: DictationConfigurationSnapshot
-    ) throws -> (any SpeechRecognitionEngine, URL, ASRConfig) {
-        guard let descriptor = LocalVoiceModelCatalog.model(id: snapshot.modelID, includeParakeet: true),
-              descriptor.providerID == snapshot.modelProviderID,
-              let modelFileName = descriptor.localFileName else {
-            throw JobPersistenceError.invalidData(
-                "Das gespeicherte Sprachmodell \(snapshot.modelID) ist nicht mehr im Modellkatalog verfügbar.")
-        }
-        let modelURL = try speechModelArtifactLocator.resolve(
-            for: descriptor,
-            modelFileName: modelFileName)
-        guard FileManager.default.fileExists(atPath: modelURL.path) else {
-            throw ASREngineError.modelNotLoaded
-        }
-        let config = try SnapshotASRConfigurationResolver().resolve(
-            snapshot: snapshot,
-            modelDescriptor: descriptor)
-        return (try SpeechRecognitionEngineFactory.make(for: descriptor), modelURL, config)
     }
 
     private func reprocessingAIConfiguration(
