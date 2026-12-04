@@ -82,6 +82,12 @@ public final class SynchronizedSessionState: @unchecked Sendable {
         locked { machine.snapshot() }
     }
 
+    /// Runs a short, synchronous projection while the session state remains serialized.
+    /// The closure must not call back into this owner, wait, or perform I/O.
+    public func withCurrentSnapshot<Result>(_ projection: (SessionSnapshot) -> Result) -> Result {
+        locked { projection(machine.snapshot()) }
+    }
+
     /// Calculates a toggle decision from the same serialized state used for transitions.
     public func toggleDecision() -> SessionToggleDecision {
         locked { SessionCommandPolicy.toggle(for: machine.snapshot()) }

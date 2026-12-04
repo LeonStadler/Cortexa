@@ -1,106 +1,80 @@
 import Foundation
 import SessionCore
 
-/// Owns the synchronously readable lifecycle state and execution context for dictation.
+/// Binds app-specific execution context to the shared synchronous session owner.
 ///
-/// Audio and ASR callbacks need synchronous, ordered access. The lifecycle machine,
-/// abort reservation, and session-bound execution context therefore share one short lock.
-/// Callers must release this lock before invoking runtime callbacks or performing I/O.
-/// When the runtime session lock is also needed, acquire it first, then this owner lock.
+/// `SynchronizedSessionState` owns ordered state transitions and abort admission. Context
+/// access uses its snapshot projection so the attempt and lifecycle state share one lock.
+/// Projection closures must remain short and must not invoke callbacks, wait, or perform I/O.
+/// When the runtime session lock is also needed, acquire it before entering that projection.
 final class DictationSessionOwner: @unchecked Sendable {
-    private let lock = NSLock()
-    private var machine = TranscriptionSessionStateMachine()
-    private var abortAdmission: SessionAbortAdmissionToken?
+    private let synchronizedState = SynchronizedSessionState()
     private var context: ActiveDictationSessionContext?
 
     func handle(_ event: SessionEvent) -> SessionEventDisposition {
-        locked { machine.handle(event) }
+        synchronizedState.handle(event)
     }
 
     func handle(_ event: SessionEvent, forSessionID sessionID: UUID) -> SessionEventDisposition {
-        locked {
-            guard machine.snapshot().sessionID == sessionID else { return .ignoredStaleSession }
-            return machine.handle(event)
-        }
+        synchronizedState.handle(event, forSessionID: sessionID)
     }
 
     func acceptsStartTask(sessionID: UUID) -> Bool {
-        locked { machine.snapshot().acceptsStartTask(sessionID: sessionID) }
+        synchronizedState.acceptsStartTask(sessionID: sessionID)
     }
 
     var hasAbortAdmission: Bool {
-        locked { abortAdmission != nil }
+        synchronizedState.hasAbortAdmission
     }
 
     func reserveAbort(
         sessionID: UUID,
         condition: SessionAbortAdmissionCondition
     ) -> SessionAbortAdmissionToken? {
-        locked {
-            let snapshot = machine.snapshot()
-            guard snapshot.sessionID == sessionID, abortAdmission == nil else { return nil }
-            switch condition {
-            case .currentSession:
-                break
-            case .abortableSession:
-                guard snapshot.state.isAbortable else { return nil }
-            }
-            let token = SessionAbortAdmissionToken(sessionID: sessionID)
-            abortAdmission = token
-            return token
-        }
+        synchronizedState.reserveAbort(sessionID: sessionID, condition: condition)
     }
 
     func abortAdmissionIsCurrent(_ token: SessionAbortAdmissionToken) -> Bool {
-        locked {
-            let snapshot = machine.snapshot()
-            return abortAdmission == token
-                && snapshot.sessionID == token.sessionID
-                && snapshot.state.isAbortable
-        }
+        synchronizedState.abortAdmissionIsCurrent(token)
     }
 
     @discardableResult
     func releaseAbortAdmission(_ token: SessionAbortAdmissionToken) -> Bool {
-        locked {
-            guard abortAdmission == token else { return false }
-            abortAdmission = nil
-            return true
-        }
+        synchronizedState.releaseAbortAdmission(token)
     }
 
-    func snapshot() -> SessionSnapshot { locked { machine.snapshot() } }
+    func snapshot() -> SessionSnapshot { synchronizedState.snapshot() }
 
     func toggleDecision() -> SessionToggleDecision {
-        locked { SessionCommandPolicy.toggle(for: machine.snapshot()) }
+        synchronizedState.toggleDecision()
     }
 
     func cancelDecision() -> SessionCancelDecision {
-        locked { SessionCommandPolicy.cancel(for: machine.snapshot()) }
+        synchronizedState.cancelDecision()
     }
 
     func finishBeforeTerminationDecision() -> SessionTerminationDecision {
-        locked { SessionCommandPolicy.finishBeforeTermination(for: machine.snapshot()) }
+        synchronizedState.finishBeforeTerminationDecision()
     }
 
     func saveBeforeTerminationDecision() -> SessionTerminationDecision {
-        locked { SessionCommandPolicy.saveBeforeTermination(for: machine.snapshot()) }
+        synchronizedState.saveBeforeTerminationDecision()
     }
 
     /// Reset deliberately leaves abort admission reserved until the lifecycle owner releases it.
-    func reset() { locked { machine.reset() } }
+    func reset() { synchronizedState.reset() }
 
     var activeAttempt: EffectiveDictationAttempt? {
-        locked {
+        synchronizedState.withCurrentSnapshot { snapshot in
             guard let context,
-                  machine.snapshot().sessionID == context.sessionID else { return nil }
+                  snapshot.sessionID == context.sessionID else { return nil }
             return context.attempt
         }
     }
 
     func context(for sessionID: UUID) -> ActiveDictationSessionContext? {
-        locked {
-            guard machine.snapshot().sessionID == sessionID,
+        synchronizedState.withCurrentSnapshot { snapshot in
+            guard snapshot.sessionID == sessionID,
                   let context,
                   context.matches(sessionID: sessionID) else { return nil }
             return context
@@ -108,24 +82,18 @@ final class DictationSessionOwner: @unchecked Sendable {
     }
 
     func install(_ context: ActiveDictationSessionContext) {
-        locked {
-            guard machine.snapshot().sessionID == context.sessionID else { return }
+        synchronizedState.withCurrentSnapshot { snapshot in
+            guard snapshot.sessionID == context.sessionID else { return }
             self.context = context
         }
     }
 
     @discardableResult
     func clear(sessionID: UUID) -> Bool {
-        locked {
+        synchronizedState.withCurrentSnapshot { _ in
             guard context?.matches(sessionID: sessionID) == true else { return false }
             context = nil
             return true
         }
-    }
-
-    private func locked<T>(_ body: () -> T) -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return body()
     }
 }
