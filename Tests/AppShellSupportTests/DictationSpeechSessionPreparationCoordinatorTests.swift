@@ -97,6 +97,9 @@ final class DictationSpeechSessionPreparationCoordinatorTests: XCTestCase {
         XCTAssertEqual(
             attempt.speechConfiguration.resolvedModel.artifact.modelDescriptor.id,
             fallbackModel.id)
+        XCTAssertEqual(attempt.configurationSnapshot.modelProviderID, fallbackModel.providerID)
+        XCTAssertEqual(attempt.configurationSnapshot.modelID, fallbackModel.id)
+        XCTAssertFalse(attempt.configurationSnapshot.translationEnabled)
         XCTAssertEqual(steps, [
             "resolve-model",
             "ensure-active",
@@ -111,7 +114,7 @@ final class DictationSpeechSessionPreparationCoordinatorTests: XCTestCase {
         DictationStartOptions(
             mode: .streaming,
             language: .english,
-            translationOutput: .original,
+            translationOutput: .english,
             performance: .balanced,
             selectedVoiceProviderID: "local",
             selectedVoiceModelID: "unavailable-requested-model",
