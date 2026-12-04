@@ -8,6 +8,7 @@ public final class SynchronizedSessionState: @unchecked Sendable {
     private let lock = NSLock()
     private var machine = TranscriptionSessionStateMachine()
     private var abortAdmission: SessionAbortAdmissionToken?
+    private var stopFailureRecoverySessionID: UUID?
 
     public init() {}
 
@@ -48,6 +49,26 @@ public final class SynchronizedSessionState: @unchecked Sendable {
         }
     }
 
+    /// Atomically changes an admitted stop from finalizing to recoverable failure and keeps
+    /// external abort callbacks from taking ownership while stop decides whether stable text
+    /// can be recovered. The marker is cleared by a session-bound reset or transferred to the
+    /// stop-owned abort admission.
+    @discardableResult
+    public func beginStopFailureRecovery(sessionID: UUID, reason: String) -> SessionEventDisposition {
+        locked {
+            let snapshot = machine.snapshot()
+            guard snapshot.sessionID == sessionID else { return .ignoredStaleSession }
+            guard abortAdmission == nil,
+                  stopFailureRecoverySessionID == nil,
+                  snapshot.state == .finalizing else { return .ignoredInvalidTransition }
+            let disposition = machine.handle(.sessionFailed(sessionID: sessionID, reason: reason))
+            if disposition == .applied {
+                stopFailureRecoverySessionID = sessionID
+            }
+            return disposition
+        }
+    }
+
     public var hasAbortAdmission: Bool {
         locked { abortAdmission != nil }
     }
@@ -64,9 +85,13 @@ public final class SynchronizedSessionState: @unchecked Sendable {
             }
             switch condition {
             case .currentSession:
-                break
+                if stopFailureRecoverySessionID == sessionID {
+                    stopFailureRecoverySessionID = nil
+                }
             case .abortableSession:
-                guard snapshot.state.isAbortable, snapshot.state != .finalizing else { return nil }
+                guard snapshot.state.isAbortable,
+                      snapshot.state != .finalizing,
+                      stopFailureRecoverySessionID != sessionID else { return nil }
             }
             let token = SessionAbortAdmissionToken(sessionID: sessionID)
             abortAdmission = token
@@ -124,7 +149,10 @@ public final class SynchronizedSessionState: @unchecked Sendable {
 
     public func reset() {
         // The lifecycle owner releases an abort reservation after cleanup and journal finish.
-        locked { machine.reset() }
+        locked {
+            machine.reset()
+            stopFailureRecoverySessionID = nil
+        }
     }
 
     /// Resets only the matching active session. `resetContext` runs under the same lock, after
@@ -140,6 +168,7 @@ public final class SynchronizedSessionState: @unchecked Sendable {
             guard snapshot.sessionID == sessionID else { return false }
             resetContext(snapshot)
             machine.reset()
+            stopFailureRecoverySessionID = nil
             return true
         }
     }

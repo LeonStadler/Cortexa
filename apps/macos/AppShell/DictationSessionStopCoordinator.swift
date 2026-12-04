@@ -30,11 +30,10 @@ struct DictationSessionStopOperations {
     let finalEventMode: (UUID) -> DictationMode
     let publishFinalTranscript: (FinalTranscriptEvent) -> Void
     let publishDebug: (String) -> Void
-    let markSessionFailed: (UUID, String) -> Void
+    let beginStopFailureRecovery: (UUID, String) -> Bool
     let persistInterrupted: (UUID) throws -> Void
     let persistFailure: (UUID, String) throws -> Void
     let recoveryCandidate: (UUID) -> DictationStopRecoveryCandidate?
-    let activeJobID: (UUID) -> UUID?
     let cleanupSession: (UUID) async -> Void
     let finishJournal: (UUID) -> Void
     let abortSession: (String, UUID?) async -> Void
@@ -115,7 +114,7 @@ final class DictationSessionStopCoordinator {
                 return
             }
 
-            operations.markSessionFailed(sessionID, error.localizedDescription)
+            guard operations.beginStopFailureRecovery(sessionID, error.localizedDescription) else { return }
             do {
                 try operations.persistFailure(sessionID, error.localizedDescription)
             } catch {
@@ -141,21 +140,24 @@ final class DictationSessionStopCoordinator {
         let text = candidate.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
 
-        let resultRevision: DictationResultRevision?
+        let resultRevision: DictationResultRevision
         do {
-            resultRevision = try operations.persistFinalResult(text, sessionID)
+            guard let persistedRevision = try operations.persistFinalResult(text, sessionID) else {
+                operations.publishDiagnostic(
+                    "Geretteter Text konnte nicht dauerhaft gespeichert werden; der Diktatjob bleibt zur Wiederherstellung erhalten.")
+                return false
+            }
+            resultRevision = persistedRevision
         } catch {
             operations.publishDiagnostic(
                 "Geretteter Text konnte nicht in SQLite gesichert werden: \(error.localizedDescription)")
-            resultRevision = nil
+            return false
         }
-        if let resultRevision {
-            do {
-                try operations.finalizeDeliveryStatus(resultRevision.id, .notRequested, nil)
-            } catch {
-                operations.publishDiagnostic(
-                    "Der gerettete Text ist gespeichert, aber sein Zustand 'Nur Verlauf' konnte nicht abgeschlossen werden; nach Neustart wird der Zustellausgang als unklar angezeigt: \(error.localizedDescription)")
-            }
+        do {
+            try operations.finalizeDeliveryStatus(resultRevision.id, .notRequested, nil)
+        } catch {
+            operations.publishDiagnostic(
+                "Der gerettete Text ist gespeichert, aber sein Zustand 'Nur Verlauf' konnte nicht abgeschlossen werden; nach Neustart wird der Zustellausgang als unklar angezeigt: \(error.localizedDescription)")
         }
 
         operations.publishTranscript(text)
@@ -165,7 +167,7 @@ final class DictationSessionStopCoordinator {
                 languageCode: candidate.languageCode,
                 mode: .streaming,
                 deliveryOutcome: .historyOnlyNoTarget,
-                jobID: resultRevision?.jobID ?? operations.activeJobID(sessionID)))
+                jobID: resultRevision.jobID))
         operations.publishStatusIdle(sessionID)
         operations.publishDiagnostic(
             "ASR-Finalisierung fehlgeschlagen. Letzter stabiler Live-Text wurde in der History gesichert.")

@@ -37,6 +37,10 @@ final class DictationSessionOwner: @unchecked Sendable {
             forSessionID: sessionID)
     }
 
+    func beginStopFailureRecovery(sessionID: UUID, reason: String) -> SessionEventDisposition {
+        synchronizedState.beginStopFailureRecovery(sessionID: sessionID, reason: reason)
+    }
+
     func resolveMode(sessionID: UUID, mode: SessionMode) -> SessionEventDisposition {
         synchronizedState.handle(.modeResolved(sessionID: sessionID, mode: mode), forSessionID: sessionID)
     }

@@ -1160,10 +1160,12 @@ final class DictationRuntime: @unchecked Sendable {
                     },
                     publishFinalTranscript: { [weak self] event in self?.publishFinalTranscript(event) },
                     publishDebug: { [weak self] message in self?.publishDebug(message) },
-                    markSessionFailed: { [weak self] sessionID, reason in
-                        guard let self else { return }
-                        _ = self.withSessionLock {
-                            self.sessionState.fail(sessionID: sessionID, reason: reason)
+                    beginStopFailureRecovery: { [weak self] sessionID, reason in
+                        guard let self else { return false }
+                        return self.withSessionLock {
+                            self.sessionState.beginStopFailureRecovery(
+                                sessionID: sessionID,
+                                reason: reason) == .applied
                         }
                     },
                     persistInterrupted: { [weak self] sessionID in
@@ -1191,13 +1193,6 @@ final class DictationRuntime: @unchecked Sendable {
                                 mode: self.runningMode(session.mode),
                                 text: self.liveTextDeliveryCoordinator.state.latestPreview,
                                 languageCode: self.activeAttempt?.options.language.rawValue ?? "auto")
-                        }
-                    },
-                    activeJobID: { [weak self] sessionID in
-                        guard let self else { return nil }
-                        return self.withSessionLock {
-                            guard self.sessionState.snapshot().sessionID == sessionID else { return nil }
-                            return self.activeJobID
                         }
                     },
                     cleanupSession: { [weak self] sessionID in

@@ -225,6 +225,28 @@ final class SynchronizedSessionStateTests: XCTestCase {
         XCTAssertTrue(state.releaseAbortAdmission(admission))
     }
 
+    func testStopFailureRecoveryBlocksLateExternalAbortAndTransfersToStopAbort() throws {
+        let state = SynchronizedSessionState()
+        let sessionID = UUID()
+        XCTAssertEqual(
+            state.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert)),
+            .applied)
+        XCTAssertEqual(state.handle(.recordingStarted(sessionID: sessionID)), .applied)
+        XCTAssertEqual(state.requestStop(sessionID: sessionID), .applied)
+
+        XCTAssertEqual(
+            state.beginStopFailureRecovery(sessionID: sessionID, reason: "finalize failed"),
+            .applied)
+        XCTAssertEqual(state.snapshot().state, .error(recoverable: true, message: "finalize failed"))
+        XCTAssertNil(state.reserveAbort(sessionID: sessionID, condition: .abortableSession))
+
+        let stopAbort = try XCTUnwrap(
+            state.reserveAbort(sessionID: sessionID, condition: .currentSession))
+        XCTAssertTrue(state.abortAdmissionIsCurrent(stopAbort))
+        XCTAssertNil(state.reserveAbort(sessionID: sessionID, condition: .abortableSession))
+        XCTAssertTrue(state.releaseAbortAdmission(stopAbort))
+    }
+
     func testResetDoesNotReleaseAbortReservationAndOldTokenCannotClearNextAdmission() throws {
         let state = SynchronizedSessionState()
         let firstSessionID = UUID()

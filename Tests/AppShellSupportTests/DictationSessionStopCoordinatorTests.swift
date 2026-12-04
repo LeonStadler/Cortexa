@@ -2,6 +2,7 @@ import AIProcessingCore
 import DictationOrchestrationCore
 import Foundation
 import JobPersistence
+import SessionCore
 import XCTest
 @testable import AppShellSupport
 
@@ -99,6 +100,86 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
         ])
     }
 
+    func testFailedRecoveryPersistenceDoesNotPublishUnsavedTranscript() async {
+        let sessionID = UUID()
+        let recorder = StopOperationRecorder()
+        let coordinator = makeCoordinator(
+            sessionID: sessionID,
+            recorder: recorder,
+            admitStop: { _ in true },
+            finalizationError: StopCoordinatorTestError.failed,
+            recoveryCandidate: DictationStopRecoveryCandidate(
+                mode: .streaming,
+                text: "last stable text",
+                languageCode: "de"),
+            recoveryPersistenceError: StopCoordinatorTestError.persistenceFailed)
+
+        await coordinator.stop(sessionID: sessionID)
+
+        XCTAssertEqual(recorder.values, [
+            "admit-stop", "stop-begin", "finalize", "current", "mark-failed", "persist-failure",
+            "recovery-candidate", "persist", "diagnostic", "abort"
+        ])
+    }
+
+    func testMissingRecoveryRevisionDoesNotPublishUnsavedTranscript() async {
+        let sessionID = UUID()
+        let recorder = StopOperationRecorder()
+        let coordinator = makeCoordinator(
+            sessionID: sessionID,
+            recorder: recorder,
+            admitStop: { _ in true },
+            finalizationError: StopCoordinatorTestError.failed,
+            recoveryCandidate: DictationStopRecoveryCandidate(
+                mode: .streaming,
+                text: "last stable text",
+                languageCode: "de"),
+            recoveryResultIsMissing: true)
+
+        await coordinator.stop(sessionID: sessionID)
+
+        XCTAssertEqual(recorder.values, [
+            "admit-stop", "stop-begin", "finalize", "current", "mark-failed", "persist-failure",
+            "recovery-candidate", "persist", "diagnostic", "abort"
+        ])
+    }
+
+    func testStopFailureRecoveryAdmissionRejectsLateAbortBeforePersistence() async {
+        let sessionID = UUID()
+        let recorder = StopOperationRecorder()
+        let session = SynchronizedSessionState()
+        XCTAssertEqual(
+            session.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert)),
+            .applied)
+        XCTAssertEqual(session.handle(.recordingStarted(sessionID: sessionID)), .applied)
+        XCTAssertEqual(session.requestStop(sessionID: sessionID), .applied)
+        let coordinator = makeCoordinator(
+            sessionID: sessionID,
+            recorder: recorder,
+            admitStop: { _ in true },
+            finalizationError: StopCoordinatorTestError.failed,
+            recoveryCandidate: DictationStopRecoveryCandidate(
+                mode: .streaming,
+                text: "last stable text",
+                languageCode: "de"),
+            beginStopFailureRecovery: { receivedID, reason in
+                XCTAssertEqual(receivedID, sessionID)
+                recorder.append("mark-failed")
+                let admitted = session.beginStopFailureRecovery(sessionID: receivedID, reason: reason) == .applied
+                guard admitted else { return false }
+                recorder.append("late-abort-check")
+                XCTAssertNil(session.reserveAbort(sessionID: sessionID, condition: .abortableSession))
+                return true
+            })
+
+        await coordinator.stop(sessionID: sessionID)
+
+        XCTAssertEqual(recorder.values.filter { $0 == "transcript" }.count, 1)
+        XCTAssertEqual(recorder.values.filter { $0 == "final-event" }.count, 1)
+        XCTAssertFalse(recorder.values.contains("abort"))
+        XCTAssertEqual(recorder.values.suffix(2), ["cleanup", "finish-journal"])
+    }
+
     func testStaleSessionAfterDeliveryDoesNotPublishResultOrCleanupNewSession() async {
         let sessionID = UUID()
         let recorder = StopOperationRecorder()
@@ -136,7 +217,10 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
         discardTranscript: Bool = false,
         finalizationError: Error? = nil,
         recoveryCandidate: DictationStopRecoveryCandidate? = nil,
-        currentSessionAfterDelivery: Bool = true
+        currentSessionAfterDelivery: Bool = true,
+        recoveryPersistenceError: Error? = nil,
+        recoveryResultIsMissing: Bool = false,
+        beginStopFailureRecovery: ((UUID, String) -> Bool)? = nil
     ) -> DictationSessionStopCoordinator {
         DictationSessionStopCoordinator(operations: DictationSessionStopOperations(
             admitStop: { receivedSessionID in
@@ -173,6 +257,8 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
             discardDurableJob: { _ in recorder.append("discard") },
             persistFinalResult: { _, _ in
                 recorder.append("persist")
+                if let recoveryPersistenceError { throw recoveryPersistenceError }
+                if recoveryResultIsMissing { return nil }
                 return DictationResultRevision(
                     id: UUID(), jobID: UUID(), attemptID: UUID(), version: 1,
                     transcript: "final text", createdAt: Date(), isActive: true,
@@ -193,14 +279,18 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
             finalEventMode: { _ in .finalize },
             publishFinalTranscript: { _ in recorder.append("final-event") },
             publishDebug: { _ in recorder.append("debug") },
-            markSessionFailed: { _, _ in recorder.append("mark-failed") },
+            beginStopFailureRecovery: { receivedID, reason in
+                return beginStopFailureRecovery?(receivedID, reason) ?? {
+                    recorder.append("mark-failed")
+                    return true
+                }()
+            },
             persistInterrupted: { _ in recorder.append("persist-interrupted") },
             persistFailure: { _, _ in recorder.append("persist-failure") },
             recoveryCandidate: { _ in
                 recorder.append("recovery-candidate")
                 return recoveryCandidate
             },
-            activeJobID: { _ in UUID() },
             cleanupSession: { _ in recorder.append("cleanup") },
             finishJournal: { _ in recorder.append("finish-journal") },
             abortSession: { _, _ in recorder.append("abort") }))
@@ -209,6 +299,7 @@ final class DictationSessionStopCoordinatorTests: XCTestCase {
 
 private enum StopCoordinatorTestError: Error {
     case failed
+    case persistenceFailed
 }
 
 private final class StopOperationRecorder: @unchecked Sendable {
