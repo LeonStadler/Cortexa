@@ -42,11 +42,17 @@ final class DictationSessionAbortCoordinatorTests: XCTestCase {
         XCTAssertFalse(trace.events.contains("persist-final-result"))
     }
 
-    func testStopFailureMayAbortItsOwnFinalizingSession() async throws {
+    func testStopFailureMayAbortItsOwnRecoverableErrorSession() async throws {
         let sessionState = makeRecordingSession()
         let sessionID = try XCTUnwrap(sessionState.snapshot().sessionID)
         XCTAssertEqual(sessionState.requestStop(sessionID: sessionID), .applied)
         XCTAssertEqual(sessionState.snapshot().state, .finalizing)
+        XCTAssertEqual(
+            sessionState.handle(.sessionFailed(sessionID: sessionID, reason: "finalize failed")),
+            .applied)
+        XCTAssertEqual(
+            sessionState.snapshot().state,
+            .error(recoverable: true, message: "finalize failed"))
         let trace = AbortLifecycleTestTrace()
         let coordinator = makeCoordinator(
             sessionState: sessionState,
