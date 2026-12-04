@@ -1,6 +1,6 @@
 import AIProcessingCore
+import DictationOrchestrationCore
 import XCTest
-@testable import AppShellSupport
 
 final class DictationTextProcessorTests: XCTestCase {
     func testNormalizeCollapsesWhitespaceAndNewlines() {
@@ -12,9 +12,7 @@ final class DictationTextProcessorTests: XCTestCase {
     func testSanitizeRemovesInlineAndStandaloneAudioArtifacts() {
         let processor = DictationTextProcessor()
 
-        XCTAssertEqual(
-            processor.sanitize("Hallo (music) Welt", stage: .final),
-            "Hallo Welt")
+        XCTAssertEqual(processor.sanitize("Hallo (music) Welt", stage: .final), "Hallo Welt")
         XCTAssertEqual(processor.sanitize("[silence]", stage: .final), "")
     }
 

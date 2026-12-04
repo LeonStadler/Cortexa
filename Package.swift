@@ -17,7 +17,8 @@ let package = Package(
         .library(name: "JobPersistence", targets: ["JobPersistence"]),
         .library(name: "SnippetCore", targets: ["SnippetCore"]),
         .library(name: "TextTargetMac", targets: ["TextTargetMac"]),
-        .library(name: "CapabilityCore", targets: ["CapabilityCore"])
+        .library(name: "CapabilityCore", targets: ["CapabilityCore"]),
+        .library(name: "DictationOrchestrationCore", targets: ["DictationOrchestrationCore"])
     ],
     dependencies: [.package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.17.7", traits: [])],
     targets: [
@@ -47,6 +48,10 @@ let package = Package(
             name: "CapabilityCore"
         ),
         .target(
+            name: "DictationOrchestrationCore",
+            dependencies: ["AIProcessingCore", "SnippetCore"]
+        ),
+        .target(
             name: "AppShellSupport",
             dependencies: [
                 "AIProcessingCore",
@@ -57,7 +62,8 @@ let package = Package(
                 "SessionCore",
                 "JobPersistence",
                 "SnippetCore",
-                "TextTargetMac"
+                "TextTargetMac",
+                "DictationOrchestrationCore"
             ],
             path: "apps/macos/AppShell",
             exclude: [
@@ -95,12 +101,19 @@ let package = Package(
             dependencies: ["CapabilityCore"]
         ),
         .testTarget(
+            name: "DictationOrchestrationCoreTests",
+            dependencies: ["DictationOrchestrationCore", "AIProcessingCore", "SnippetCore"]
+        ),
+        .testTarget(
             name: "DocsContractTests",
             dependencies: []
         ),
         .testTarget(
             name: "AppShellSupportTests",
-            dependencies: ["AppShellSupport", "AudioCore", "JobPersistence", "SessionCore"]
+            dependencies: [
+                "AppShellSupport", "AudioCore", "JobPersistence", "SessionCore",
+                "DictationOrchestrationCore"
+            ]
         )
     ],
     swiftLanguageModes: [.v5]

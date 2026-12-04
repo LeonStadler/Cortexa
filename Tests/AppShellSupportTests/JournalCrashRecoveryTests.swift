@@ -2,6 +2,7 @@ import AIProcessingCore
 import ASRCore
 import AudioCore
 import Darwin
+import DictationOrchestrationCore
 import Foundation
 import JobPersistence
 import XCTest

@@ -5,6 +5,7 @@ import ApplicationServices
 import AudioCore
 import CapabilityCore
 import Carbon
+import DictationOrchestrationCore
 import Foundation
 import FluidASRMac
 import JobPersistence

@@ -66,6 +66,8 @@ targets:
         product: TextTargetMac
       - package: WisprLocalPackage
         product: CapabilityCore
+      - package: WisprLocalPackage
+        product: DictationOrchestrationCore
       - package: Sparkle
         product: Sparkle
 schemes:

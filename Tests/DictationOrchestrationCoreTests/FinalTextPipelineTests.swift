@@ -1,8 +1,8 @@
 import AIProcessingCore
+import DictationOrchestrationCore
 import Foundation
 import SnippetCore
 import XCTest
-@testable import AppShellSupport
 
 final class FinalTextPipelineTests: XCTestCase {
     func testFinalPipelineNormalizesAppliesSnippetsAndRemovesASRArtifactsBeforeAIBypass() async {

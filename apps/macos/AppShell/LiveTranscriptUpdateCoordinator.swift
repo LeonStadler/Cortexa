@@ -1,5 +1,6 @@
 import AIProcessingCore
 import ASRCore
+import DictationOrchestrationCore
 import Foundation
 import SessionCore
 
