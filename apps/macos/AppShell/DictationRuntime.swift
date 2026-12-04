@@ -1504,13 +1504,6 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    private func updateTargetAvailability(_ target: LockedTextTarget?) {
-        let snapshot = sessionState.snapshot()
-        guard let sessionID = snapshot.sessionID else { return }
-        let bindingID = target == nil ? nil : (snapshot.targetBindingID ?? UUID())
-        _ = sessionState.handle(.targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID))
-    }
-
     private func publishPermissionInteractionFinished() {
         eventPublisher.publishPermissionInteractionFinished()
     }
@@ -1743,7 +1736,7 @@ final class DictationRuntime: @unchecked Sendable {
                     preservingPrefixLength: preservingPrefixLength)
             },
             updateTargetAvailability: { [weak self] target in
-                self?.updateTargetAvailability(target)
+                self?.sessionTargetBindingCoordinator.updateAvailability(target)
             },
             publishTranscript: { [weak self] text in
                 self?.publishTranscript(text)

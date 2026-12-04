@@ -108,6 +108,32 @@ final class DictationSessionTargetBindingCoordinatorTests: XCTestCase {
         XCTAssertFalse(delivery.state.isWaitingForTarget)
     }
 
+    func testAvailabilityUpdateSerializesBindingTransitionWithSessionOwner() {
+        let sessionLock = NSLock()
+        let sessionState = DictationSessionOwner()
+        let sessionID = UUID()
+        let delivery = LiveTextDeliveryCoordinator(insertionService: StreamingTextInsertionService())
+        XCTAssertEqual(
+            sessionState.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert)),
+            .applied)
+        XCTAssertEqual(sessionState.handle(.recordingStarted(sessionID: sessionID)), .applied)
+        let coordinator = makeCoordinator(
+            sessionLock: sessionLock,
+            sessionState: sessionState,
+            delivery: delivery)
+
+        coordinator.updateAvailability(makeTarget(insertionLocation: 1))
+
+        let firstBindingID = sessionState.snapshot().targetBindingID
+        XCTAssertNotNil(firstBindingID)
+
+        coordinator.updateAvailability(makeTarget(insertionLocation: 2))
+        XCTAssertEqual(sessionState.snapshot().targetBindingID, firstBindingID)
+
+        coordinator.updateAvailability(nil)
+        XCTAssertNil(sessionState.snapshot().targetBindingID)
+    }
+
     private func makeCoordinator(
         sessionLock: NSLock,
         sessionState: DictationSessionOwner,

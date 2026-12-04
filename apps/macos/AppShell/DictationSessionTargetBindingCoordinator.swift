@@ -43,4 +43,15 @@ struct DictationSessionTargetBindingCoordinator {
         liveTextDeliveryCoordinator.setWaitingForTarget(false)
         return true
     }
+
+    func updateAvailability(_ target: LockedTextTarget?) {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+
+        let session = sessionState.snapshot()
+        guard let sessionID = session.sessionID else { return }
+        let bindingID = target == nil ? nil : (session.targetBindingID ?? UUID())
+        _ = sessionState.handle(
+            .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID))
+    }
 }
