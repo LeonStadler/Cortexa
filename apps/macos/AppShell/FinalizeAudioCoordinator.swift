@@ -1,12 +1,8 @@
 import ASRCore
 import AudioCore
+import DictationOrchestrationCore
 import Foundation
 import JobPersistence
-
-struct FinalizedDictationTranscript: Sendable, Equatable {
-    let text: String
-    let languageCode: String
-}
 
 final class FinalizeAudioCoordinator {
     typealias SessionValidator = (UUID) throws -> Void

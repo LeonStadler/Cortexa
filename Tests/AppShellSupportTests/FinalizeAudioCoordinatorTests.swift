@@ -1,5 +1,6 @@
 import ASRCore
 import AudioCore
+import DictationOrchestrationCore
 import Foundation
 import JobPersistence
 import XCTest
