@@ -186,6 +186,25 @@ final class SynchronizedSessionStateTests: XCTestCase {
         XCTAssertFalse(state.hasAbortAdmission)
     }
 
+    func testStopAdmissionIsRejectedWhileAbortOwnsTheSession() throws {
+        let state = SynchronizedSessionState()
+        let sessionID = UUID()
+        XCTAssertEqual(
+            state.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert)),
+            .applied)
+        XCTAssertEqual(state.handle(.recordingStarted(sessionID: sessionID)), .applied)
+        let admission = try XCTUnwrap(
+            state.reserveAbort(sessionID: sessionID, condition: .abortableSession))
+
+        XCTAssertEqual(state.requestStop(sessionID: sessionID), .ignoredInvalidTransition)
+        XCTAssertEqual(state.snapshot().state, .recording)
+
+        XCTAssertTrue(state.releaseAbortAdmission(admission))
+        XCTAssertEqual(state.requestStop(sessionID: sessionID), .applied)
+        XCTAssertEqual(state.snapshot().state, .finalizing)
+        XCTAssertNil(state.reserveAbort(sessionID: sessionID, condition: .abortableSession))
+    }
+
     func testAbortAdmissionConditionDistinguishesCurrentFromAbortableSession() throws {
         let state = SynchronizedSessionState()
         let sessionID = UUID()

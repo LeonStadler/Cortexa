@@ -24,7 +24,7 @@ final class DictationSessionOwner: @unchecked Sendable {
     }
 
     func requestStop(sessionID: UUID) -> SessionEventDisposition {
-        synchronizedState.handle(.stopRequested(sessionID: sessionID), forSessionID: sessionID)
+        synchronizedState.requestStop(sessionID: sessionID)
     }
 
     func requestCancellation(sessionID: UUID) -> SessionEventDisposition {

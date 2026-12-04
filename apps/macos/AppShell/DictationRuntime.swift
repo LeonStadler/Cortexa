@@ -592,7 +592,7 @@ final class DictationRuntime: @unchecked Sendable {
     private var sessionAbortCoordinator: DictationSessionAbortCoordinator {
         sessionAbortCoordinatorStore.value {
             DictationSessionAbortCoordinator(operations: DictationSessionAbortOperations(
-                admitAbort: { [weak self] requiredActiveSession in
+                admitAbort: { [weak self] requiredActiveSession, condition in
                     guard let self else { return nil }
                     return self.withSessionLock { () -> SessionAbortAdmissionToken? in
                         guard !self.sessionState.hasAbortAdmission,
@@ -607,9 +607,6 @@ final class DictationRuntime: @unchecked Sendable {
                             || self.activeJobID != nil || self.activeAttemptID != nil
                             || self.audioJournalStore.hasActiveJobOrJournal,
                               let sessionID = session.sessionID else { return nil }
-                        let condition: SessionAbortAdmissionCondition = requiredActiveSession == nil
-                            ? .currentSession
-                            : .abortableSession
                         return self.sessionState.reserveAbort(
                             sessionID: sessionID,
                             condition: condition)
@@ -1210,7 +1207,10 @@ final class DictationRuntime: @unchecked Sendable {
                         self?.finishJournalAndClearSession(sessionID: sessionID)
                     },
                     abortSession: { [weak self] reason, sessionID in
-                        await self?.abortSession(reason: reason, requiredActiveSession: sessionID)
+                        guard let sessionID else { return }
+                        await self?.sessionAbortCoordinator.abortAfterStopFailure(
+                            reason: reason,
+                            sessionID: sessionID)
                     }))
         }
     }

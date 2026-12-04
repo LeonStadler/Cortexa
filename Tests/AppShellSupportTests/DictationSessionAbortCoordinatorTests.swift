@@ -5,6 +5,65 @@ import XCTest
 @testable import AppShellSupport
 
 final class DictationSessionAbortCoordinatorTests: XCTestCase {
+    func testReservedAbortWinsOverConcurrentStopAdmission() async throws {
+        let sessionState = makeRecordingSession()
+        let sessionID = try XCTUnwrap(sessionState.snapshot().sessionID)
+        let insertionStarted = AsyncStream<Void>.makeStream()
+        let insertionRelease = AsyncStream<Void>.makeStream()
+        var insertionStartedIterator = insertionStarted.stream.makeAsyncIterator()
+        let trace = AbortLifecycleTestTrace()
+        let coordinator = makeCoordinator(
+            sessionState: sessionState,
+            sessionID: sessionID,
+            waitForInsertion: {
+                insertionStarted.continuation.yield(())
+                for await _ in insertionRelease.stream { break }
+            },
+            ownsSessionAfterInsertion: true,
+            persistenceFailure: nil,
+            trace: trace)
+
+        let abortTask = Task {
+            await coordinator.abort(reason: "concurrent ASR failure", requiredActiveSession: sessionID)
+        }
+        _ = await insertionStartedIterator.next()
+
+        XCTAssertEqual(sessionState.requestStop(sessionID: sessionID), .ignoredInvalidTransition)
+        XCTAssertEqual(sessionState.snapshot().state, .recording)
+        XCTAssertTrue(sessionState.hasAbortAdmission)
+
+        insertionRelease.continuation.yield(())
+        await abortTask.value
+
+        XCTAssertEqual(sessionState.snapshot().state, .idle)
+        XCTAssertFalse(sessionState.hasAbortAdmission)
+        XCTAssertEqual(trace.events.filter { $0 == "cleanup" }.count, 1)
+        XCTAssertEqual(trace.events.filter { $0 == "finish-journal" }.count, 1)
+        XCTAssertFalse(trace.events.contains("persist-final-result"))
+    }
+
+    func testStopFailureMayAbortItsOwnFinalizingSession() async throws {
+        let sessionState = makeRecordingSession()
+        let sessionID = try XCTUnwrap(sessionState.snapshot().sessionID)
+        XCTAssertEqual(sessionState.requestStop(sessionID: sessionID), .applied)
+        XCTAssertEqual(sessionState.snapshot().state, .finalizing)
+        let trace = AbortLifecycleTestTrace()
+        let coordinator = makeCoordinator(
+            sessionState: sessionState,
+            sessionID: sessionID,
+            waitForInsertion: { trace.append("wait-insertion") },
+            ownsSessionAfterInsertion: true,
+            persistenceFailure: nil,
+            trace: trace)
+
+        await coordinator.abortAfterStopFailure(reason: "finalize failed", sessionID: sessionID)
+
+        XCTAssertTrue(trace.events.contains("persist-failed"))
+        XCTAssertEqual(trace.events.filter { $0 == "cleanup" }.count, 1)
+        XCTAssertEqual(trace.events.filter { $0 == "finish-journal" }.count, 1)
+        XCTAssertFalse(sessionState.hasAbortAdmission)
+    }
+
     func testAdmissionStaysReservedUntilJournalFinishAndRejectsDuplicateAbort() async throws {
         let sessionState = makeRecordingSession()
         let sessionID = try XCTUnwrap(sessionState.snapshot().sessionID)
@@ -130,11 +189,8 @@ final class DictationSessionAbortCoordinatorTests: XCTestCase {
         trace: AbortLifecycleTestTrace
     ) -> DictationSessionAbortCoordinator {
         DictationSessionAbortCoordinator(operations: DictationSessionAbortOperations(
-            admitAbort: { requiredSessionID in
+            admitAbort: { requiredSessionID, condition in
                 if let requiredSessionID, requiredSessionID != sessionID { return nil }
-                let condition: SessionAbortAdmissionCondition = requiredSessionID == nil
-                    ? .currentSession
-                    : .abortableSession
                 guard let admission = sessionState.reserveAbort(
                     sessionID: sessionID,
                     condition: condition) else { return nil }

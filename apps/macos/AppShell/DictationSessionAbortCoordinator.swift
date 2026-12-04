@@ -2,7 +2,7 @@ import Foundation
 import SessionCore
 
 struct DictationSessionAbortOperations: Sendable {
-    let admitAbort: @Sendable (UUID?) -> SessionAbortAdmissionToken?
+    let admitAbort: @Sendable (UUID?, SessionAbortAdmissionCondition) -> SessionAbortAdmissionToken?
     let abortStillOwnsSession: @Sendable (SessionAbortAdmissionToken) -> Bool
     let clearAbortAdmission: @Sendable (SessionAbortAdmissionToken) -> Void
     let invalidateLiveInsertion: @Sendable () -> Void
@@ -27,7 +27,27 @@ struct DictationSessionAbortCoordinator: Sendable {
     }
 
     func abort(reason: String, requiredActiveSession: UUID?) async {
-        guard let admission = operations.admitAbort(requiredActiveSession) else { return }
+        await performAbort(
+            reason: reason,
+            requiredActiveSession: requiredActiveSession,
+            condition: .abortableSession)
+    }
+
+    /// Stop owns the session after entering finalization; only its own failure path may
+    /// abort from that state, and it remains bound to the exact session that failed.
+    func abortAfterStopFailure(reason: String, sessionID: UUID) async {
+        await performAbort(
+            reason: reason,
+            requiredActiveSession: sessionID,
+            condition: .currentSession)
+    }
+
+    private func performAbort(
+        reason: String,
+        requiredActiveSession: UUID?,
+        condition: SessionAbortAdmissionCondition
+    ) async {
+        guard let admission = operations.admitAbort(requiredActiveSession, condition) else { return }
         let sessionID = admission.sessionID
         operations.invalidateLiveInsertion()
         await operations.waitForInsertion()

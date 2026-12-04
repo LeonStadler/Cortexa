@@ -34,6 +34,20 @@ public final class SynchronizedSessionState: @unchecked Sendable {
         locked { machine.snapshot().acceptsStartTask(sessionID: sessionID) }
     }
 
+    /// Stop wins atomically only when no earlier abort has reserved this session.
+    @discardableResult
+    public func requestStop(sessionID: UUID) -> SessionEventDisposition {
+        locked {
+            guard machine.snapshot().sessionID == sessionID else {
+                return .ignoredStaleSession
+            }
+            guard abortAdmission == nil else {
+                return .ignoredInvalidTransition
+            }
+            return machine.handle(.stopRequested(sessionID: sessionID))
+        }
+    }
+
     public var hasAbortAdmission: Bool {
         locked { abortAdmission != nil }
     }
@@ -52,7 +66,7 @@ public final class SynchronizedSessionState: @unchecked Sendable {
             case .currentSession:
                 break
             case .abortableSession:
-                guard snapshot.state.isAbortable else { return nil }
+                guard snapshot.state.isAbortable, snapshot.state != .finalizing else { return nil }
             }
             let token = SessionAbortAdmissionToken(sessionID: sessionID)
             abortAdmission = token
@@ -138,7 +152,9 @@ public final class SynchronizedSessionState: @unchecked Sendable {
 }
 
 public enum SessionAbortAdmissionCondition: Sendable {
+    /// An exact current-session abort, including cleanup owned by a failed stop.
     case currentSession
+    /// An external abort that may win only before stop has entered finalization.
     case abortableSession
 }
 
