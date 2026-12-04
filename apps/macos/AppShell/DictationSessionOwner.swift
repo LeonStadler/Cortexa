@@ -37,6 +37,32 @@ final class DictationSessionOwner: @unchecked Sendable {
             forSessionID: sessionID)
     }
 
+    func resolveMode(sessionID: UUID, mode: SessionMode) -> SessionEventDisposition {
+        synchronizedState.handle(.modeResolved(sessionID: sessionID, mode: mode), forSessionID: sessionID)
+    }
+
+    func updatePermission(sessionID: UUID, granted: Bool) -> SessionEventDisposition {
+        synchronizedState.handle(.permissionChanged(sessionID: sessionID, granted: granted), forSessionID: sessionID)
+    }
+
+    func setTargetAvailability(sessionID: UUID, bindingID: UUID?) -> SessionEventDisposition {
+        synchronizedState.handle(
+            .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID),
+            forSessionID: sessionID)
+    }
+
+    func completeDelivery(sessionID: UUID, operationID: UUID) -> SessionEventDisposition {
+        synchronizedState.handle(
+            .insertSucceeded(sessionID: sessionID, operationID: operationID),
+            forSessionID: sessionID)
+    }
+
+    func failDelivery(sessionID: UUID, operationID: UUID, reason: String) -> SessionEventDisposition {
+        synchronizedState.handle(
+            .insertFailed(sessionID: sessionID, operationID: operationID, reason: reason),
+            forSessionID: sessionID)
+    }
+
     func markRecordingStarted(sessionID: UUID) -> SessionEventDisposition {
         synchronizedState.handle(.recordingStarted(sessionID: sessionID), forSessionID: sessionID)
     }

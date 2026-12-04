@@ -934,9 +934,7 @@ final class DictationRuntime: @unchecked Sendable {
             publishDebug: { [weak self] message in self?.publishDebug(message) },
             publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
             applyMicrophonePermissionDenied: { [weak self] sessionID in
-                self?.handleSessionEvent(
-                    .permissionChanged(sessionID: sessionID, granted: false),
-                    forSessionID: sessionID) == .applied
+                self?.sessionState.updatePermission(sessionID: sessionID, granted: false) == .applied
             },
             publishMicrophonePermissionDeniedStatus: { [weak self] sessionID in
                 self?.publishStatus(.error, forSessionID: sessionID)
@@ -1015,9 +1013,7 @@ final class DictationRuntime: @unchecked Sendable {
                         guard let self else { throw CancellationError() }
                         let mode: SessionMode = runtimeMode == .streaming
                             ? .streamingInsert : .finalizeInsert
-                        guard self.handleSessionEvent(
-                            .modeResolved(sessionID: sessionID, mode: mode),
-                            forSessionID: sessionID) == .applied
+                        guard self.sessionState.resolveMode(sessionID: sessionID, mode: mode) == .applied
                         else {
                             throw CancellationError()
                         }
@@ -1491,18 +1487,6 @@ final class DictationRuntime: @unchecked Sendable {
         await audioJournalStore.waitForJournalFinish()
     }
 
-    @discardableResult
-    private func handleSessionEvent(_ event: SessionEvent) -> SessionEventDisposition {
-        sessionState.handle(event)
-    }
-
-    @discardableResult
-    private func handleSessionEvent(_ event: SessionEvent, forSessionID sessionID: UUID) -> SessionEventDisposition {
-        withSessionLock {
-            sessionState.handle(event, forSessionID: sessionID)
-        }
-    }
-
     private func publishPermissionInteractionFinished() {
         eventPublisher.publishPermissionInteractionFinished()
     }
@@ -1894,13 +1878,13 @@ final class DictationRuntime: @unchecked Sendable {
         let operationID = UUID()
         switch outcome {
         case .failed(let reason):
-            _ = handleSessionEvent(
-                .insertFailed(sessionID: sessionID, operationID: operationID, reason: reason),
-                forSessionID: sessionID)
+            _ = withSessionLock {
+                sessionState.failDelivery(sessionID: sessionID, operationID: operationID, reason: reason)
+            }
         case .inserted, .copiedToClipboard, .historyOnlyNoTarget:
-            _ = handleSessionEvent(
-                .insertSucceeded(sessionID: sessionID, operationID: operationID),
-                forSessionID: sessionID)
+            _ = withSessionLock {
+                sessionState.completeDelivery(sessionID: sessionID, operationID: operationID)
+            }
         }
     }
 

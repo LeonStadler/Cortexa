@@ -24,8 +24,7 @@ struct DictationSessionTargetBindingCoordinator {
         guard sessionState.snapshot().sessionID == sessionID else { return false }
         let sessionSnapshot = sessionState.snapshot()
         let bindingID = target == nil ? nil : (sessionSnapshot.targetBindingID ?? UUID())
-        guard sessionState.handle(
-            .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID)) == .applied
+        guard sessionState.setTargetAvailability(sessionID: sessionID, bindingID: bindingID) == .applied
         else { return false }
         liveTextDeliveryCoordinator.begin(target: target)
         return true
@@ -36,8 +35,7 @@ struct DictationSessionTargetBindingCoordinator {
         defer { sessionLock.unlock() }
 
         guard sessionState.snapshot().sessionID == sessionID else { return false }
-        guard sessionState.handle(
-            .targetAvailabilityChanged(sessionID: sessionID, bindingID: nil)) == .applied
+        guard sessionState.setTargetAvailability(sessionID: sessionID, bindingID: nil) == .applied
         else { return false }
         liveTextDeliveryCoordinator.begin(target: nil)
         liveTextDeliveryCoordinator.setWaitingForTarget(false)
@@ -51,7 +49,6 @@ struct DictationSessionTargetBindingCoordinator {
         let session = sessionState.snapshot()
         guard let sessionID = session.sessionID else { return }
         let bindingID = target == nil ? nil : (session.targetBindingID ?? UUID())
-        _ = sessionState.handle(
-            .targetAvailabilityChanged(sessionID: sessionID, bindingID: bindingID))
+        _ = sessionState.setTargetAvailability(sessionID: sessionID, bindingID: bindingID)
     }
 }

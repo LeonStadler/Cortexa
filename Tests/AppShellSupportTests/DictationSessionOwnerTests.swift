@@ -50,6 +50,39 @@ final class DictationSessionOwnerTests: XCTestCase {
         XCTAssertEqual(owner.snapshot().state, .error(recoverable: true, message: "Audio interruption: route changed"))
     }
 
+    func testSessionOwnerResolvesModeAndRecordsDeliveryForCurrentSession() {
+        let owner = DictationSessionOwner()
+        let sessionID = UUID()
+
+        XCTAssertEqual(owner.requestStart(sessionID: sessionID, mode: .streamingInsert), .applied)
+        XCTAssertEqual(owner.resolveMode(sessionID: UUID(), mode: .finalizeInsert), .ignoredStaleSession)
+        XCTAssertEqual(owner.resolveMode(sessionID: sessionID, mode: .streamingInsert), .applied)
+        XCTAssertEqual(owner.markRecordingStarted(sessionID: sessionID), .applied)
+        XCTAssertEqual(owner.recordAudioChunk(sessionID: sessionID), .applied)
+        XCTAssertEqual(owner.requestStop(sessionID: sessionID), .applied)
+        XCTAssertEqual(owner.handle(.finalSegment(sessionID: sessionID, text: "done")), .applied)
+
+        let operationID = UUID()
+        XCTAssertEqual(owner.failDelivery(sessionID: UUID(), operationID: operationID, reason: "stale"), .ignoredStaleSession)
+        XCTAssertEqual(owner.completeDelivery(sessionID: sessionID, operationID: operationID), .applied)
+        XCTAssertEqual(owner.snapshot().state, .completed)
+    }
+
+    func testSessionOwnerSetsTargetAvailabilityOnlyForCurrentArmingSession() {
+        let owner = DictationSessionOwner()
+        let sessionID = UUID()
+        let bindingID = UUID()
+
+        XCTAssertEqual(owner.requestStart(sessionID: sessionID, mode: .streamingInsert), .applied)
+        XCTAssertEqual(owner.setTargetAvailability(sessionID: UUID(), bindingID: bindingID), .ignoredStaleSession)
+        XCTAssertEqual(owner.setTargetAvailability(sessionID: sessionID, bindingID: bindingID), .applied)
+        XCTAssertEqual(owner.snapshot().targetBindingID, bindingID)
+        XCTAssertEqual(owner.markRecordingStarted(sessionID: sessionID), .applied)
+        XCTAssertEqual(owner.requestStop(sessionID: sessionID), .applied)
+        XCTAssertEqual(owner.setTargetAvailability(sessionID: sessionID, bindingID: nil), .ignoredInvalidTransition)
+        XCTAssertEqual(owner.snapshot().targetBindingID, bindingID)
+    }
+
     func testStopTransitionIsSessionBoundAndRejectsDuplicateStop() {
         let owner = DictationSessionOwner()
         let sessionID = UUID()
