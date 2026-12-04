@@ -11,7 +11,7 @@ final class DictationFinalTextUseCaseTests: XCTestCase {
         let sessionID = UUID()
         let sessionState = makeFinalizingSession(sessionID: sessionID)
         let useCase = DictationFinalTextUseCase(
-            sessionState: sessionState,
+            session: DictationFinalizationSessionAdapter(sessionState: sessionState),
             textPipeline: FinalTextPipeline())
         let request = DictationFinalTextRequest(
             fallbackLocale: Locale(identifier: "fr_FR"),
@@ -29,9 +29,8 @@ final class DictationFinalTextUseCaseTests: XCTestCase {
 
         let result = try await useCase.process(
             sessionID: sessionID,
-            transcript: FinalizedDictationTranscript(
-                text: "Bonjour cortexa (music)",
-                languageCode: "de"),
+            transcript: "Bonjour cortexa (music)",
+            languageCode: "de",
             request: request)
 
         XCTAssertEqual(result.transcript, "Bonjour Cortexa")
@@ -44,16 +43,17 @@ final class DictationFinalTextUseCaseTests: XCTestCase {
         let sessionState = makeFinalizingSession(sessionID: sessionID)
         let textPipeline = SessionFailingTextPipeline(sessionState: sessionState, sessionID: sessionID)
         let useCase = DictationFinalTextUseCase(
-            sessionState: sessionState,
+            session: DictationFinalizationSessionAdapter(sessionState: sessionState),
             textPipeline: textPipeline)
 
         do {
             _ = try await useCase.process(
                 sessionID: sessionID,
-                transcript: FinalizedDictationTranscript(text: "late result", languageCode: "en"),
+                transcript: "late result",
+                languageCode: "en",
                 request: makeRequest())
             XCTFail("Finalization must stop after the session enters an error state.")
-        } catch DictationRuntimeError.sessionFinalizationInterrupted {
+        } catch DictationFinalTextUseCaseError.sessionFinalizationInterrupted {
         } catch {
             XCTFail("Unexpected error: \(error)")
         }
@@ -68,13 +68,14 @@ final class DictationFinalTextUseCaseTests: XCTestCase {
         let sessionState = makeFinalizingSession(sessionID: sessionID)
         _ = sessionState.handle(.cancelRequested(sessionID: sessionID), forSessionID: sessionID)
         let useCase = DictationFinalTextUseCase(
-            sessionState: sessionState,
+            session: DictationFinalizationSessionAdapter(sessionState: sessionState),
             textPipeline: FinalTextPipeline())
 
         do {
             _ = try await useCase.process(
                 sessionID: sessionID,
-                transcript: FinalizedDictationTranscript(text: "cancelled", languageCode: "en"),
+                transcript: "cancelled",
+                languageCode: "en",
                 request: makeRequest())
             XCTFail("Cancelled finalization must not continue.")
         } catch is CancellationError {

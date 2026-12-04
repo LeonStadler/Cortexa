@@ -1,3 +1,4 @@
+import DictationOrchestrationCore
 import Foundation
 
 /// Fixed Live/Finalize stop pipeline operations, bound to the active runtime session.

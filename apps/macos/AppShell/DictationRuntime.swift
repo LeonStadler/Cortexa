@@ -813,7 +813,7 @@ final class DictationRuntime: @unchecked Sendable {
     private var finalTextUseCase: DictationFinalTextUseCase {
         finalTextUseCaseStore.value {
             DictationFinalTextUseCase(
-                sessionState: sessionState,
+                session: DictationFinalizationSessionAdapter(sessionState: sessionState),
                 textPipeline: finalTextPipeline)
         }
     }
@@ -1086,7 +1086,8 @@ final class DictationRuntime: @unchecked Sendable {
                         guard let self else { throw CancellationError() }
                         return try await self.finalTextUseCase.process(
                             sessionID: sessionID,
-                            transcript: transcript,
+                            transcript: transcript.text,
+                            languageCode: transcript.languageCode,
                             request: request)
                     }))
         }

@@ -1,4 +1,5 @@
 import AIProcessingCore
+import DictationOrchestrationCore
 import Foundation
 import XCTest
 @testable import AppShellSupport
