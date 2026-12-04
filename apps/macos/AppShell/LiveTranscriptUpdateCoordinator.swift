@@ -1,4 +1,3 @@
-import AIProcessingCore
 import ASRCore
 import DictationOrchestrationCore
 import Foundation
@@ -13,9 +12,8 @@ enum LiveTranscriptAdmissionPolicy {
 /// Builds the versioned text request produced by an admitted ASR partial.
 /// Callers serialize all methods alongside their authoritative session state.
 final class LiveTranscriptUpdateCoordinator {
-    private let textProcessor = DictationTextProcessor()
     private var generation: UInt64 = 0
-    private var stabilizer = StreamingCommitStabilizer(stabilityThreshold: 2)
+    private var transformer = LivePartialTransformer()
     private var latestVersion: LiveInsertionVersion?
 
     var currentVersion: LiveInsertionVersion? {
@@ -24,7 +22,7 @@ final class LiveTranscriptUpdateCoordinator {
 
     func configure(generation: UInt64, stabilizer: StreamingCommitStabilizer) {
         self.generation = generation
-        self.stabilizer = stabilizer
+        transformer = LivePartialTransformer(stabilizer: stabilizer)
         latestVersion = nil
     }
 
@@ -34,17 +32,11 @@ final class LiveTranscriptUpdateCoordinator {
     }
 
     func resetStabilizer() {
-        stabilizer.reset()
+        transformer.resetStabilizer()
     }
 
     func prepare(_ partial: PartialTranscript) -> PartialTranscript? {
-        let text = textProcessor.sanitize(
-            textProcessor.normalize(partial.text), stage: .live)
-        guard !text.isEmpty else { return nil }
-        return PartialTranscript(
-            text: text,
-            sequenceNumber: partial.sequenceNumber,
-            timestamp: partial.timestamp)
+        transformer.prepare(partial)
     }
 
     func makeRequest(
@@ -55,13 +47,9 @@ final class LiveTranscriptUpdateCoordinator {
         applyStableCommit: (StableCommitResult) -> Bool
     ) -> LiveInsertionRequest? {
         guard requestedGeneration == generation else { return nil }
-        let stable = stabilizer.ingestPartial(partial.text)
+        let stable = transformer.stabilize(partial)
         guard applyStableCommit(stable) else { return nil }
 
-        let committedWithSnippets = applySnippets(stable.committedPrefix, locale)
-        let mergedPatchText = textProcessor.sanitize(
-            textProcessor.normalize(committedWithSnippets + stable.tail),
-            stage: .live)
         let sequence = UInt64(max(partial.sequenceNumber, 0))
         let version = LiveInsertionVersion(
             generation: requestedGeneration,
@@ -71,9 +59,11 @@ final class LiveTranscriptUpdateCoordinator {
         }) != true {
             latestVersion = version
         }
-        return LiveInsertionRequest(
+        return transformer.makeRequest(
+            from: partial,
+            stableCommit: stable,
             generation: requestedGeneration,
-            sequence: sequence,
-            text: mergedPatchText)
+            locale: locale,
+            applySnippets: applySnippets)
     }
 }

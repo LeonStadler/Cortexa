@@ -1,3 +1,4 @@
+import DictationOrchestrationCore
 import XCTest
 @testable import AppShellSupport
 

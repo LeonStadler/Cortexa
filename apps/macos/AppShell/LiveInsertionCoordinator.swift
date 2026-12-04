@@ -1,10 +1,5 @@
+import DictationOrchestrationCore
 import Foundation
-
-struct LiveInsertionRequest: Equatable, Sendable {
-    let generation: UInt64
-    let sequence: UInt64
-    let text: String
-}
 
 struct LiveInsertionResult: Equatable, Sendable {
     let generation: UInt64
@@ -12,10 +7,7 @@ struct LiveInsertionResult: Equatable, Sendable {
     let text: String
 }
 
-struct LiveInsertionVersion: Equatable, Sendable {
-    let generation: UInt64
-    let sequence: UInt64
-
+extension LiveInsertionVersion {
     func accepts(_ result: LiveInsertionResult) -> Bool {
         generation == result.generation && sequence == result.sequence
     }

@@ -1,3 +1,4 @@
+import DictationOrchestrationCore
 import Foundation
 
 struct DictationLivePatchAdmissionSnapshot: Sendable {
