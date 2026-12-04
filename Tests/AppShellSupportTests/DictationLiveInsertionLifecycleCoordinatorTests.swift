@@ -73,6 +73,27 @@ final class DictationLiveInsertionLifecycleCoordinatorTests: XCTestCase {
         XCTAssertTrue(lifecycle.isGenerationCurrent(0))
     }
 
+    func testResetTranscriptStabilizerWaitsForSessionLock() {
+        let sessionLock = NSLock()
+        let lifecycle = makeLifecycle(sessionLock: sessionLock)
+        let operationStarted = DispatchSemaphore(value: 0)
+        let operationCompleted = DispatchSemaphore(value: 0)
+
+        sessionLock.lock()
+        DispatchQueue.global().async {
+            operationStarted.signal()
+            lifecycle.resetTranscriptStabilizer()
+            operationCompleted.signal()
+        }
+
+        XCTAssertEqual(operationStarted.wait(timeout: .now() + 5), .success)
+        let wasBlockedBySessionLock = operationCompleted.wait(timeout: .now()) == .timedOut
+        sessionLock.unlock()
+
+        XCTAssertTrue(wasBlockedBySessionLock)
+        XCTAssertEqual(operationCompleted.wait(timeout: .now() + 5), .success)
+    }
+
     func testCancellationInvalidatesBeforeInsertionQueueBarrier() async {
         let state = makeLockedState()
         let insertionCoordinator = makeIdleInsertionCoordinator()

@@ -60,6 +60,12 @@ final class DictationLiveInsertionLifecycleCoordinator: @unchecked Sendable {
         transcriptUpdates.configure(generation: generationValue, stabilizer: stabilizer)
     }
 
+    func resetTranscriptStabilizer() {
+        synchronized {
+            transcriptUpdates.resetStabilizer()
+        }
+    }
+
     /// Invalidates transcript updates synchronously. The runtime calls this while holding
     /// its session lock so generation changes remain atomic with session-state transitions.
     @discardableResult

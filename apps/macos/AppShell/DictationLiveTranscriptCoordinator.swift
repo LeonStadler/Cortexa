@@ -59,21 +59,22 @@ final class DictationLiveTranscriptCoordinator: @unchecked Sendable {
             sessionState.recordPartialTranscript(sessionID: sessionID, text: partial.text) == .applied
         }) else { return }
 
-        let admissionSnapshot = synchronized { () -> DictationLiveTranscriptAdmissionSnapshot? in
+        let admission = synchronized { () -> (snapshot: DictationLiveTranscriptAdmissionSnapshot, partial: PartialTranscript)? in
             let current = sessionState.snapshot()
             guard current.sessionID == sessionID,
                   current.state.isRunning,
                   current.mode == .streamingInsert else { return nil }
-            return DictationLiveTranscriptAdmissionSnapshot(
+            let snapshot = DictationLiveTranscriptAdmissionSnapshot(
                 generation: operations.currentGeneration(),
                 speechActivityDetected: operations.speechActivityDetected(),
                 hasLockedTarget: operations.hasLockedTarget())
+            guard LiveTranscriptAdmissionPolicy.shouldAcceptPartial(
+                hasLockedTarget: snapshot.hasLockedTarget,
+                speechActivityDetected: snapshot.speechActivityDetected),
+                  let preparedPartial = transcriptUpdates.prepare(partial) else { return nil }
+            return (snapshot, preparedPartial)
         }
-        guard let admissionSnapshot,
-              LiveTranscriptAdmissionPolicy.shouldAcceptPartial(
-                hasLockedTarget: admissionSnapshot.hasLockedTarget,
-                speechActivityDetected: admissionSnapshot.speechActivityDetected),
-              let preparedPartial = transcriptUpdates.prepare(partial) else { return }
+        guard let (admissionSnapshot, preparedPartial) = admission else { return }
 
         insertionQueue.enqueue { [weak self] in
             guard let self else { return }

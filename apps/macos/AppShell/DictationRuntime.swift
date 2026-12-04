@@ -907,7 +907,7 @@ final class DictationRuntime: @unchecked Sendable {
                             publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
                     },
                     resetTranscriptStabilizer: { [weak self] in
-                        self?.liveTranscriptUpdateCoordinator.resetStabilizer()
+                        self?.liveInsertionLifecycleCoordinator.resetTranscriptStabilizer()
                     },
                     publishSessionActivity: { [weak self] active in self?.publishSessionActivity(active) },
                     scheduleRuntimeUnload: { [weak self] in self?.scheduleRuntimeUnloadIfNeeded() },
