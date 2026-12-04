@@ -33,6 +33,22 @@ public enum PCMJournalWriterError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
+enum PCMJournalSyncPoint: Equatable, Sendable {
+    case afterWrite
+    case finish
+}
+
+struct PCMJournalWriterFileOperationHooks: @unchecked Sendable {
+    let write: @Sendable (FileHandle, Data) throws -> Void
+    let synchronize: @Sendable (FileHandle, PCMJournalSyncPoint) throws -> Void
+    let close: @Sendable (FileHandle) throws -> Void
+
+    static let system = PCMJournalWriterFileOperationHooks(
+        write: { fileHandle, data in try fileHandle.write(contentsOf: data) },
+        synchronize: { fileHandle, _ in try fileHandle.synchronize() },
+        close: { fileHandle in try fileHandle.close() })
+}
+
 /// Journals normalized 16 kHz mono Float32 samples as little-endian bytes.
 ///
 /// `enqueue` performs a bounded copy and schedules all file I/O elsewhere. It is not a
@@ -46,6 +62,7 @@ public final class PCMJournalWriter: @unchecked Sendable {
 
     private let state: State
     private let fileHandle: FileHandle
+    private let fileOperationHooks: PCMJournalWriterFileOperationHooks
     private let writerQueue: DispatchQueue
     private let checkpointHandler: CheckpointHandler
     private let failureHandler: FailureHandler
@@ -54,10 +71,27 @@ public final class PCMJournalWriter: @unchecked Sendable {
     private var finishResult: Result<Void, Error>?
     private var finishContinuations: [CheckedContinuation<Void, Error>] = []
 
-    public init(
+    public convenience init(
         fileURL: URL,
         confirmedSampleOffset: Int64,
         maximumPendingSamples: Int,
+        checkpointHandler: @escaping CheckpointHandler,
+        failureHandler: @escaping FailureHandler
+    ) throws {
+        try self.init(
+            fileURL: fileURL,
+            confirmedSampleOffset: confirmedSampleOffset,
+            maximumPendingSamples: maximumPendingSamples,
+            fileOperationHooks: .system,
+            checkpointHandler: checkpointHandler,
+            failureHandler: failureHandler)
+    }
+
+    init(
+        fileURL: URL,
+        confirmedSampleOffset: Int64,
+        maximumPendingSamples: Int,
+        fileOperationHooks: PCMJournalWriterFileOperationHooks,
         checkpointHandler: @escaping CheckpointHandler,
         failureHandler: @escaping FailureHandler
     ) throws {
@@ -114,6 +148,7 @@ public final class PCMJournalWriter: @unchecked Sendable {
         }
 
         self.fileHandle = handle
+        self.fileOperationHooks = fileOperationHooks
         state = State(
             confirmedSampleOffset: confirmedSampleOffset,
             maximumPendingSamples: maximumPendingSamples)
@@ -177,14 +212,14 @@ public final class PCMJournalWriter: @unchecked Sendable {
             writerQueue.async { [self] in
                 var closeFailure: PCMJournalWriterError?
                 do {
-                    try fileHandle.synchronize()
+                    try fileOperationHooks.synchronize(fileHandle, .finish)
                 } catch {
                     closeFailure = PCMJournalWriterError.fileOperation(
                         operation: "finish sync",
                         message: error.localizedDescription)
                 }
                 do {
-                    try fileHandle.close()
+                    try fileOperationHooks.close(fileHandle)
                 } catch {
                     if closeFailure == nil {
                         closeFailure = PCMJournalWriterError.fileOperation(
@@ -223,8 +258,8 @@ public final class PCMJournalWriter: @unchecked Sendable {
         }
 
         do {
-            try fileHandle.write(contentsOf: bytes)
-            try fileHandle.synchronize()
+            try fileOperationHooks.write(fileHandle, bytes)
+            try fileOperationHooks.synchronize(fileHandle, .afterWrite)
             let checkpoint = PCMJournalCheckpoint(sampleOffset: nextOffset)
             do {
                 try checkpointHandler(checkpoint)

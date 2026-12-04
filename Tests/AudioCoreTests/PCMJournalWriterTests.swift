@@ -147,6 +147,99 @@ final class PCMJournalWriterTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fileURL), littleEndianData([0.5, -0.5]))
     }
 
+    func testPhysicalWriteFailurePreservesOnlyEarlierConfirmedCheckpointOnReopen() async throws {
+        let fileURL = try temporaryFileURL()
+        let callbacks = CallbackRecorder()
+        let writeCount = LockedCounter()
+        let writeFailure = PCMJournalWriterError.fileOperation(
+            operation: "write or sync",
+            message: "injected physical write failure")
+        let hooks = PCMJournalWriterFileOperationHooks(
+            write: { fileHandle, data in
+                if writeCount.increment() == 2 {
+                    try fileHandle.write(contentsOf: Data(data.prefix(4)))
+                    throw InjectedFileOperationError(message: "injected physical write failure")
+                }
+                try fileHandle.write(contentsOf: data)
+            },
+            synchronize: { fileHandle, _ in try fileHandle.synchronize() },
+            close: { fileHandle in try fileHandle.close() })
+        let writer = try PCMJournalWriter(
+            fileURL: fileURL,
+            confirmedSampleOffset: 0,
+            maximumPendingSamples: 16_000,
+            fileOperationHooks: hooks,
+            checkpointHandler: { callbacks.record($0) },
+            failureHandler: { callbacks.record($0) })
+
+        try writer.enqueue(samples: [0.25, -0.5])
+        try writer.enqueue(samples: [0.75, -1])
+        do {
+            try await writer.finish()
+            XCTFail("Finish must report the physical write failure.")
+        } catch {
+            XCTAssertEqual(error as? PCMJournalWriterError, writeFailure)
+        }
+
+        XCTAssertEqual(callbacks.checkpoints, [PCMJournalCheckpoint(sampleOffset: 2)])
+        XCTAssertEqual(callbacks.failures, [writeFailure])
+
+        let reopened = try PCMJournalWriter(
+            fileURL: fileURL,
+            confirmedSampleOffset: 2,
+            maximumPendingSamples: 16_000,
+            checkpointHandler: { _ in },
+            failureHandler: { _ in })
+        try await reopened.finish()
+
+        XCTAssertEqual(try Data(contentsOf: fileURL), littleEndianData([0.25, -0.5]))
+    }
+
+    func testFinishSynchronizeFailureIsReportedAndConfirmedCheckpointSurvivesReopen() async throws {
+        let fileURL = try temporaryFileURL()
+        let callbacks = CallbackRecorder()
+        let syncFailure = PCMJournalWriterError.fileOperation(
+            operation: "finish sync",
+            message: "injected finish synchronize failure")
+        let hooks = PCMJournalWriterFileOperationHooks(
+            write: { fileHandle, data in try fileHandle.write(contentsOf: data) },
+            synchronize: { fileHandle, syncPoint in
+                if syncPoint == .finish {
+                    throw InjectedFileOperationError(message: "injected finish synchronize failure")
+                }
+                try fileHandle.synchronize()
+            },
+            close: { fileHandle in try fileHandle.close() })
+        let writer = try PCMJournalWriter(
+            fileURL: fileURL,
+            confirmedSampleOffset: 0,
+            maximumPendingSamples: 16_000,
+            fileOperationHooks: hooks,
+            checkpointHandler: { callbacks.record($0) },
+            failureHandler: { callbacks.record($0) })
+
+        try writer.enqueue(samples: [0.25, -0.5])
+        do {
+            try await writer.finish()
+            XCTFail("Finish must report the final synchronize failure.")
+        } catch {
+            XCTAssertEqual(error as? PCMJournalWriterError, syncFailure)
+        }
+
+        XCTAssertEqual(callbacks.checkpoints, [PCMJournalCheckpoint(sampleOffset: 2)])
+        XCTAssertEqual(callbacks.failures, [syncFailure])
+
+        let reopened = try PCMJournalWriter(
+            fileURL: fileURL,
+            confirmedSampleOffset: 2,
+            maximumPendingSamples: 16_000,
+            checkpointHandler: { _ in },
+            failureHandler: { _ in })
+        try await reopened.finish()
+
+        XCTAssertEqual(try Data(contentsOf: fileURL), littleEndianData([0.25, -0.5]))
+    }
+
     func testOverflowIsReturnedAndCheckpointFailureCannotConfirmAudio() async throws {
         let overflowURL = try temporaryFileURL()
         let overflowWriter = try PCMJournalWriter(
@@ -374,4 +467,10 @@ private enum CheckpointError: Error, LocalizedError {
     var errorDescription: String? {
         "Checkpoint persistence failed."
     }
+}
+
+private struct InjectedFileOperationError: Error, LocalizedError, Sendable {
+    let message: String
+
+    var errorDescription: String? { message }
 }
