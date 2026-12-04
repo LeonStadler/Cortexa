@@ -668,6 +668,20 @@ final class MacAppState: ObservableObject {
             self?.appendDiagnostic(line)
         }
     )
+    lazy var speechModelRemovalActionCoordinator = SpeechModelRemovalActionCoordinator(
+        operations: SpeechModelRemovalActionOperations(
+            begin: { [unowned self] modelID in
+                try self.dictationRuntime.beginModelRemoval(modelID: modelID)
+            },
+            end: { [unowned self] lease in
+                self.dictationRuntime.endModelRemoval(lease)
+            },
+            remove: { [unowned self] descriptor in
+                await self.speechModelController.removeVoiceModel(descriptor)
+            },
+            appendDiagnostic: { [unowned self] message in
+                self.appendDiagnostic(message)
+            }))
     private var dockPolicySettingsReopenWorkItem: DispatchWorkItem?
     var checkForUpdatesHandler: (() -> Void)?
     var openSettingsHandler: (() -> Void)?
