@@ -359,6 +359,29 @@ final class DictationRuntimeServicesTests: XCTestCase {
         XCTAssertFalse(service.isFocusedElement(expected, currentFocusedElement: nil))
     }
 
+    func testPartialKeyboardInsertionNeverFallsBackToPastingTheWholeTranscript() {
+        let service = StreamingTextInsertionService()
+        var focusStates = [true, false, true]
+        var postedChunks = 0
+
+        func focusedTargetIsCurrent() -> Bool {
+            guard !focusStates.isEmpty else { return true }
+            return focusStates.removeFirst()
+        }
+
+        XCTAssertThrowsError(
+            try service.postKeyboardTextChunks(
+                Array(String(repeating: "x", count: 96).utf16),
+                isTargetFocused: focusedTargetIsCurrent,
+                postChunk: { _ in postedChunks += 1 }
+            )) { error in
+                XCTAssertFalse(service.mayAttemptPasteFallback(after: error))
+            }
+
+        XCTAssertEqual(postedChunks, 1)
+        XCTAssertTrue(focusedTargetIsCurrent(), "Focus returned before the fallback decision.")
+    }
+
     func testResolveAvailableTextTargetDoesNotReuseAnOldTargetWhenFocusIsUnavailable() {
         let service = FocusedTextTargetService()
         let staleTarget = LockedTextTarget(

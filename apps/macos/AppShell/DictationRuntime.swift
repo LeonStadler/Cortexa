@@ -684,6 +684,9 @@ final class DictationRuntime: @unchecked Sendable {
     private var liveInsertionLifecycleCoordinator: DictationLiveInsertionLifecycleCoordinator {
         liveInsertionLifecycleCoordinatorStore.value {
             DictationLiveInsertionLifecycleCoordinator(
+                sessionLock: sessionLock,
+                sessionState: sessionState,
+                liveTextDeliveryCoordinator: liveTextDeliveryCoordinator,
                 transcriptUpdates: liveTranscriptUpdateCoordinator)
         }
     }
@@ -1232,10 +1235,11 @@ final class DictationRuntime: @unchecked Sendable {
                 pollNanoseconds: DictationTextDeliveryAdapter.pendingInsertionPollNanoseconds,
                 operations: DictationPendingTargetRetryOperations(
                     currentWaitingStreamingSessionID: { [weak self] in
-                        self?.currentWaitingStreamingTargetSessionID()
+                        self?.liveInsertionLifecycleCoordinator.currentWaitingStreamingSessionID()
                     },
                     isWaitingStreamingSessionCurrent: { [weak self] sessionID in
-                        self?.isWaitingStreamingTargetSessionCurrent(sessionID) ?? false
+                        self?.liveInsertionLifecycleCoordinator
+                            .isWaitingStreamingSessionCurrent(sessionID) ?? false
                     },
                     makeLiveTextDeliveryOperations: { [weak self] in
                         self?.makeLiveTextDeliveryOperations()
@@ -1263,7 +1267,7 @@ final class DictationRuntime: @unchecked Sendable {
                 resilienceCoordinator: liveAIResilienceCoordinator,
                 now: { Date() },
                 isGenerationCurrent: { [weak self] generation in
-                    self?.isLiveInsertionGenerationCurrent(generation) ?? false
+                    self?.liveInsertionLifecycleCoordinator.isGenerationCurrent(generation) ?? false
                 },
                 inputProvider: { [weak self] generation in
                     guard let self else { return nil }
@@ -1306,7 +1310,7 @@ final class DictationRuntime: @unchecked Sendable {
                 },
                 deliver: { [weak self] result in
                     guard let self,
-                          self.isLiveInsertionGenerationCurrent(result.generation)
+                          self.liveInsertionLifecycleCoordinator.isGenerationCurrent(result.generation)
                     else { return }
                     await self.enqueueLivePatchInsertion(result)
                 })
@@ -1703,30 +1707,6 @@ final class DictationRuntime: @unchecked Sendable {
         await textDeliveryAdapter.deliverFinalText(finalText)
     }
 
-    private func currentWaitingStreamingTargetSessionID() -> UUID? {
-        withSessionLock {
-            let session = sessionState.snapshot()
-            guard isRunning(state: session.state),
-                  liveTextDeliveryCoordinator.state.isWaitingForTarget,
-                  session.mode == .streamingInsert,
-                  let sessionID = session.sessionID
-            else {
-                return nil
-            }
-            return sessionID
-        }
-    }
-
-    private func isWaitingStreamingTargetSessionCurrent(_ sessionID: UUID) -> Bool {
-        withSessionLock {
-            let session = sessionState.snapshot()
-            return session.sessionID == sessionID
-                && isRunning(state: session.state)
-                && session.mode == .streamingInsert
-                && liveTextDeliveryCoordinator.state.isWaitingForTarget
-        }
-    }
-
     private func startAudioCapture(sessionID: UUID) throws {
         try audioIngestionCoordinator.start(sessionID: sessionID)
         publishDebug("audio.capture.started sampleRate=16000 channels=1")
@@ -1874,12 +1854,6 @@ final class DictationRuntime: @unchecked Sendable {
 
     private func waitForProcessingQueue() async {
         await audioProcessingQueue.waitUntilIdle()
-    }
-
-    private func isLiveInsertionGenerationCurrent(_ generation: UInt64) -> Bool {
-        withSessionLock {
-            liveInsertionLifecycleCoordinator.currentGeneration == generation
-        }
     }
 
     private func invalidateLiveInsertionTasks() {

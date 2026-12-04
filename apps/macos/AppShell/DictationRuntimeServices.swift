@@ -29,6 +29,12 @@ internal struct FinalInsertionMetrics {
     let autoSent: Bool
 }
 
+private struct PartialKeyboardInsertionError: LocalizedError {
+    let underlying: Error
+
+    var errorDescription: String? { underlying.localizedDescription }
+}
+
 internal struct RuntimePermissionService {
     func requestMicrophonePermission() async -> Bool {
         #if os(macOS)
@@ -452,6 +458,7 @@ internal struct StreamingTextInsertionService {
                 try simulateKeyboardInsertion(text, into: lockedTarget)
                 insertion = ("simulatedKeypresses", false)
             } catch {
+                guard mayAttemptPasteFallback(after: error) else { throw error }
                 if allowFallbackPaste {
                     let clipboardRestored = try pasteIntoFallbackTarget(
                         lockedTarget,
@@ -504,35 +511,56 @@ internal struct StreamingTextInsertionService {
             throw DictationRuntimeError.focusedElementUnavailable
         }
 
-        let unicodeValues = Array(text.utf16)
-        guard !unicodeValues.isEmpty else { return }
+        try postKeyboardTextChunks(
+            Array(text.utf16),
+            isTargetFocused: { isFocusedElement(target.element) },
+            postChunk: { chunk in
+                guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
+                else {
+                    throw DictationRuntimeError.focusedElementUnavailable
+                }
+                chunk.withUnsafeBufferPointer { buffer in
+                    if let baseAddress = buffer.baseAddress {
+                        down.keyboardSetUnicodeString(
+                            stringLength: buffer.count, unicodeString: baseAddress)
+                    }
+                }
+                down.post(tap: .cghidEventTap)
 
+                guard let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+                else {
+                    throw DictationRuntimeError.focusedElementUnavailable
+                }
+                up.post(tap: .cghidEventTap)
+            })
+    }
+
+    func postKeyboardTextChunks(
+        _ unicodeValues: [UInt16],
+        isTargetFocused: () -> Bool,
+        postChunk: ([UInt16]) throws -> Void
+    ) throws {
+        var mayHavePostedText = false
         let chunkSize = 48
         for chunkStart in stride(from: 0, to: unicodeValues.count, by: chunkSize) {
-            guard isFocusedElement(target.element) else {
-                throw DictationRuntimeError.unsafePasteFallback
+            guard isTargetFocused() else {
+                let focusError = DictationRuntimeError.unsafePasteFallback
+                if mayHavePostedText { throw PartialKeyboardInsertionError(underlying: focusError) }
+                throw focusError
             }
             let chunkEnd = min(chunkStart + chunkSize, unicodeValues.count)
             let chunk = Array(unicodeValues[chunkStart..<chunkEnd])
-
-            guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
-            else {
-                throw DictationRuntimeError.focusedElementUnavailable
+            mayHavePostedText = true
+            do {
+                try postChunk(chunk)
+            } catch {
+                throw PartialKeyboardInsertionError(underlying: error)
             }
-            chunk.withUnsafeBufferPointer { buffer in
-                if let baseAddress = buffer.baseAddress {
-                    down.keyboardSetUnicodeString(
-                        stringLength: buffer.count, unicodeString: baseAddress)
-                }
-            }
-            down.post(tap: .cghidEventTap)
-
-            guard let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
-            else {
-                throw DictationRuntimeError.focusedElementUnavailable
-            }
-            up.post(tap: .cghidEventTap)
         }
+    }
+
+    func mayAttemptPasteFallback(after error: Error) -> Bool {
+        !(error is PartialKeyboardInsertionError)
     }
 
     func sendReturnKey(for target: LockedTextTarget) throws {

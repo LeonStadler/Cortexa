@@ -8,8 +8,7 @@ final class DictationLiveInsertionLifecycleCoordinatorTests: XCTestCase {
     func testGenerationAdvancesMonotonicallyAndSynchronouslyInvalidatesTranscriptUpdates() throws {
         let sessionLock = NSLock()
         let transcriptUpdates = LiveTranscriptUpdateCoordinator()
-        let lifecycle = DictationLiveInsertionLifecycleCoordinator(
-            transcriptUpdates: transcriptUpdates)
+        let lifecycle = makeLifecycle(sessionLock: sessionLock, transcriptUpdates: transcriptUpdates)
         sessionLock.lock()
         defer { sessionLock.unlock() }
         lifecycle.configureTranscriptUpdates(
@@ -36,10 +35,45 @@ final class DictationLiveInsertionLifecycleCoordinatorTests: XCTestCase {
         XCTAssertEqual(lifecycle.currentGeneration, secondInvalidation)
     }
 
+    func testWaitingTargetAdmissionRequiresTheCurrentStreamingSession() {
+        let sessionLock = NSLock()
+        let sessionState = DictationSessionOwner()
+        let delivery = LiveTextDeliveryCoordinator(
+            insertionService: StreamingTextInsertionService())
+        let lifecycle = makeLifecycle(
+            sessionLock: sessionLock,
+            sessionState: sessionState,
+            delivery: delivery,
+            transcriptUpdates: LiveTranscriptUpdateCoordinator())
+        let sessionID = UUID()
+
+        XCTAssertTrue(lifecycle.isGenerationCurrent(0))
+
+        XCTAssertEqual(
+            sessionState.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert)),
+            .applied)
+        XCTAssertEqual(sessionState.handle(.recordingStarted(sessionID: sessionID)), .applied)
+        delivery.begin(target: nil)
+
+        XCTAssertEqual(lifecycle.currentWaitingStreamingSessionID(), sessionID)
+        XCTAssertTrue(lifecycle.isWaitingStreamingSessionCurrent(sessionID))
+        XCTAssertFalse(lifecycle.isWaitingStreamingSessionCurrent(UUID()))
+
+        delivery.setWaitingForTarget(false)
+        XCTAssertNil(lifecycle.currentWaitingStreamingSessionID())
+        XCTAssertFalse(lifecycle.isWaitingStreamingSessionCurrent(sessionID))
+
+        sessionState.reset()
+        XCTAssertEqual(
+            sessionState.handle(.startRequested(sessionID: UUID(), mode: .finalizeInsert)),
+            .applied)
+        delivery.begin(target: nil)
+        XCTAssertNil(lifecycle.currentWaitingStreamingSessionID())
+        XCTAssertTrue(lifecycle.isGenerationCurrent(0))
+    }
+
     func testCancellationInvalidatesBeforeInsertionQueueBarrier() async {
-        let state = LockedLiveInsertionLifecycleState(
-            coordinator: DictationLiveInsertionLifecycleCoordinator(
-                transcriptUpdates: LiveTranscriptUpdateCoordinator()))
+        let state = makeLockedState()
         let insertionCoordinator = makeIdleInsertionCoordinator()
         let taskHolder = LiveInsertionLifecycleTaskHolder()
         let lifecycle = state.coordinator
@@ -87,9 +121,7 @@ final class DictationLiveInsertionLifecycleCoordinatorTests: XCTestCase {
     }
 
     func testCleanupResetsAndInvalidatesUnderSessionLockBeforeActorNotification() async {
-        let state = LockedLiveInsertionLifecycleState(
-            coordinator: DictationLiveInsertionLifecycleCoordinator(
-                transcriptUpdates: LiveTranscriptUpdateCoordinator()))
+        let state = makeLockedState()
         let insertionCoordinator = makeIdleInsertionCoordinator()
         let taskHolder = LiveInsertionLifecycleTaskHolder()
         let lifecycle = state.coordinator
@@ -135,8 +167,8 @@ final class DictationLiveInsertionLifecycleCoordinatorTests: XCTestCase {
     }
 
     func testActorNotificationHandoffCancelsOldGenerationAndAllowsNewGeneration() async {
-        let lifecycle = DictationLiveInsertionLifecycleCoordinator(
-            transcriptUpdates: LiveTranscriptUpdateCoordinator())
+        let sessionLock = NSLock()
+        let lifecycle = makeLifecycle(sessionLock: sessionLock)
         let oldProcessingStarted = LiveInsertionLifecycleLatch()
         let oldProcessingCancelled = LiveInsertionLifecycleLatch()
         let delivered = LiveInsertionLifecycleResults()
@@ -163,7 +195,6 @@ final class DictationLiveInsertionLifecycleCoordinatorTests: XCTestCase {
             text: "alte Session"))
         await oldProcessingStarted.wait()
 
-        let sessionLock = NSLock()
         let newGeneration = sessionLock.withLock {
             lifecycle.invalidateTranscriptUpdates()
         }
@@ -211,43 +242,83 @@ final class DictationLiveInsertionLifecycleCoordinatorTests: XCTestCase {
             },
             deliver: { _ in })
     }
+
+    private func makeLifecycle(
+        sessionLock: NSLock,
+        sessionState: DictationSessionOwner,
+        delivery: LiveTextDeliveryCoordinator,
+        transcriptUpdates: LiveTranscriptUpdateCoordinator
+    ) -> DictationLiveInsertionLifecycleCoordinator {
+        DictationLiveInsertionLifecycleCoordinator(
+            sessionLock: sessionLock,
+            sessionState: sessionState,
+            liveTextDeliveryCoordinator: delivery,
+            transcriptUpdates: transcriptUpdates)
+    }
+
+    private func makeLifecycle(
+        sessionLock: NSLock,
+        transcriptUpdates: LiveTranscriptUpdateCoordinator
+    ) -> DictationLiveInsertionLifecycleCoordinator {
+        makeLifecycle(
+            sessionLock: sessionLock,
+            sessionState: DictationSessionOwner(),
+            delivery: LiveTextDeliveryCoordinator(
+                insertionService: StreamingTextInsertionService()),
+            transcriptUpdates: transcriptUpdates)
+    }
+
+    private func makeLifecycle(sessionLock: NSLock) -> DictationLiveInsertionLifecycleCoordinator {
+        makeLifecycle(
+            sessionLock: sessionLock,
+            transcriptUpdates: LiveTranscriptUpdateCoordinator())
+    }
+
+    private func makeLockedState() -> LockedLiveInsertionLifecycleState {
+        let sessionLock = NSLock()
+        return LockedLiveInsertionLifecycleState(
+            coordinator: makeLifecycle(sessionLock: sessionLock),
+            sessionLock: sessionLock)
+    }
 }
 
 private final class LockedLiveInsertionLifecycleState: @unchecked Sendable {
     let coordinator: DictationLiveInsertionLifecycleCoordinator
+    private let sessionLock: NSLock
     private let lock = NSLock()
     private var recordedEvents: [String] = []
 
-    init(coordinator: DictationLiveInsertionLifecycleCoordinator) {
+    init(coordinator: DictationLiveInsertionLifecycleCoordinator, sessionLock: NSLock) {
         self.coordinator = coordinator
+        self.sessionLock = sessionLock
     }
 
     func invalidate(eventPrefix: String) -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
         let generation = coordinator.invalidateTranscriptUpdates()
-        recordedEvents.append("\(eventPrefix)\(generation)")
+        record("\(eventPrefix)\(generation)")
         return generation
     }
 
     func resetAndInvalidate() -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        recordedEvents.append("session-reset")
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        record("session-reset")
         let generation = coordinator.invalidateTranscriptUpdates()
-        recordedEvents.append("transcript-invalidate-\(generation)")
+        record("transcript-invalidate-\(generation)")
         return generation
     }
 
     func currentGeneration() -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
         return coordinator.currentGeneration
     }
 
     func canAcquireSessionLock() -> Bool {
-        guard lock.try() else { return false }
-        lock.unlock()
+        guard sessionLock.try() else { return false }
+        sessionLock.unlock()
         return true
     }
 
