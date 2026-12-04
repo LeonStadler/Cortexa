@@ -90,6 +90,14 @@ final class DictationSessionOwner: @unchecked Sendable {
             forSessionID: sessionID)
     }
 
+    func recordPartialTranscript(sessionID: UUID, text: String) -> SessionEventDisposition {
+        synchronizedState.handle(.partialSegment(sessionID: sessionID, text: text), forSessionID: sessionID)
+    }
+
+    func recordFinalTranscript(sessionID: UUID, text: String) -> SessionEventDisposition {
+        synchronizedState.handle(.finalSegment(sessionID: sessionID, text: text), forSessionID: sessionID)
+    }
+
     func acceptsStartTask(sessionID: UUID) -> Bool {
         synchronizedState.acceptsStartTask(sessionID: sessionID)
     }

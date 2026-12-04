@@ -83,6 +83,23 @@ final class DictationSessionOwnerTests: XCTestCase {
         XCTAssertEqual(owner.snapshot().targetBindingID, bindingID)
     }
 
+    func testSessionOwnerRecordsSessionBoundPartialAndFinalTranscripts() {
+        let owner = DictationSessionOwner()
+        let sessionID = UUID()
+
+        XCTAssertEqual(owner.requestStart(sessionID: sessionID, mode: .streamingInsert), .applied)
+        XCTAssertEqual(owner.markRecordingStarted(sessionID: sessionID), .applied)
+        XCTAssertEqual(owner.recordAudioChunk(sessionID: sessionID), .applied)
+        XCTAssertEqual(owner.recordPartialTranscript(sessionID: UUID(), text: "stale"), .ignoredStaleSession)
+        XCTAssertEqual(owner.recordPartialTranscript(sessionID: sessionID, text: "partial"), .applied)
+        XCTAssertEqual(owner.snapshot().uncommittedTail, "partial")
+        XCTAssertEqual(owner.requestStop(sessionID: sessionID), .applied)
+        XCTAssertEqual(owner.recordFinalTranscript(sessionID: UUID(), text: "stale"), .ignoredStaleSession)
+        XCTAssertEqual(owner.recordFinalTranscript(sessionID: sessionID, text: "final"), .applied)
+        XCTAssertEqual(owner.snapshot().state, .inserting)
+        XCTAssertEqual(owner.snapshot().uncommittedTail, "final")
+    }
+
     func testStopTransitionIsSessionBoundAndRejectsDuplicateStop() {
         let owner = DictationSessionOwner()
         let sessionID = UUID()

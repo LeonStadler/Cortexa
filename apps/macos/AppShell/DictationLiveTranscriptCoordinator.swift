@@ -56,9 +56,7 @@ final class DictationLiveTranscriptCoordinator: @unchecked Sendable {
               initialSnapshot.mode == .streamingInsert
         else { return }
         guard synchronized({
-            sessionState.handle(
-                .partialSegment(sessionID: sessionID, text: partial.text),
-                forSessionID: sessionID) == .applied
+            sessionState.recordPartialTranscript(sessionID: sessionID, text: partial.text) == .applied
         }) else { return }
 
         let admissionSnapshot = synchronized { () -> DictationLiveTranscriptAdmissionSnapshot? in

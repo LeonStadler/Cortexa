@@ -17,8 +17,6 @@ struct DictationFinalizationSessionAdapter: DictationFinalizationSession {
     }
 
     func applyFinalText(_ text: String, sessionID: UUID) -> Bool {
-        sessionState.handle(
-            .finalSegment(sessionID: sessionID, text: text),
-            forSessionID: sessionID) == .applied
+        sessionState.recordFinalTranscript(sessionID: sessionID, text: text) == .applied
     }
 }
