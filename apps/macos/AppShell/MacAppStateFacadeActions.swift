@@ -5,13 +5,10 @@ import AppKit
 extension MacAppState {
     func bindUpdater(_ updaterController: SparkleUpdaterController) {
         lifecyclePolicyFacade.bindUpdater(updaterController)
-        updaterConfigured = updaterController.isConfigured
-        updaterStatusText = updaterController.statusText
-        updaterFeedURLText = updaterController.feedURLDescription
+        observeUpdaterStatus(updaterController)
         syncAutomaticUpdateChecks()
-        checkForUpdatesHandler = { [weak self, weak updaterController] in
+        checkForUpdatesHandler = { [weak updaterController] in
             updaterController?.checkForUpdates()
-            self?.updaterStatusText = updaterController?.statusText ?? "Updater nicht verfügbar"
         }
     }
 

@@ -87,6 +87,12 @@ final class MacAppStateLifecyclePolicyFacade {
     }
 
     func updaterStateSnapshot() -> (configured: Bool, feedURLText: String, statusText: String) {
+        if let updaterController {
+            return (
+                configured: updaterController.isConfigured,
+                feedURLText: updaterController.feedURLDescription,
+                statusText: updaterController.statusText)
+        }
         let configured = appConfiguration.isUpdaterConfigured
         let feedURLText = appConfiguration.sparkleFeedURL?.absoluteString ?? ""
         let statusText = configured ? "Updater konfiguriert" : "Updater nicht konfiguriert"
@@ -125,10 +131,4 @@ extension MacAppState {
         lifecyclePolicyFacade.syncAutomaticUpdateChecks(automaticallyCheckForUpdates)
     }
 
-    func updateUpdaterState() {
-        let snapshot = lifecyclePolicyFacade.updaterStateSnapshot()
-        updaterConfigured = snapshot.configured
-        updaterFeedURLText = snapshot.feedURLText
-        updaterStatusText = snapshot.statusText
-    }
 }

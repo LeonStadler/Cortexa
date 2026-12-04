@@ -22,7 +22,6 @@ final class AppStartupCoordinatorTests: XCTestCase {
             "diagnostic",
             "capabilities",
             "ai:initial-load",
-            "updater",
             "duration:fiveMinutes",
             "prepare-runtime",
             "prepare-model-if-available",
@@ -198,8 +197,7 @@ final class AppStartupCoordinatorTests: XCTestCase {
                 if let recoveryPause { await recoveryPause.wait() }
             },
             updateCapabilitySummary: { recorder.record("capabilities") },
-            rebuildAIProcessingStack: { recorder.record("ai:\($0)") },
-            updateUpdaterState: { recorder.record("updater") })
+            rebuildAIProcessingStack: { recorder.record("ai:\($0)") })
         let runtime = AppStartupRuntimeOperations(
             setVoiceModelActiveDuration: { recorder.record("duration:\($0.rawValue)") },
             prepareRuntime: { recorder.record("prepare-runtime") },

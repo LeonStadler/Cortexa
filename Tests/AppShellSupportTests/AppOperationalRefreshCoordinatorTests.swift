@@ -17,7 +17,7 @@ final class AppOperationalRefreshCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(events.values, [
             "hotkey:true", "capabilities", "ai:app-active", "permissions:app-active",
-            "prepare-if-available", "updater", "audit:lifecycle.refresh reason=app-active"
+            "prepare-if-available", "audit:lifecycle.refresh reason=app-active"
         ])
     }
 
@@ -56,7 +56,7 @@ final class AppOperationalRefreshCoordinatorTests: XCTestCase {
             )
             XCTAssertEqual(events.values, [
                 "hotkey:true", "capabilities", "ai:app-active", "permissions:app-active",
-                "updater", "audit:lifecycle.refresh reason=app-active"
+                "audit:lifecycle.refresh reason=app-active"
             ])
         }
     }
@@ -69,7 +69,6 @@ final class AppOperationalRefreshCoordinatorTests: XCTestCase {
             refreshPermissionsAfterExternalEvent: { events.values.append("permissions:\($0)") },
             prepareRuntime: { events.values.append("prepare") },
             prepareRuntimeIfModelAvailable: { events.values.append("prepare-if-available") },
-            updateUpdaterState: { events.values.append("updater") },
             appendAudit: { events.values.append("audit:\($0)") }
         )
     }

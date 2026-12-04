@@ -223,7 +223,7 @@ final class DictationRuntime: @unchecked Sendable {
                         _ = self?.aiProcessingServiceSessionStore.endSession(id: sessionID)
                     },
                     applyStartRequested: { [weak self] sessionID, mode in
-                        self?.sessionState.handle(.startRequested(sessionID: sessionID, mode: mode))
+                        self?.sessionState.requestStart(sessionID: sessionID, mode: mode)
                             ?? .ignoredStaleSession
                     },
                     beginSessionStatus: { [weak self] sessionID in
@@ -720,11 +720,10 @@ final class DictationRuntime: @unchecked Sendable {
                                 context.snippetMatcher.applyToFinal(text, locale: locale)
                             },
                             applyStableCommit: { stable in
-                                self.sessionState.handle(
-                                    .stableCommit(
-                                        sessionID: sessionID,
-                                        committedPrefix: stable.committedPrefix,
-                                        tail: stable.tail)) == .applied
+                                self.sessionState.commitStableTranscript(
+                                    sessionID: sessionID,
+                                    committedPrefix: stable.committedPrefix,
+                                    tail: stable.tail) == .applied
                             })
                     },
                     submitRequest: { [weak self] request in
@@ -1596,10 +1595,7 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func markRecordingStarted(sessionID: UUID) -> Bool {
-        withSessionLock {
-            guard sessionState.snapshot().sessionID == sessionID else { return false }
-            return sessionState.handle(.recordingStarted(sessionID: sessionID)) == .applied
-        }
+        sessionState.markRecordingStarted(sessionID: sessionID) == .applied
     }
 
     private func publishRecordingStarted(attempt: EffectiveDictationAttempt) {

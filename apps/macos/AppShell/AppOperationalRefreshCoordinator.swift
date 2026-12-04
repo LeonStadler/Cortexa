@@ -9,7 +9,6 @@ final class AppOperationalRefreshCoordinator {
     private let refreshPermissionsAfterExternalEvent: (String) -> Void
     private let prepareRuntime: () -> Void
     private let prepareRuntimeIfModelAvailable: () -> Void
-    private let updateUpdaterState: () -> Void
     private let appendAudit: (String) -> Void
 
     init(
@@ -19,7 +18,6 @@ final class AppOperationalRefreshCoordinator {
         refreshPermissionsAfterExternalEvent: @escaping (String) -> Void,
         prepareRuntime: @escaping () -> Void,
         prepareRuntimeIfModelAvailable: @escaping () -> Void,
-        updateUpdaterState: @escaping () -> Void,
         appendAudit: @escaping (String) -> Void
     ) {
         self.registerSelectedHotkey = registerSelectedHotkey
@@ -28,7 +26,6 @@ final class AppOperationalRefreshCoordinator {
         self.refreshPermissionsAfterExternalEvent = refreshPermissionsAfterExternalEvent
         self.prepareRuntime = prepareRuntime
         self.prepareRuntimeIfModelAvailable = prepareRuntimeIfModelAvailable
-        self.updateUpdaterState = updateUpdaterState
         self.appendAudit = appendAudit
     }
 
@@ -48,7 +45,6 @@ final class AppOperationalRefreshCoordinator {
                 prepareRuntime()
             }
         }
-        updateUpdaterState()
         appendAudit("lifecycle.refresh reason=\(reason)")
     }
 }

@@ -24,7 +24,6 @@ struct AppStartupDataOperations {
     let refreshRecoverableDictations: () async -> Void
     let updateCapabilitySummary: () -> Void
     let rebuildAIProcessingStack: (String) -> Void
-    let updateUpdaterState: () -> Void
 }
 
 @MainActor
@@ -71,7 +70,6 @@ final class AppStartupCoordinator {
 
         operations.data.updateCapabilitySummary()
         operations.data.rebuildAIProcessingStack("initial-load")
-        operations.data.updateUpdaterState()
         operations.runtime.setVoiceModelActiveDuration(configuration.voiceModelActiveDuration)
 
         if SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: configuration.selectedModelRuntime) {

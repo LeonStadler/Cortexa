@@ -289,9 +289,15 @@ final class MacAppState: ObservableObject {
         permissionCoordinator.accessibilityPermissionStatus
     }
 
-    @Published var updaterStatusText: String = "Updater wird initialisiert..."
-    @Published var updaterConfigured: Bool = false
-    @Published var updaterFeedURLText: String = ""
+    var updaterStatusText: String {
+        lifecyclePolicyFacade.updaterStateSnapshot().statusText
+    }
+    var updaterConfigured: Bool {
+        lifecyclePolicyFacade.updaterStateSnapshot().configured
+    }
+    var updaterFeedURLText: String {
+        lifecyclePolicyFacade.updaterStateSnapshot().feedURLText
+    }
     var isSessionActive: Bool {
         dictationStatusProjectionController.isSessionActive
     }
@@ -426,9 +432,6 @@ final class MacAppState: ObservableObject {
         },
         prepareRuntimeIfModelAvailable: { [weak self] in
             self?.dictationRuntime.prepareRuntimeIfModelAvailable()
-        },
-        updateUpdaterState: { [weak self] in
-            self?.updateUpdaterState()
         },
         appendAudit: { [weak self] entry in
             self?.appendAudit(entry)
@@ -931,8 +934,7 @@ final class MacAppState: ObservableObject {
                     loadHistory: { await self.transcriptHistoryController.loadHistory() },
                     refreshRecoverableDictations: { await self.refreshRecoverableDictations() },
                     updateCapabilitySummary: { self.updateCapabilitySummary() },
-                    rebuildAIProcessingStack: { self.rebuildAIProcessingStack(reason: $0) },
-                    updateUpdaterState: { self.updateUpdaterState() }),
+                    rebuildAIProcessingStack: { self.rebuildAIProcessingStack(reason: $0) }),
                 runtime: AppStartupRuntimeOperations(
                     setVoiceModelActiveDuration: {
                         self.dictationRuntime.setVoiceModelActiveDuration($0)
@@ -984,6 +986,10 @@ final class MacAppState: ObservableObject {
 
     private func observeAIProcessingSettingsController() {
         appShellObservationBridge.observe(aiProcessingSettingsController.objectWillChange)
+    }
+
+    func observeUpdaterStatus(_ updaterController: SparkleUpdaterController) {
+        appShellObservationBridge.observe(updaterController.objectWillChange)
     }
 
     deinit {
