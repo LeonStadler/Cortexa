@@ -63,7 +63,7 @@ final class DictationLiveInsertionLifecycleCoordinatorTests: XCTestCase {
         XCTAssertNil(lifecycle.currentWaitingStreamingSessionID())
         XCTAssertFalse(lifecycle.isWaitingStreamingSessionCurrent(sessionID))
 
-        sessionState.reset()
+        XCTAssertTrue(sessionState.reset(sessionID: sessionID))
         XCTAssertEqual(
             sessionState.handle(.startRequested(sessionID: UUID(), mode: .finalizeInsert)),
             .applied)

@@ -882,9 +882,7 @@ final class DictationRuntime: @unchecked Sendable {
                     resetSessionState: { [weak self] sessionID in
                         guard let self else { return nil }
                         return self.withSessionLock {
-                            guard self.sessionState.snapshot().sessionID == sessionID else { return nil }
-                            self.sessionState.reset()
-                            _ = self.sessionState.clear(sessionID: sessionID)
+                            guard self.sessionState.reset(sessionID: sessionID) else { return nil }
                             self.liveTextDeliveryCoordinator.reset()
                             let generation = self.liveInsertionLifecycleCoordinator
                                 .invalidateTranscriptUpdates()

@@ -82,8 +82,15 @@ final class DictationSessionOwner: @unchecked Sendable {
         synchronizedState.saveBeforeTerminationDecision()
     }
 
-    /// Reset deliberately leaves abort admission reserved until the lifecycle owner releases it.
-    func reset() { synchronizedState.reset() }
+    /// Atomically clears the current session state and matching attempt context. A stale session
+    /// ID has no effect; any abort reservation remains owned until explicitly released.
+    @discardableResult
+    func reset(sessionID: UUID) -> Bool {
+        synchronizedState.reset(sessionID: sessionID) { _ in
+            guard context?.matches(sessionID: sessionID) == true else { return }
+            context = nil
+        }
+    }
 
     var activeAttempt: EffectiveDictationAttempt? {
         synchronizedState.withCurrentSnapshot { snapshot in
@@ -109,12 +116,4 @@ final class DictationSessionOwner: @unchecked Sendable {
         }
     }
 
-    @discardableResult
-    func clear(sessionID: UUID) -> Bool {
-        synchronizedState.withCurrentSnapshot { _ in
-            guard context?.matches(sessionID: sessionID) == true else { return false }
-            context = nil
-            return true
-        }
-    }
 }

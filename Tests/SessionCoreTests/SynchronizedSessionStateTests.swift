@@ -39,6 +39,46 @@ final class SynchronizedSessionStateTests: XCTestCase {
         XCTAssertEqual(state.snapshot().sessionID, secondID)
     }
 
+    func testSessionBoundResetRunsContextCleanupAndPreservesAbortReservation() throws {
+        let state = SynchronizedSessionState()
+        let sessionID = UUID()
+        XCTAssertEqual(
+            state.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert)),
+            .applied)
+        let admission = try XCTUnwrap(
+            state.reserveAbort(sessionID: sessionID, condition: .currentSession))
+        var resetContextSessionID: UUID?
+
+        XCTAssertTrue(state.reset(sessionID: sessionID) { snapshot in
+            resetContextSessionID = snapshot.sessionID
+        })
+
+        XCTAssertEqual(resetContextSessionID, sessionID)
+        XCTAssertNil(state.snapshot().sessionID)
+        XCTAssertTrue(state.hasAbortAdmission)
+        XCTAssertFalse(state.abortAdmissionIsCurrent(admission))
+        XCTAssertTrue(state.releaseAbortAdmission(admission))
+        XCTAssertFalse(state.hasAbortAdmission)
+    }
+
+    func testSessionBoundResetRejectsStaleSessionWithoutRunningContextCleanup() {
+        let state = SynchronizedSessionState()
+        let currentSessionID = UUID()
+        let staleSessionID = UUID()
+        XCTAssertEqual(
+            state.handle(.startRequested(sessionID: currentSessionID, mode: .finalizeInsert)),
+            .applied)
+        var didResetContext = false
+
+        XCTAssertFalse(state.reset(sessionID: staleSessionID) { _ in
+            didResetContext = true
+        })
+
+        XCTAssertFalse(didResetContext)
+        XCTAssertEqual(state.snapshot().sessionID, currentSessionID)
+        XCTAssertEqual(state.snapshot().state, .armingTarget)
+    }
+
     func testConcurrentStartRequestsAcceptOnlyOneSession() {
         let state = SynchronizedSessionState()
         let resultLock = NSLock()

@@ -113,6 +113,23 @@ public final class SynchronizedSessionState: @unchecked Sendable {
         locked { machine.reset() }
     }
 
+    /// Resets only the matching active session. `resetContext` runs under the same lock, after
+    /// ownership is verified and before the state machine is cleared, so session-bound context
+    /// can be removed atomically with state. The closure must not call this owner, wait, or do I/O.
+    @discardableResult
+    public func reset(
+        sessionID: UUID,
+        resetContext: (SessionSnapshot) -> Void
+    ) -> Bool {
+        locked {
+            let snapshot = machine.snapshot()
+            guard snapshot.sessionID == sessionID else { return false }
+            resetContext(snapshot)
+            machine.reset()
+            return true
+        }
+    }
+
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
         defer { lock.unlock() }

@@ -45,7 +45,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
             sessionID: replacementSessionID,
             options: makeOptions(muteMusicWhileDictating: true),
             runtimeMode: .finalize)
-        store.reset()
+        XCTAssertTrue(store.reset(sessionID: firstSessionID))
         _ = store.handle(.startRequested(sessionID: replacementSessionID, mode: .finalizeInsert))
         XCTAssertNil(store.context(for: firstSessionID))
         XCTAssertNil(store.activeAttempt)
@@ -55,18 +55,69 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
         XCTAssertEqual(store.context(for: replacementSessionID)?.sessionID, replacementSessionID)
         XCTAssertEqual(store.activeAttempt?.sessionID, replacementSessionID)
 
-        XCTAssertFalse(store.clear(sessionID: firstSessionID))
+        XCTAssertFalse(store.reset(sessionID: firstSessionID))
         XCTAssertEqual(store.context(for: replacementSessionID)?.sessionID, replacementSessionID)
 
         let contextReadBeforeCleanup = store.context(for: replacementSessionID)
-        XCTAssertTrue(store.clear(sessionID: replacementSessionID))
+        XCTAssertTrue(store.reset(sessionID: replacementSessionID))
+        XCTAssertNil(store.snapshot().sessionID)
         XCTAssertEqual(contextReadBeforeCleanup?.sessionID, replacementSessionID)
         XCTAssertNil(store.context(for: replacementSessionID))
         XCTAssertNil(store.activeAttempt)
-        XCTAssertFalse(store.clear(sessionID: replacementSessionID))
+        XCTAssertFalse(store.reset(sessionID: replacementSessionID))
     }
 
-    func testSessionOwnerStaleClearCannotRaceWithNewSessionContextInstall() {
+    func testSessionOwnerResetClearsCurrentStateAndAttemptContext() {
+        let owner = DictationSessionOwner()
+        let sessionID = UUID()
+        let attempt = makeAttempt(
+            sessionID: sessionID,
+            options: makeOptions(muteMusicWhileDictating: false),
+            runtimeMode: .streaming)
+        _ = owner.requestStart(sessionID: sessionID, mode: .streamingInsert)
+        owner.install(ActiveDictationSessionContext(attempt: attempt))
+
+        XCTAssertTrue(owner.reset(sessionID: sessionID))
+
+        XCTAssertNil(owner.snapshot().sessionID)
+        XCTAssertNil(owner.context(for: sessionID))
+        XCTAssertNil(owner.activeAttempt)
+    }
+
+    func testSessionOwnerStaleResetPreservesNewerSessionAndAttemptContext() {
+        let owner = DictationSessionOwner()
+        let previousSessionID = UUID()
+        let currentSessionID = UUID()
+        _ = owner.requestStart(sessionID: previousSessionID, mode: .streamingInsert)
+        XCTAssertTrue(owner.reset(sessionID: previousSessionID))
+        _ = owner.requestStart(sessionID: currentSessionID, mode: .finalizeInsert)
+        let currentAttempt = makeAttempt(
+            sessionID: currentSessionID,
+            options: makeOptions(muteMusicWhileDictating: true),
+            runtimeMode: .finalize)
+        owner.install(ActiveDictationSessionContext(attempt: currentAttempt))
+
+        XCTAssertFalse(owner.reset(sessionID: previousSessionID))
+
+        XCTAssertEqual(owner.snapshot().sessionID, currentSessionID)
+        XCTAssertEqual(owner.context(for: currentSessionID)?.sessionID, currentSessionID)
+        XCTAssertEqual(owner.activeAttempt?.sessionID, currentSessionID)
+    }
+
+    func testSessionOwnerResetRetainsAbortAdmissionUntilExplicitRelease() throws {
+        let owner = DictationSessionOwner()
+        let sessionID = UUID()
+        _ = owner.requestStart(sessionID: sessionID, mode: .streamingInsert)
+        let admission = try XCTUnwrap(
+            owner.reserveAbort(sessionID: sessionID, condition: .currentSession))
+
+        XCTAssertTrue(owner.reset(sessionID: sessionID))
+        XCTAssertTrue(owner.hasAbortAdmission)
+        XCTAssertTrue(owner.releaseAbortAdmission(admission))
+        XCTAssertFalse(owner.hasAbortAdmission)
+    }
+
+    func testSessionOwnerStaleResetCannotRaceWithNewSessionContextInstall() {
         let store = DictationSessionOwner()
         let previousSessionID = UUID()
         let nextSessionID = UUID()
@@ -79,14 +130,14 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
             sessionID: nextSessionID,
             options: makeOptions(muteMusicWhileDictating: true),
             runtimeMode: .finalize))
-        store.reset()
+        XCTAssertTrue(store.reset(sessionID: previousSessionID))
         _ = store.handle(.startRequested(sessionID: nextSessionID, mode: .finalizeInsert))
 
         DispatchQueue.concurrentPerform(iterations: 2) { operationIndex in
             if operationIndex == 0 {
                 store.install(nextContext)
             } else {
-                _ = store.clear(sessionID: previousSessionID)
+                _ = store.reset(sessionID: previousSessionID)
             }
         }
 
