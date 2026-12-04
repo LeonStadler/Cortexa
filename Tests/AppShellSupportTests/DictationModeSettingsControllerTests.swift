@@ -14,7 +14,8 @@ final class DictationModeSettingsControllerTests: XCTestCase {
                 streamingEnabled: true,
                 translationOutputMode: .original,
                 performanceProfile: .auto,
-                autoResolveVoiceModelConflicts: false),
+                autoResolveVoiceModelConflicts: false,
+                muteMusicWhileDictating: false),
             preferencesStore: MacAppPreferencesStore(userDefaults: userDefaults))
         var publicationCount = 0
         let observation = controller.objectWillChange.sink { _ in publicationCount += 1 }
@@ -25,12 +26,15 @@ final class DictationModeSettingsControllerTests: XCTestCase {
         controller.setPerformanceProfile(.fast)
         controller.setAutoResolveVoiceModelConflicts(true)
         controller.setAutoResolveVoiceModelConflicts(true)
+        controller.setMuteMusicWhileDictating(true)
+        controller.setMuteMusicWhileDictating(true)
 
         XCTAssertEqual(controller.settings, DictationModeSettingsSnapshot(
             streamingEnabled: false,
             translationOutputMode: .english,
             performanceProfile: .fast,
-            autoResolveVoiceModelConflicts: true))
+            autoResolveVoiceModelConflicts: true,
+            muteMusicWhileDictating: true))
         XCTAssertEqual(userDefaults.object(forKey: MacAppPreferencesStore.Keys.streamingEnabled) as? Bool, false)
         XCTAssertEqual(
             userDefaults.string(forKey: MacAppPreferencesStore.Keys.translationOutputMode),
@@ -41,6 +45,20 @@ final class DictationModeSettingsControllerTests: XCTestCase {
         XCTAssertEqual(
             userDefaults.object(forKey: MacAppPreferencesStore.Keys.autoResolveVoiceModelConflicts) as? Bool,
             true)
-        XCTAssertEqual(publicationCount, 4)
+        XCTAssertEqual(userDefaults.object(forKey: MacAppPreferencesStore.Keys.muteMusicWhileDictating) as? Bool, true)
+        XCTAssertEqual(publicationCount, 5)
+    }
+
+    func testMuteMusicSettingLoadsExistingPreference() {
+        let suiteName = "DictationModeSettingsControllerTests.\(UUID().uuidString)"
+        let userDefaults = UserDefaults(suiteName: suiteName)!
+        defer { userDefaults.removePersistentDomain(forName: suiteName) }
+        userDefaults.set(true, forKey: MacAppPreferencesStore.Keys.muteMusicWhileDictating)
+        let preferencesStore = MacAppPreferencesStore(userDefaults: userDefaults)
+        let preferences = preferencesStore.loadInitialState(currentLaunchOnLoginEnabled: false)
+
+        let settings = DictationModeSettingsSnapshot(preferences: preferences)
+
+        XCTAssertTrue(settings.muteMusicWhileDictating)
     }
 }

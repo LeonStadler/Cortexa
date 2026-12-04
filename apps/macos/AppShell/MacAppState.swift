@@ -218,11 +218,9 @@ final class MacAppState: ObservableObject {
         set { textDeliverySettingsController.setSimulateKeypresses(newValue) }
     }
 
-    @Published var muteMusicWhileDictating: Bool {
-        didSet {
-            preferencesStore.save(
-                muteMusicWhileDictating, forKey: MacAppPreferencesStore.Keys.muteMusicWhileDictating)
-        }
+    var muteMusicWhileDictating: Bool {
+        get { dictationModeSettingsController.settings.muteMusicWhileDictating }
+        set { dictationModeSettingsController.setMuteMusicWhileDictating(newValue) }
     }
 
     var contextAwarenessMode: ContextAwarenessMode {
@@ -817,7 +815,6 @@ final class MacAppState: ObservableObject {
         self.voiceModelActiveDuration = preferences.voiceModelActiveDuration
         self.historyRetentionPolicy = preferences.historyRetentionPolicy
         self.audioRetentionPolicy = preferences.audioRetentionPolicy
-        self.muteMusicWhileDictating = preferences.muteMusicWhileDictating
         self.aiProviderControllerInitialSettings = AIProviderControllerInitialSettings(
             remoteProviders: preferences.remoteProviders,
             selectedRemoteProviderID: preferences.selectedRemoteProviderID)

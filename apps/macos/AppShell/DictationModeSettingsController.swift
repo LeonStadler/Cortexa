@@ -6,6 +6,7 @@ struct DictationModeSettingsSnapshot: Equatable {
     var translationOutputMode: TranslationOutputMode
     var performanceProfile: DictationPerformance
     var autoResolveVoiceModelConflicts: Bool
+    var muteMusicWhileDictating: Bool
 }
 
 extension DictationModeSettingsSnapshot {
@@ -14,7 +15,8 @@ extension DictationModeSettingsSnapshot {
             streamingEnabled: preferences.streamingEnabled,
             translationOutputMode: preferences.translationOutputMode,
             performanceProfile: preferences.performanceProfile,
-            autoResolveVoiceModelConflicts: preferences.autoResolveVoiceModelConflicts)
+            autoResolveVoiceModelConflicts: preferences.autoResolveVoiceModelConflicts,
+            muteMusicWhileDictating: preferences.muteMusicWhileDictating)
     }
 }
 
@@ -56,6 +58,12 @@ final class DictationModeSettingsController: ObservableObject {
         commit(updated)
     }
 
+    func setMuteMusicWhileDictating(_ isEnabled: Bool) {
+        var updated = settings
+        updated.muteMusicWhileDictating = isEnabled
+        commit(updated)
+    }
+
     private func commit(_ updated: DictationModeSettingsSnapshot) {
         let previous = settings
         guard previous != updated else { return }
@@ -78,6 +86,11 @@ final class DictationModeSettingsController: ObservableObject {
             preferencesStore.save(
                 updated.autoResolveVoiceModelConflicts,
                 forKey: MacAppPreferencesStore.Keys.autoResolveVoiceModelConflicts)
+        }
+        if previous.muteMusicWhileDictating != updated.muteMusicWhileDictating {
+            preferencesStore.save(
+                updated.muteMusicWhileDictating,
+                forKey: MacAppPreferencesStore.Keys.muteMusicWhileDictating)
         }
     }
 }

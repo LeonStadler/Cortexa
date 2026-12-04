@@ -401,12 +401,14 @@ final class AppShellCharacterizationTests: XCTestCase {
 
         state.finalResultDeliveryMode = .insert
         state.streamingEnabled = true
+        state.muteMusicWhileDictating = true
         state.toggleTranscriptionFromUI()
 
         let commandCompleted = await eventually { runtime.toggleCalls.count == 1 }
         XCTAssertTrue(commandCompleted)
         XCTAssertEqual(runtime.toggleCalls.count, 1)
         XCTAssertEqual(runtime.toggleCalls.first?.mode, .streaming)
+        XCTAssertTrue(runtime.toggleCalls.first?.muteMusicWhileDictating == true)
     }
 
     func testSessionCommandUsesRuntimeStateBeforeUIProjectionUpdates() async {
