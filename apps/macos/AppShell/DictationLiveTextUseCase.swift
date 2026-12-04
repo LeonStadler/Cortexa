@@ -1,4 +1,5 @@
 import AIProcessingCore
+import DictationOrchestrationCore
 import Foundation
 
 /// Runs the per-partial live AI step against the immutable settings of the active session.
