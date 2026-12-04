@@ -187,20 +187,14 @@ final class MacAppState: ObservableObject {
         set { soundFeedbackSettingsController.setSoundEffectsVolume(newValue) }
     }
 
-    @Published var historyRetentionPolicy: HistoryRetentionPolicy {
-        didSet {
-            settingsEffectsCoordinator.historyRetentionPolicyDidChange(
-                from: oldValue,
-                to: historyRetentionPolicy)
-        }
+    var historyRetentionPolicy: HistoryRetentionPolicy {
+        get { dataRetentionSettingsController.settings.historyRetentionPolicy }
+        set { dataRetentionSettingsController.setHistoryRetentionPolicy(newValue) }
     }
 
-    @Published var audioRetentionPolicy: AudioRetentionPolicy {
-        didSet {
-            settingsEffectsCoordinator.audioRetentionPolicyDidChange(
-                from: oldValue,
-                to: audioRetentionPolicy)
-        }
+    var audioRetentionPolicy: AudioRetentionPolicy {
+        get { dataRetentionSettingsController.settings.audioRetentionPolicy }
+        set { dataRetentionSettingsController.setAudioRetentionPolicy(newValue) }
     }
 
     var autoSendAfterPaste: Bool {
@@ -307,6 +301,7 @@ final class MacAppState: ObservableObject {
 
     private let preferencesStore: MacAppPreferencesStore
     private let initialSpeechModelSelection: SpeechModelSelectionSettingsSnapshot
+    private let initialDataRetentionSettings: DataRetentionSettingsSnapshot
     private let initialDebugModeEnabled: Bool
     private let initialDictionaryAutoAddEnabled: Bool
     let dictationModeSettingsController: DictationModeSettingsController
@@ -353,6 +348,7 @@ final class MacAppState: ObservableObject {
     private var appLifecycleSettingsControllerObservation: AnyCancellable?
     private var menuBarPresentationSettingsControllerObservation: AnyCancellable?
     private var soundFeedbackSettingsControllerObservation: AnyCancellable?
+    private var dataRetentionSettingsControllerObservation: AnyCancellable?
     private var startupTask: Task<Void, Never>?
 
     private lazy var dictationStartOptionsProvider = DictationStartOptionsProvider(
@@ -395,7 +391,12 @@ final class MacAppState: ObservableObject {
             },
             setVoiceModelActiveDuration: { [unowned self] duration in
                 self.dictationRuntime.setVoiceModelActiveDuration(duration)
-            },
+            }))
+
+    private lazy var dataRetentionSettingsController = DataRetentionSettingsController(
+        initialSettings: initialDataRetentionSettings,
+        preferencesStore: preferencesStore,
+        operations: DataRetentionSettingsOperations(
             pruneHistory: { [unowned self] in self.pruneHistoryIfNeeded() },
             setAudioRetentionPolicy: { [unowned self] policy in
                 self.dictationJobs.setAudioRetentionPolicy(policy)
@@ -765,6 +766,7 @@ final class MacAppState: ObservableObject {
             selectedVoiceProviderID: preferences.selectedVoiceProviderID,
             selectedVoiceModelID: preferences.selectedVoiceModelID,
             voiceLanguageOverrides: preferences.voiceLanguageOverrides)
+        self.initialDataRetentionSettings = DataRetentionSettingsSnapshot(preferences: preferences)
         self.initialDebugModeEnabled = preferences.debugModeEnabled
         self.initialDictionaryAutoAddEnabled = preferences.dictionaryAutoAddEnabled
         self.soundFeedbackSettingsController = SoundFeedbackSettingsController(
@@ -813,8 +815,6 @@ final class MacAppState: ObservableObject {
             initialSettings: DictationModeSettingsSnapshot(preferences: preferences),
             preferencesStore: resolvedPreferencesStore)
         self.voiceModelActiveDuration = preferences.voiceModelActiveDuration
-        self.historyRetentionPolicy = preferences.historyRetentionPolicy
-        self.audioRetentionPolicy = preferences.audioRetentionPolicy
         self.aiProviderControllerInitialSettings = AIProviderControllerInitialSettings(
             remoteProviders: preferences.remoteProviders,
             selectedRemoteProviderID: preferences.selectedRemoteProviderID)
@@ -1023,6 +1023,12 @@ final class MacAppState: ObservableObject {
     }
 
     private func observeStartupControllers() {
+        dataRetentionSettingsControllerObservation =
+            dataRetentionSettingsController.objectWillChange.sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    self?.objectWillChange.send()
+                }
+            }
         soundFeedbackSettingsControllerObservation =
             soundFeedbackSettingsController.objectWillChange.sink { [weak self] _ in
                 DispatchQueue.main.async { [weak self] in
