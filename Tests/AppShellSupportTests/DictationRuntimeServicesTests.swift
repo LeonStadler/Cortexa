@@ -373,13 +373,31 @@ final class DictationRuntimeServicesTests: XCTestCase {
             try service.postKeyboardTextChunks(
                 Array(String(repeating: "x", count: 96).utf16),
                 isTargetFocused: focusedTargetIsCurrent,
-                postChunk: { _ in postedChunks += 1 }
+                postChunk: { _, markTextAsPossiblyPosted in
+                    postedChunks += 1
+                    markTextAsPossiblyPosted()
+                }
             )) { error in
                 XCTAssertFalse(service.mayAttemptPasteFallback(after: error))
             }
 
         XCTAssertEqual(postedChunks, 1)
         XCTAssertTrue(focusedTargetIsCurrent(), "Focus returned before the fallback decision.")
+    }
+
+    func testKeyboardEventCreationFailureBeforeAnyPostKeepsPasteFallbackAvailable() {
+        let service = StreamingTextInsertionService()
+
+        XCTAssertThrowsError(
+            try service.postKeyboardTextChunks(
+                Array("recoverable".utf16),
+                isTargetFocused: { true },
+                postChunk: { _, _ in
+                    throw DictationRuntimeError.focusedElementUnavailable
+                }
+            )) { error in
+                XCTAssertTrue(service.mayAttemptPasteFallback(after: error))
+            }
     }
 
     func testResolveAvailableTextTargetDoesNotReuseAnOldTargetWhenFocusIsUnavailable() {

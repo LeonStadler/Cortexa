@@ -514,7 +514,7 @@ internal struct StreamingTextInsertionService {
         try postKeyboardTextChunks(
             Array(text.utf16),
             isTargetFocused: { isFocusedElement(target.element) },
-            postChunk: { chunk in
+            postChunk: { chunk, markTextAsPossiblyPosted in
                 guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
                 else {
                     throw DictationRuntimeError.focusedElementUnavailable
@@ -526,6 +526,7 @@ internal struct StreamingTextInsertionService {
                     }
                 }
                 down.post(tap: .cghidEventTap)
+                markTextAsPossiblyPosted()
 
                 guard let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
                 else {
@@ -538,7 +539,7 @@ internal struct StreamingTextInsertionService {
     func postKeyboardTextChunks(
         _ unicodeValues: [UInt16],
         isTargetFocused: () -> Bool,
-        postChunk: ([UInt16]) throws -> Void
+        postChunk: ([UInt16], () -> Void) throws -> Void
     ) throws {
         var mayHavePostedText = false
         let chunkSize = 48
@@ -550,11 +551,15 @@ internal struct StreamingTextInsertionService {
             }
             let chunkEnd = min(chunkStart + chunkSize, unicodeValues.count)
             let chunk = Array(unicodeValues[chunkStart..<chunkEnd])
-            mayHavePostedText = true
             do {
-                try postChunk(chunk)
+                try postChunk(chunk) {
+                    mayHavePostedText = true
+                }
             } catch {
-                throw PartialKeyboardInsertionError(underlying: error)
+                if mayHavePostedText {
+                    throw PartialKeyboardInsertionError(underlying: error)
+                }
+                throw error
             }
         }
     }
