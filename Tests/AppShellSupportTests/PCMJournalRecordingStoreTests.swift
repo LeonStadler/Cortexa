@@ -37,7 +37,8 @@ final class PCMJournalRecordingStoreTests: XCTestCase {
                     checkpointGate.wait()
                 }
             },
-            failureHandler: { _, _, _ in XCTFail("Unexpected audio journal failure") })
+            failureHandler: { _, _, _ in XCTFail("Unexpected audio journal failure") },
+            writerLease: nil)
         let overflow = expectation(description: "capture rejects the next sample at the aggregate cap")
 
         try captureCoordinator.start(
@@ -90,7 +91,8 @@ final class PCMJournalRecordingStoreTests: XCTestCase {
             sessionID: sessionID,
             journalURL: journalURL,
             checkpointHandler: { _ in },
-            failureHandler: { _, _, _ in XCTFail("Unexpected audio journal failure") })
+            failureHandler: { _, _, _ in XCTFail("Unexpected audio journal failure") },
+            writerLease: nil)
         try store.append(sessionID: sessionID, samples: [0.25, -0.5])
         XCTAssertTrue(store.hasOpenJournal)
 

@@ -5,6 +5,40 @@ import XCTest
 @testable import AppShellSupport
 
 final class AudioJournalAccessLeaseTests: XCTestCase {
+    func testOpenWriterPreventsJournalRemovalUntilRecordingFinishes() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audio-journal-writer-lease-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let jobID = UUID()
+        let sessionID = UUID()
+        let audioArtifacts = AudioJournalArtifactStore(directoryURL: root)
+        let recordingStore = PCMJournalRecordingStore(
+            audioProcessingQueue: AudioProcessingQueue(
+                label: "cortexa.test.audio-journal-writer-lease",
+                qos: .userInitiated))
+        try recordingStore.start(
+            jobID: jobID,
+            attemptID: UUID(),
+            sessionID: sessionID,
+            journalURL: audioArtifacts.audioJournalURL(jobID: jobID),
+            checkpointHandler: { _ in },
+            failureHandler: { _, _, _ in XCTFail("Unexpected audio journal failure") },
+            writerLease: try audioArtifacts.acquireAudioJournalWriteLease(jobID: jobID))
+
+        XCTAssertThrowsError(try audioArtifacts.removeAudioJournal(jobID: jobID)) { error in
+            XCTAssertEqual(
+                error as? AudioJournalArtifactStoreError,
+                .journalHasActiveWriter(jobID: jobID))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audioArtifacts.audioJournalURL(jobID: jobID).path))
+
+        try await recordingStore.finish()
+        try audioArtifacts.removeAudioJournal(jobID: jobID)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audioArtifacts.audioJournalURL(jobID: jobID).path))
+    }
+
     func testJournalMetadataAccessErrorsAreNotReportedAsMissingAudio() throws {
         let jobID = UUID()
         let expectedError = AudioJournalArtifactStoreError.metadataLookupFailed(

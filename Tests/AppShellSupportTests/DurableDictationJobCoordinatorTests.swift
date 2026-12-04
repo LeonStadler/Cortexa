@@ -149,6 +149,10 @@ private struct FailingAudioJournalArtifactAccess: AudioJournalArtifactAccessing 
         AudioJournalReadLease(releaseOperation: {})
     }
 
+    func acquireAudioJournalWriteLease(jobID: UUID) throws -> AudioJournalWriteLease {
+        AudioJournalWriteLease(releaseOperation: {})
+    }
+
     func removeAudioJournal(jobID: UUID) throws {
         if failRemoval { throw AudioJournalRemovalFailure() }
     }

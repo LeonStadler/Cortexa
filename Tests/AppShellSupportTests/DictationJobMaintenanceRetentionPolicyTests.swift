@@ -147,6 +147,10 @@ private final class BlockingAudioJournalArtifacts: AudioJournalArtifactAccessing
         try base.acquireAudioJournalReadLease(jobID: jobID)
     }
 
+    func acquireAudioJournalWriteLease(jobID: UUID) throws -> AudioJournalWriteLease {
+        try base.acquireAudioJournalWriteLease(jobID: jobID)
+    }
+
     func removeAudioJournal(jobID: UUID) throws {
         if jobID == blockedJobID {
             firstRemovalStarted.signal()

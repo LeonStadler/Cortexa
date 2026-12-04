@@ -11,6 +11,7 @@ final class PCMJournalRecordingStore: @unchecked Sendable {
     private var activeJobID: UUID?
     private var activeSessionID: UUID?
     private var writer: PCMJournalWriter?
+    private var writerLease: AudioJournalWriteLease?
     private var writerFailure: PCMJournalWriterError?
     private var finishTask: Task<Void, Error>?
     private var sessionFinishTask: Task<Void, Never>?
@@ -30,7 +31,8 @@ final class PCMJournalRecordingStore: @unchecked Sendable {
         sessionID: UUID,
         journalURL: URL,
         checkpointHandler: @escaping (Int64) throws -> Void,
-        failureHandler: @escaping FailureHandler
+        failureHandler: @escaping FailureHandler,
+        writerLease: AudioJournalWriteLease?
     ) throws {
         appendBuffer.clear()
         withLock {
@@ -62,6 +64,7 @@ final class PCMJournalRecordingStore: @unchecked Sendable {
         withLock {
             finishTask = nil
             writer = newWriter
+            self.writerLease = writerLease
         }
     }
 
@@ -114,6 +117,8 @@ final class PCMJournalRecordingStore: @unchecked Sendable {
                 }
                 withLock {
                     if writer === currentWriter { writer = nil }
+                    writerLease?.release()
+                    writerLease = nil
                 }
                 if let writerFailure = withLock({ writerFailure }),
                    !failures.contains(writerFailure.localizedDescription) {

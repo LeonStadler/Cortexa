@@ -579,6 +579,10 @@ private final class FailOnceOnAudioJournalCreation: AudioJournalArtifactAccessin
         try base.acquireAudioJournalReadLease(jobID: jobID)
     }
 
+    func acquireAudioJournalWriteLease(jobID: UUID) throws -> AudioJournalWriteLease {
+        try base.acquireAudioJournalWriteLease(jobID: jobID)
+    }
+
     func removeAudioJournal(jobID: UUID) throws { try base.removeAudioJournal(jobID: jobID) }
 
     func removeTemporaryFinalizationWAV(at url: URL) throws {

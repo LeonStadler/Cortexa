@@ -286,6 +286,10 @@ private final class FailOnceOnRemovalAudioArtifacts: AudioJournalArtifactAccessi
         try base.acquireAudioJournalReadLease(jobID: jobID)
     }
 
+    func acquireAudioJournalWriteLease(jobID: UUID) throws -> AudioJournalWriteLease {
+        try base.acquireAudioJournalWriteLease(jobID: jobID)
+    }
+
     func removeAudioJournal(jobID: UUID) throws {
         let shouldFail = locked { () -> Bool in
             guard jobID == failingJobID, !didFail else { return false }

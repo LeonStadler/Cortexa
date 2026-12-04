@@ -80,6 +80,7 @@ protocol AudioJournalArtifactAccessing: Sendable {
     func containsJournal(jobID: UUID) throws -> Bool
     func hasConfirmedAudio(jobID: UUID, sampleCount: Int64) throws -> Bool
     func acquireAudioJournalReadLease(jobID: UUID) throws -> AudioJournalReadLease
+    func acquireAudioJournalWriteLease(jobID: UUID) throws -> AudioJournalWriteLease
     func removeAudioJournal(jobID: UUID) throws
     func removeTemporaryFinalizationWAV(at url: URL) throws
     func cleanupOrphanedAudioArtifacts(knownJobIDs: Set<UUID>) throws -> Int

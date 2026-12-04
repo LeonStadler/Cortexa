@@ -11,6 +11,7 @@ enum AudioJournalArtifactStoreError: LocalizedError, Equatable {
     case metadataLookupFailed(jobID: UUID, code: Int32)
     case journalIsNotRegularFile(jobID: UUID)
     case journalInUse(jobID: UUID, readers: Int)
+    case journalHasActiveWriter(jobID: UUID)
     case journalIsBeingRemoved(jobID: UUID)
 
     var errorDescription: String? {
@@ -22,6 +23,8 @@ enum AudioJournalArtifactStoreError: LocalizedError, Equatable {
             return "Das Audiojournal für Diktat \(jobID.uuidString) ist keine reguläre Datei."
         case let .journalInUse(jobID, readers):
             return "Das Audiojournal für Diktat \(jobID.uuidString) wird gerade von \(readers) aktiven Lesevorgängen verwendet. Die Löschung kann nach Abschluss erneut versucht werden."
+        case let .journalHasActiveWriter(jobID):
+            return "Das Audiojournal für Diktat \(jobID.uuidString) wird noch beschrieben. Die Löschung kann nach Abschluss der Aufnahme erneut versucht werden."
         case let .journalIsBeingRemoved(jobID):
             return "Das Audiojournal für Diktat \(jobID.uuidString) wird gerade gelöscht. Bitte den Zugriff erneut versuchen."
         }
@@ -30,6 +33,7 @@ enum AudioJournalArtifactStoreError: LocalizedError, Equatable {
 
 private struct AudioJournalAccessState {
     var readerCount = 0
+    var writerCount = 0
     var isDeleting = false
 }
 
@@ -101,6 +105,20 @@ final class AudioJournalArtifactStore: @unchecked Sendable {
         }
     }
 
+    func acquireAudioJournalWriteLease(jobID: UUID) throws -> AudioJournalWriteLease {
+        try withLock {
+            var state = accessStates[jobID] ?? AudioJournalAccessState()
+            guard !state.isDeleting else {
+                throw AudioJournalArtifactStoreError.journalIsBeingRemoved(jobID: jobID)
+            }
+            state.writerCount += 1
+            accessStates[jobID] = state
+        }
+        return AudioJournalWriteLease { [weak self] in
+            self?.releaseWriteLease(jobID: jobID)
+        }
+    }
+
     func removeAudioJournal(jobID: UUID) throws {
         try withLock {
             var state = accessStates[jobID] ?? AudioJournalAccessState()
@@ -111,6 +129,9 @@ final class AudioJournalArtifactStore: @unchecked Sendable {
                 throw AudioJournalArtifactStoreError.journalInUse(
                     jobID: jobID,
                     readers: state.readerCount)
+            }
+            guard state.writerCount == 0 else {
+                throw AudioJournalArtifactStoreError.journalHasActiveWriter(jobID: jobID)
             }
             state.isDeleting = true
             accessStates[jobID] = state
@@ -166,6 +187,14 @@ final class AudioJournalArtifactStore: @unchecked Sendable {
         }
     }
 
+    private func releaseWriteLease(jobID: UUID) {
+        withLock {
+            guard var state = accessStates[jobID], state.writerCount > 0 else { return }
+            state.writerCount -= 1
+            update(state, for: jobID)
+        }
+    }
+
     private func finishDeletion(jobID: UUID) {
         withLock {
             guard var state = accessStates[jobID] else { return }
@@ -175,7 +204,7 @@ final class AudioJournalArtifactStore: @unchecked Sendable {
     }
 
     private func update(_ state: AudioJournalAccessState, for jobID: UUID) {
-        if state.readerCount == 0, !state.isDeleting {
+        if state.readerCount == 0, state.writerCount == 0, !state.isDeleting {
             accessStates.removeValue(forKey: jobID)
         } else {
             accessStates[jobID] = state

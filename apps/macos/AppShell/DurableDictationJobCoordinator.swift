@@ -32,6 +32,35 @@ final class AudioJournalReadLease: @unchecked Sendable {
     }
 }
 
+final class AudioJournalWriteLease: @unchecked Sendable {
+    private let releaseOperation: () -> Void
+    private let lock = NSLock()
+    private var isReleased = false
+
+    init(releaseOperation: @escaping () -> Void) {
+        self.releaseOperation = releaseOperation
+    }
+
+    func release() {
+        let shouldRelease = withLock {
+            guard !isReleased else { return false }
+            isReleased = true
+            return true
+        }
+        if shouldRelease { releaseOperation() }
+    }
+
+    deinit {
+        release()
+    }
+
+    private func withLock<T>(_ operation: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return operation()
+    }
+}
+
 struct DurableDictationJobStartRecoveryError: Error, Equatable, LocalizedError, Sendable {
     let journalStartFailure: String
     let recoveryFailures: [String]
@@ -204,7 +233,13 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
             checkpointOffset: 0,
             failureMessage: nil)
 
-        try repository.createJobAndAttempt(job: job, attempt: attempt)
+        let writerLease = try audioJournalArtifactStore.acquireAudioJournalWriteLease(jobID: jobID)
+        do {
+            try repository.createJobAndAttempt(job: job, attempt: attempt)
+        } catch {
+            writerLease.release()
+            throw error
+        }
         withLock {
             activeJobValue = ActiveJob(
                 repository: repository,
@@ -223,8 +258,10 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
                     try repository.updateAudioCheckpoint(
                         attemptID: attemptID, sampleOffset: sampleOffset, updatedAt: Date())
                 },
-                failureHandler: onFailure)
+                failureHandler: onFailure,
+                writerLease: writerLease)
         } catch let journalStartError {
+            writerLease.release()
             withLock {
                 guard activeJobValue?.jobID == jobID,
                       activeJobValue?.sessionID == sessionID else { return }
