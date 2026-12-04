@@ -18,7 +18,6 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
     private let jobStore: any DictationReprocessingJobStoring
     private let audioArtifacts: any AudioJournalArtifactAccessing
     private let audioTranscriber: DictationReprocessingAudioTranscribing
-    private let textProcessor: DictationTextProcessor
     private let textStage: DictationReprocessingTextStage
     private let publishFinalTranscript: FinalTranscriptPublisher
     private let publishDiagnostic: DiagnosticPublisher
@@ -31,7 +30,6 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         jobStore: any DictationReprocessingJobStoring,
         audioArtifacts: any AudioJournalArtifactAccessing,
         speechModelArtifactLocator: SpeechModelArtifactLocator,
-        textProcessor: DictationTextProcessor,
         finalTextProcessing: any FinalTextProcessing,
         aiServiceProvider: @escaping AIServiceProvider,
         publishFinalTranscript: @escaping FinalTranscriptPublisher,
@@ -45,7 +43,6 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         self.audioTranscriber = DictationReprocessingAudioTranscriber(
             speechModelArtifactLocator: speechModelArtifactLocator,
             operation: audioTranscriptionOperation)
-        self.textProcessor = textProcessor
         self.textStage = DictationReprocessingTextStage(
             finalTextProcessing: finalTextProcessing,
             aiServiceProvider: aiServiceProvider)
@@ -175,21 +172,12 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
 
         do {
             try Task.checkCancellation()
-            if case .savedASRCheckpoint(let transcript) = source {
-                try jobStore.saveReprocessingASRCheckpoint(
-                    attemptID: attempt.id,
-                    transcript: transcript,
-                    recognizedLanguageCode: sourceAttempt.recognizedLanguageCode,
-                    updatedAt: Date())
-            }
-            let recognition: FinalTranscript?
-            var transcript: String
-            let resultLanguageCode: String
+            let coreSource: DictationReprocessingAttemptSource
             switch source {
             case .savedASRCheckpoint(let savedTranscript):
-                recognition = nil
-                transcript = textProcessor.normalize(savedTranscript)
-                resultLanguageCode = sourceAttempt.recognizedLanguageCode ?? sourceAttempt.configuration.languageCode
+                coreSource = .savedASRCheckpoint(
+                    text: savedTranscript,
+                    recognizedLanguageCode: sourceAttempt.recognizedLanguageCode)
             case .confirmedAudio:
                 try PCMJournalWAVConverter.convert(
                     journalURL: audioURL,
@@ -203,30 +191,27 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                     encoding: .float32)
                 audioJournalReadLease?.release()
                 try Task.checkCancellation()
-                let final = try await audioTranscriber.transcribe(
-                    configuration: sourceAttempt.configuration,
-                    audioURL: temporaryWAVURL)
-                try jobStore.saveReprocessingASRCheckpoint(
-                    attemptID: attempt.id,
-                    transcript: final.text,
-                    recognizedLanguageCode: final.language ?? sourceAttempt.configuration.languageCode,
-                    updatedAt: Date())
-                recognition = final
-                transcript = textProcessor.normalize(final.text)
-                resultLanguageCode = final.language ?? sourceAttempt.configuration.languageCode
+                coreSource = .confirmedAudio(
+                    url: temporaryWAVURL,
+                    fallbackLanguageCode: sourceAttempt.configuration.languageCode)
             case .activeResult(let activeResultTranscript):
-                recognition = nil
-                transcript = textProcessor.normalize(activeResultTranscript)
-                resultLanguageCode = sourceAttempt.configuration.languageCode
+                coreSource = .activeResult(
+                    text: activeResultTranscript,
+                    languageCode: sourceAttempt.configuration.languageCode)
             }
             audioJournalReadLease?.release()
-            try Task.checkCancellation()
-            let snapshot = sourceAttempt.configuration
-            let processed = try await textStage.process(
-                text: transcript,
-                configuration: snapshot)
-            try Task.checkCancellation()
-            transcript = processed.transcript
+            let runner = DictationReprocessingAttemptRunner(
+                audioTranscriber: AppShellReprocessingAudioAdapter(
+                    transcriber: audioTranscriber,
+                    configuration: sourceAttempt.configuration),
+                checkpointStore: AppShellReprocessingCheckpointAdapter(
+                    jobStore: jobStore,
+                    attemptID: attempt.id),
+                textStage: AppShellReprocessingTextAdapter(
+                    textStage: textStage,
+                    configuration: sourceAttempt.configuration))
+            let processed = try await runner.run(source: coreSource)
+            let transcript = processed.transcript
             guard !transcript.isEmpty else {
                 throw JobPersistenceError.invalidData("Die Wiederverarbeitung ergab keinen Transkripttext.")
             }
@@ -242,7 +227,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             publishFinalTranscript(
                 FinalTranscriptEvent(
                     text: transcript,
-                    languageCode: recognition?.language ?? resultLanguageCode,
+                    languageCode: processed.languageCode ?? sourceAttempt.configuration.languageCode,
                     mode: sourceAttempt.pipeline == .live ? .streaming : .finalize,
                     deliveryOutcome: .historyOnlyNoTarget,
                     jobID: jobID))
@@ -250,7 +235,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                 processed.aiUnavailableReason.map {
                     .failedFallback(
                         text: processed.transcript,
-                        modelID: snapshot.aiModelID,
+                        modelID: sourceAttempt.configuration.aiModelID,
                         reason: $0)
                 } ?? processed.outcome)
         } catch {
@@ -277,4 +262,38 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         }
     }
 
+}
+
+private struct AppShellReprocessingAudioAdapter: DictationOrchestrationCore.DictationReprocessingAudioTranscribing {
+    let transcriber: any DictationReprocessingAudioTranscribing
+    let configuration: DictationConfigurationSnapshot
+
+    func transcribe(audioURL: URL) async throws -> FinalTranscript {
+        try await transcriber.transcribe(configuration: configuration, audioURL: audioURL)
+    }
+}
+
+private struct AppShellReprocessingCheckpointAdapter: DictationReprocessingASRCheckpointSaving {
+    let jobStore: any DictationReprocessingJobStoring
+    let attemptID: UUID
+
+    func saveASRCheckpoint(
+        transcript: String,
+        recognizedLanguageCode: String?
+    ) async throws {
+        try jobStore.saveReprocessingASRCheckpoint(
+            attemptID: attemptID,
+            transcript: transcript,
+            recognizedLanguageCode: recognizedLanguageCode,
+            updatedAt: Date())
+    }
+}
+
+private struct AppShellReprocessingTextAdapter: DictationReprocessingTextProcessing {
+    let textStage: DictationReprocessingTextStage
+    let configuration: DictationConfigurationSnapshot
+
+    func process(text: String) async throws -> DictationReprocessingTextResult {
+        try await textStage.process(text: text, configuration: configuration)
+    }
 }

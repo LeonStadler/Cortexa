@@ -761,7 +761,6 @@ final class DictationRuntime: @unchecked Sendable {
                 jobStore: reprocessingJobStore,
                 audioArtifacts: audioJournalArtifactAccess,
                 speechModelArtifactLocator: speechModelArtifactLocator,
-                textProcessor: textProcessor,
                 finalTextProcessing: finalTextPipeline,
                 aiServiceProvider: { [weak self] in
                     guard let self else { throw DictationRuntimeError.invalidAudioPipeline }
