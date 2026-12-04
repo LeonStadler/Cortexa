@@ -1,3 +1,4 @@
+import ASRCore
 import Combine
 import Foundation
 
@@ -37,6 +38,17 @@ final class MenuBarPresentationSettingsController: ObservableObject {
         var updated = settings
         updated.visibleLanguages = VisibleMenuBarLanguagePolicy.normalize(languages)
         commit(updated)
+    }
+
+    func toggleVisibleLanguage(_ language: DictationLanguage) {
+        guard language != .auto else { return }
+        var languages = settings.visibleLanguages
+        if languages.contains(language.rawValue) {
+            languages.removeAll { $0 == language.rawValue }
+        } else {
+            languages.append(language.rawValue)
+        }
+        setVisibleLanguages(languages)
     }
 
     func normalizeVisibleLanguages() {

@@ -1013,6 +1013,10 @@ final class MacAppState: ObservableObject {
         menuBarPresentationSettingsController.normalizeVisibleLanguages()
     }
 
+    func toggleMenuBarPresentationLanguage(_ language: DictationLanguage) {
+        menuBarPresentationSettingsController.toggleVisibleLanguage(language)
+    }
+
     func openMicrophoneSettings() {
         permissionCoordinator.openMicrophoneSettings()
     }

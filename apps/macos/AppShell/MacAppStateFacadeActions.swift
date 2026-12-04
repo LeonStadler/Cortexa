@@ -38,13 +38,7 @@ extension MacAppState {
     }
 
     func toggleVisibleMenuBarLanguage(_ language: DictationLanguage) {
-        guard language != .auto else { return }
-        if visibleMenuBarLanguages.contains(language.rawValue) {
-            visibleMenuBarLanguages.removeAll { $0 == language.rawValue }
-        } else {
-            visibleMenuBarLanguages.append(language.rawValue)
-        }
-        sanitizeVisibleMenuBarLanguages()
+        toggleMenuBarPresentationLanguage(language)
     }
 
     func cancelTranscriptionFromUI() {
