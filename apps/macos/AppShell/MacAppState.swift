@@ -329,26 +329,10 @@ final class MacAppState: ObservableObject {
     private var aiProviderControllerInitialSettings: AIProviderControllerInitialSettings?
     let onboardingStore: OnboardingStore
     private let appConfiguration: MacAppConfiguration
-    private var snippetControllerObservation: AnyCancellable?
-    private var transcriptHistoryControllerObservation: AnyCancellable?
-    private var permissionCoordinatorObservation: AnyCancellable?
-    private var recoverableDictationsCoordinatorObservation: AnyCancellable?
-    private var aiProviderControllerObservation: AnyCancellable?
-    private var aiProcessingSettingsControllerObservation: AnyCancellable?
-    private var dictationModeSettingsControllerObservation: AnyCancellable?
-    private var speechModelControllerObservation: AnyCancellable?
-    private var diagnosticsControllerObservation: AnyCancellable?
-    private var dictationStatusProjectionControllerObservation: AnyCancellable?
-    private var personalDictionaryControllerObservation: AnyCancellable?
-    private var hotkeySettingsControllerObservation: AnyCancellable?
-    private var audioProcessingSettingsControllerObservation: AnyCancellable?
-    private var textDeliverySettingsControllerObservation: AnyCancellable?
-    private var appLifecycleSettingsControllerObservation: AnyCancellable?
-    private var menuBarPresentationSettingsControllerObservation: AnyCancellable?
-    private var soundFeedbackSettingsControllerObservation: AnyCancellable?
-    private var dataRetentionSettingsControllerObservation: AnyCancellable?
-    private var speechRuntimeSettingsControllerObservation: AnyCancellable?
     private var startupTask: Task<Void, Never>?
+    private lazy var appShellObservationBridge = AppShellObservationBridge { [weak self] in
+        self?.objectWillChange.send()
+    }
 
     private lazy var dictationStartOptionsProvider = DictationStartOptionsProvider(
         settingsSnapshot: { [unowned self] in
@@ -845,31 +829,10 @@ final class MacAppState: ObservableObject {
         sanitizeAIProcessingSelections()
         sanitizeSpeechModelSelections()
         sanitizeVisibleMenuBarLanguages()
-
-        diagnosticsControllerObservation = diagnosticsController.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in
-                self?.objectWillChange.send()
-            }
-        }
-
-        transcriptHistoryControllerObservation = transcriptHistoryController.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in
-                self?.objectWillChange.send()
-            }
-        }
-
-        personalDictionaryControllerObservation = personalDictionaryController.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in
-                self?.objectWillChange.send()
-            }
-        }
-
-        dictationStatusProjectionControllerObservation =
-            dictationStatusProjectionController.objectWillChange.sink { [weak self] _ in
-                DispatchQueue.main.async { [weak self] in
-                    self?.objectWillChange.send()
-                }
-            }
+        appShellObservationBridge.observe(diagnosticsController.objectWillChange)
+        appShellObservationBridge.observe(transcriptHistoryController.objectWillChange)
+        appShellObservationBridge.observe(personalDictionaryController.objectWillChange)
+        appShellObservationBridge.observe(dictationStatusProjectionController.objectWillChange)
 
         runtimeEventBridge.connect(
             runtime: self.dictationRuntime,
@@ -925,32 +888,11 @@ final class MacAppState: ObservableObject {
         hotkeySettingsController.setRegistrationHandler { [weak self] settings in
             self?.registerSelectedHotkey(force: true, settings: settings)
         }
-        hotkeySettingsControllerObservation = hotkeySettingsController.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in
-                self?.objectWillChange.send()
-            }
-        }
-        audioProcessingSettingsControllerObservation = audioProcessingSettingsController.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in
-                self?.objectWillChange.send()
-            }
-        }
-        textDeliverySettingsControllerObservation = textDeliverySettingsController.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in
-                self?.objectWillChange.send()
-            }
-        }
-        appLifecycleSettingsControllerObservation = appLifecycleSettingsController.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in
-                self?.objectWillChange.send()
-            }
-        }
-        menuBarPresentationSettingsControllerObservation =
-            menuBarPresentationSettingsController.objectWillChange.sink { [weak self] _ in
-                DispatchQueue.main.async { [weak self] in
-                    self?.objectWillChange.send()
-                }
-            }
+        appShellObservationBridge.observe(hotkeySettingsController.objectWillChange)
+        appShellObservationBridge.observe(audioProcessingSettingsController.objectWillChange)
+        appShellObservationBridge.observe(textDeliverySettingsController.objectWillChange)
+        appShellObservationBridge.observe(appLifecycleSettingsController.objectWillChange)
+        appShellObservationBridge.observe(menuBarPresentationSettingsController.objectWillChange)
         appLifecycleSettingsController.connect(effects: lifecyclePolicyFacade)
         registerSelectedHotkey(force: true)
 
@@ -958,11 +900,7 @@ final class MacAppState: ObservableObject {
     }
 
     private func startApplication(mode: AppStartupMode) {
-        snippetControllerObservation = snippetController.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in
-                self?.objectWillChange.send()
-            }
-        }
+        appShellObservationBridge.observe(snippetController.objectWillChange)
         observeAIProcessingSettingsController()
 
         let startupCoordinator = AppStartupCoordinator(
@@ -1020,60 +958,18 @@ final class MacAppState: ObservableObject {
     }
 
     private func observeStartupControllers() {
-        dataRetentionSettingsControllerObservation =
-            dataRetentionSettingsController.objectWillChange.sink { [weak self] _ in
-                DispatchQueue.main.async { [weak self] in
-                    self?.objectWillChange.send()
-                }
-            }
-        speechRuntimeSettingsControllerObservation =
-            speechRuntimeSettingsController.objectWillChange.sink { [weak self] _ in
-                DispatchQueue.main.async { [weak self] in
-                    self?.objectWillChange.send()
-                }
-            }
-        soundFeedbackSettingsControllerObservation =
-            soundFeedbackSettingsController.objectWillChange.sink { [weak self] _ in
-                DispatchQueue.main.async { [weak self] in
-                    self?.objectWillChange.send()
-                }
-            }
-        permissionCoordinatorObservation = permissionCoordinator.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in
-                self?.objectWillChange.send()
-            }
-        }
-        recoverableDictationsCoordinatorObservation =
-            recoverableDictationsCoordinator.objectWillChange.sink { [weak self] _ in
-                DispatchQueue.main.async { [weak self] in
-                    self?.objectWillChange.send()
-                }
-            }
-        dictationModeSettingsControllerObservation =
-            dictationModeSettingsController.objectWillChange.sink { [weak self] _ in
-                DispatchQueue.main.async { [weak self] in
-                    self?.objectWillChange.send()
-                }
-            }
-        aiProviderControllerObservation = aiProviderController.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in
-                self?.objectWillChange.send()
-            }
-        }
-        speechModelControllerObservation = speechModelController.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in
-                self?.objectWillChange.send()
-            }
-        }
+        appShellObservationBridge.observe(dataRetentionSettingsController.objectWillChange)
+        appShellObservationBridge.observe(speechRuntimeSettingsController.objectWillChange)
+        appShellObservationBridge.observe(soundFeedbackSettingsController.objectWillChange)
+        appShellObservationBridge.observe(permissionCoordinator.objectWillChange)
+        appShellObservationBridge.observe(recoverableDictationsCoordinator.objectWillChange)
+        appShellObservationBridge.observe(dictationModeSettingsController.objectWillChange)
+        appShellObservationBridge.observe(aiProviderController.objectWillChange)
+        appShellObservationBridge.observe(speechModelController.objectWillChange)
     }
 
     private func observeAIProcessingSettingsController() {
-        aiProcessingSettingsControllerObservation =
-            aiProcessingSettingsController.objectWillChange.sink { [weak self] _ in
-                DispatchQueue.main.async { [weak self] in
-                    self?.objectWillChange.send()
-                }
-            }
+        appShellObservationBridge.observe(aiProcessingSettingsController.objectWillChange)
     }
 
     deinit {
