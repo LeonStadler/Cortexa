@@ -10,7 +10,7 @@ import XCTest
 final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
     func testSnapshotPreservesEffectiveRuntimeAndUserConfiguration() throws {
         let snippetID = UUID()
-        let model = voiceModel(id: "fluid.phonon", providerID: "fluid")
+        let model = voiceModel(id: "fluid.phonon", providerID: "fluid", runtimeID: "fluidAudio")
         let aiModel = AIModelDescriptor(
             id: "groq::llama",
             providerID: "groq",
@@ -53,7 +53,7 @@ final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
 
         let snapshot = DictationConfigurationSnapshotFactory().make(from: input)
 
-        XCTAssertEqual(snapshot.snapshotSchemaVersion, 3)
+        XCTAssertEqual(snapshot.snapshotSchemaVersion, 4)
         XCTAssertEqual(snapshot.pipelineVersion, 1)
         XCTAssertEqual(snapshot.modelProviderID, "fluid")
         XCTAssertEqual(snapshot.modelID, "fluid.phonon")
@@ -66,9 +66,10 @@ final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
         XCTAssertEqual(snapshot.audioProcessing.dynamicNormalizationEnabled, false)
         XCTAssertEqual(snapshot.audioProcessing.noiseSuppressionLevel, 0.7)
         XCTAssertEqual(snapshot.asrOptions.effectiveLatencyProfile, "quality")
-        XCTAssertEqual(snapshot.asrOptions.effectiveThreadCount, 6)
-        XCTAssertEqual(snapshot.asrOptions.effectiveBeamSize, 4)
-        XCTAssertEqual(snapshot.asrOptions.effectiveChunkMilliseconds, 720)
+        XCTAssertEqual(snapshot.asrOptions.effectiveThreadCount, 0)
+        XCTAssertEqual(snapshot.asrOptions.effectiveBeamSize, 0)
+        XCTAssertEqual(snapshot.asrOptions.effectiveChunkMilliseconds, 0)
+        XCTAssertNil(snapshot.asrOptions.whisperDecodingOptions)
         XCTAssertEqual(snapshot.asrOptions.maximumRecordingDurationSeconds, 1800)
         XCTAssertEqual(snapshot.aiProviderID, "groq")
         XCTAssertEqual(snapshot.aiModelID, "groq::llama")
@@ -135,7 +136,10 @@ final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
                 dynamicNormalizationEnabled: false,
                 noiseSuppressionLevel: 0),
             soundFeedback: SoundFeedbackConfiguration(enabled: false, volume: 0))
-        let resolvedModel = voiceModel(id: "whisper.base", providerID: "whisper-cpp")
+        let resolvedModel = voiceModel(
+            id: "whisper.base",
+            providerID: "whisper-cpp",
+            runtimeID: "whisper.cpp")
         let resolution = SpeechModelRuntimeResolution(
             sessionID: sessionID,
             options: options,
@@ -170,11 +174,156 @@ final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
         XCTAssertEqual(attempt.configurationSnapshot.modelID, "whisper.base")
         XCTAssertEqual(attempt.configurationSnapshot.modelRevision, "fallback-revision-3")
         XCTAssertTrue(attempt.configurationSnapshot.translationEnabled)
+        XCTAssertEqual(
+            attempt.configurationSnapshot.asrOptions.whisperDecodingOptions,
+            SnapshotWhisperDecodingOptions(threadCount: 6, beamSize: 4, chunkMilliseconds: 720))
         let serializedSnapshot = String(
             data: try JSONEncoder().encode(attempt.configurationSnapshot),
             encoding: .utf8)
         XCTAssertFalse(serializedSnapshot?.contains("private-live-context") ?? true)
         XCTAssertFalse(serializedSnapshot?.contains("private-final-context") ?? true)
+    }
+
+    func testV4WhisperSnapshotKeepsDecoderTuningOutOfNeutralFields() throws {
+        let whisperModel = voiceModel(
+            id: "whisper.base",
+            providerID: VoiceProviderID.whisperCpp.rawValue,
+            runtimeID: nil)
+        let snapshot = DictationConfigurationSnapshotFactory().make(
+            from: makeInput(voiceModel: whisperModel))
+
+        XCTAssertEqual(snapshot.snapshotSchemaVersion, 4)
+        XCTAssertEqual(snapshot.asrOptions.effectiveThreadCount, 0)
+        XCTAssertEqual(snapshot.asrOptions.effectiveBeamSize, 0)
+        XCTAssertEqual(snapshot.asrOptions.effectiveChunkMilliseconds, 0)
+        XCTAssertEqual(
+            snapshot.asrOptions.whisperDecodingOptions,
+            SnapshotWhisperDecodingOptions(threadCount: 6, beamSize: 4, chunkMilliseconds: 720))
+        let roundTrip = try JSONDecoder().decode(
+            DictationConfigurationSnapshot.self,
+            from: JSONEncoder().encode(snapshot))
+        XCTAssertEqual(roundTrip, snapshot)
+
+        let configuration = try SnapshotASRConfigurationResolver().resolve(
+            snapshot: snapshot,
+            modelDescriptor: whisperModel)
+        XCTAssertEqual(configuration.threadCount, 6)
+        XCTAssertEqual(configuration.beamSize, 4)
+        XCTAssertEqual(configuration.chunkMilliseconds, 720)
+    }
+
+    func testV3WhisperSnapshotRetainsFlattenedDecoderTuningForReprocessing() throws {
+        let whisperModel = voiceModel(
+            id: "whisper.base",
+            providerID: VoiceProviderID.whisperCpp.rawValue,
+            runtimeID: nil)
+        let currentSnapshot = DictationConfigurationSnapshotFactory().make(
+            from: makeInput(voiceModel: whisperModel))
+        let encoded = try JSONEncoder().encode(currentSnapshot)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        object["snapshotSchemaVersion"] = 3
+        var asrOptions = try XCTUnwrap(object["asrOptions"] as? [String: Any])
+        asrOptions["effectiveThreadCount"] = 5
+        asrOptions["effectiveBeamSize"] = 7
+        asrOptions["effectiveChunkMilliseconds"] = 880
+        asrOptions.removeValue(forKey: "whisperDecodingOptions")
+        object["asrOptions"] = asrOptions
+        let legacySnapshot = try JSONDecoder().decode(
+            DictationConfigurationSnapshot.self,
+            from: JSONSerialization.data(withJSONObject: object))
+
+        let configuration = try SnapshotASRConfigurationResolver().resolve(
+            snapshot: legacySnapshot,
+            modelDescriptor: whisperModel)
+
+        XCTAssertEqual(configuration.threadCount, 5)
+        XCTAssertEqual(configuration.beamSize, 7)
+        XCTAssertEqual(configuration.chunkMilliseconds, 880)
+    }
+
+    func testV4WhisperSnapshotWithoutRuntimeOptionsIsRejected() throws {
+        let whisperModel = voiceModel(
+            id: "whisper.base",
+            providerID: VoiceProviderID.whisperCpp.rawValue,
+            runtimeID: nil)
+        let currentSnapshot = DictationConfigurationSnapshotFactory().make(
+            from: makeInput(voiceModel: whisperModel))
+        let encoded = try JSONEncoder().encode(currentSnapshot)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        var asrOptions = try XCTUnwrap(object["asrOptions"] as? [String: Any])
+        asrOptions.removeValue(forKey: "whisperDecodingOptions")
+        object["asrOptions"] = asrOptions
+        let snapshot = try JSONDecoder().decode(
+            DictationConfigurationSnapshot.self,
+            from: JSONSerialization.data(withJSONObject: object))
+
+        XCTAssertThrowsError(try SnapshotASRConfigurationResolver().resolve(
+            snapshot: snapshot,
+            modelDescriptor: whisperModel)) { error in
+                XCTAssertEqual(
+                    error as? JobPersistenceError,
+                    .invalidData("Der gespeicherte Whisper-Konfigurationssnapshot enthält keine Decoderoptionen."))
+            }
+    }
+
+    func testReprocessingRejectsUnsupportedSnapshotVersions() throws {
+        let whisperModel = voiceModel(
+            id: "whisper.base",
+            providerID: VoiceProviderID.whisperCpp.rawValue,
+            runtimeID: nil)
+        let currentSnapshot = DictationConfigurationSnapshotFactory().make(
+            from: makeInput(voiceModel: whisperModel))
+        let encoded = try JSONEncoder().encode(currentSnapshot)
+        let encodedObject = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+
+        for unsupportedVersion in [-1, 0, 5] {
+            var object = encodedObject
+            object["snapshotSchemaVersion"] = unsupportedVersion
+            let snapshot = try JSONDecoder().decode(
+                DictationConfigurationSnapshot.self,
+                from: JSONSerialization.data(withJSONObject: object))
+
+            XCTAssertThrowsError(try SnapshotASRConfigurationResolver().resolve(
+                snapshot: snapshot,
+                modelDescriptor: whisperModel)) { error in
+                    XCTAssertEqual(
+                        error as? JobPersistenceError,
+                        .invalidData(
+                            "Der gespeicherte Konfigurationssnapshot verwendet eine nicht unterstützte Version (\(unsupportedVersion))."))
+                }
+        }
+    }
+
+    func testV4NonWhisperSnapshotDoesNotApplyLegacyDecoderFields() throws {
+        let fluidModel = voiceModel(
+            id: "fluid.phonon",
+            providerID: "fluid",
+            runtimeID: "fluidAudio")
+        let currentSnapshot = DictationConfigurationSnapshotFactory().make(
+            from: makeInput(voiceModel: fluidModel))
+        let encoded = try JSONEncoder().encode(currentSnapshot)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        var asrOptions = try XCTUnwrap(object["asrOptions"] as? [String: Any])
+        asrOptions["effectiveThreadCount"] = 5
+        asrOptions["effectiveBeamSize"] = 7
+        asrOptions["effectiveChunkMilliseconds"] = 880
+        asrOptions["whisperDecodingOptions"] = [
+            "threadCount": 3,
+            "beamSize": 9,
+            "chunkMilliseconds": 920
+        ]
+        object["asrOptions"] = asrOptions
+        let snapshot = try JSONDecoder().decode(
+            DictationConfigurationSnapshot.self,
+            from: JSONSerialization.data(withJSONObject: object))
+
+        let configuration = try SnapshotASRConfigurationResolver().resolve(
+            snapshot: snapshot,
+            modelDescriptor: fluidModel)
+
+        XCTAssertEqual(configuration.threadCount, 0)
+        XCTAssertEqual(configuration.beamSize, 0)
+        XCTAssertEqual(configuration.chunkMilliseconds, 0)
     }
 
     private func makeInput(
@@ -212,7 +361,11 @@ final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
             asrPrompt: asrPrompt)
     }
 
-    private func voiceModel(id: String, providerID: String) -> VoiceModelDescriptor {
+    private func voiceModel(
+        id: String,
+        providerID: String,
+        runtimeID: String?
+    ) -> VoiceModelDescriptor {
         VoiceModelDescriptor(
             id: id,
             providerID: providerID,
@@ -223,6 +376,7 @@ final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
             speedScore: 5,
             accuracyScore: 5,
             sizeLabel: "test",
-            installState: .bundled)
+            installState: .bundled,
+            runtimeID: runtimeID)
     }
 }

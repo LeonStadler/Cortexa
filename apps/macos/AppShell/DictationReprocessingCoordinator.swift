@@ -318,19 +318,9 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         guard FileManager.default.fileExists(atPath: modelURL.path) else {
             throw ASREngineError.modelNotLoaded
         }
-        guard let latency = LatencyProfile(rawValue: snapshot.asrOptions.effectiveLatencyProfile) else {
-            throw JobPersistenceError.invalidData("Das gespeicherte Latenzprofil ist ungültig.")
-        }
-        let config = ASRConfig(
-            languageHint: snapshot.languageCode == "auto" ? nil : snapshot.languageCode,
-            initialPrompt: snapshot.asrPrompt,
-            translationMode: snapshot.translationEnabled ? .toEnglish : .original,
-            modelID: descriptor.id,
-            maximumRecordingDurationSeconds: snapshot.asrOptions.maximumRecordingDurationSeconds,
-            latencyProfile: latency,
-            threadCount: snapshot.asrOptions.effectiveThreadCount,
-            beamSize: snapshot.asrOptions.effectiveBeamSize,
-            chunkMilliseconds: snapshot.asrOptions.effectiveChunkMilliseconds)
+        let config = try SnapshotASRConfigurationResolver().resolve(
+            snapshot: snapshot,
+            modelDescriptor: descriptor)
         return (try SpeechRecognitionEngineFactory.make(for: descriptor), modelURL, config)
     }
 
@@ -392,5 +382,57 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         case "en": return Locale(identifier: "en_US")
         default: return Locale(identifier: languageCode)
         }
+    }
+}
+
+struct SnapshotASRConfigurationResolver {
+    func resolve(
+        snapshot: DictationConfigurationSnapshot,
+        modelDescriptor: VoiceModelDescriptor
+    ) throws -> ASRConfig {
+        guard (1...4).contains(snapshot.snapshotSchemaVersion) else {
+            throw JobPersistenceError.invalidData(
+                "Der gespeicherte Konfigurationssnapshot verwendet eine nicht unterstützte Version (\(snapshot.snapshotSchemaVersion)).")
+        }
+        guard let latency = LatencyProfile(rawValue: snapshot.asrOptions.effectiveLatencyProfile) else {
+            throw JobPersistenceError.invalidData("Das gespeicherte Latenzprofil ist ungültig.")
+        }
+        let whisperOptions: SnapshotWhisperDecodingOptions?
+        if modelDescriptor.runtime == .whisperCpp {
+            if snapshot.snapshotSchemaVersion >= 4 {
+                guard let persistedOptions = snapshot.asrOptions.whisperDecodingOptions else {
+                    throw JobPersistenceError.invalidData(
+                        "Der gespeicherte Whisper-Konfigurationssnapshot enthält keine Decoderoptionen.")
+                }
+                whisperOptions = persistedOptions
+            } else {
+                whisperOptions = nil
+            }
+        } else {
+            whisperOptions = nil
+        }
+        let isLegacySnapshot = snapshot.snapshotSchemaVersion < 4
+        let threadCount = whisperOptions?.threadCount
+            ?? (isLegacySnapshot && modelDescriptor.runtime == .whisperCpp
+                ? snapshot.asrOptions.effectiveThreadCount
+                : 0)
+        let beamSize = whisperOptions?.beamSize
+            ?? (isLegacySnapshot && modelDescriptor.runtime == .whisperCpp
+                ? snapshot.asrOptions.effectiveBeamSize
+                : 0)
+        let chunkMilliseconds = whisperOptions?.chunkMilliseconds
+            ?? (isLegacySnapshot && modelDescriptor.runtime == .whisperCpp
+                ? snapshot.asrOptions.effectiveChunkMilliseconds
+                : 0)
+        return ASRConfig(
+            languageHint: snapshot.languageCode == "auto" ? nil : snapshot.languageCode,
+            initialPrompt: snapshot.asrPrompt,
+            translationMode: snapshot.translationEnabled ? .toEnglish : .original,
+            modelID: modelDescriptor.id,
+            maximumRecordingDurationSeconds: snapshot.asrOptions.maximumRecordingDurationSeconds,
+            latencyProfile: latency,
+            threadCount: threadCount,
+            beamSize: beamSize,
+            chunkMilliseconds: chunkMilliseconds)
     }
 }

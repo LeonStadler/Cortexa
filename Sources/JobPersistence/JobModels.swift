@@ -100,6 +100,7 @@ public struct SnapshotASROptions: Codable, Equatable, Sendable {
     public let effectiveBeamSize: Int
     public let effectiveChunkMilliseconds: Int
     public let maximumRecordingDurationSeconds: Int?
+    public let whisperDecodingOptions: SnapshotWhisperDecodingOptions?
 
     public init(
         effectiveLatencyProfile: String,
@@ -108,11 +109,42 @@ public struct SnapshotASROptions: Codable, Equatable, Sendable {
         effectiveChunkMilliseconds: Int,
         maximumRecordingDurationSeconds: Int?
     ) {
+        self.init(
+            effectiveLatencyProfile: effectiveLatencyProfile,
+            effectiveThreadCount: effectiveThreadCount,
+            effectiveBeamSize: effectiveBeamSize,
+            effectiveChunkMilliseconds: effectiveChunkMilliseconds,
+            maximumRecordingDurationSeconds: maximumRecordingDurationSeconds,
+            whisperDecodingOptions: nil)
+    }
+
+    public init(
+        effectiveLatencyProfile: String,
+        effectiveThreadCount: Int,
+        effectiveBeamSize: Int,
+        effectiveChunkMilliseconds: Int,
+        maximumRecordingDurationSeconds: Int?,
+        whisperDecodingOptions: SnapshotWhisperDecodingOptions?
+    ) {
         self.effectiveLatencyProfile = effectiveLatencyProfile
         self.effectiveThreadCount = effectiveThreadCount
         self.effectiveBeamSize = effectiveBeamSize
         self.effectiveChunkMilliseconds = effectiveChunkMilliseconds
         self.maximumRecordingDurationSeconds = maximumRecordingDurationSeconds
+        self.whisperDecodingOptions = whisperDecodingOptions
+    }
+}
+
+/// Runtime-specific decoder controls persisted for Whisper attempts only.
+public struct SnapshotWhisperDecodingOptions: Codable, Equatable, Sendable {
+    public let threadCount: Int
+    public let beamSize: Int
+    public let chunkMilliseconds: Int
+
+    public init(threadCount: Int, beamSize: Int, chunkMilliseconds: Int) {
+        self.threadCount = threadCount
+        self.beamSize = beamSize
+        self.chunkMilliseconds = chunkMilliseconds
     }
 }
 

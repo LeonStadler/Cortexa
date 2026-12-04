@@ -23,8 +23,14 @@ struct DictationConfigurationSnapshotInput {
 struct DictationConfigurationSnapshotFactory {
     func make(from input: DictationConfigurationSnapshotInput) -> DictationConfigurationSnapshot {
         let aiOptions = input.aiProcessing
+        let whisperDecodingOptions = input.voiceModel?.runtime == .whisperCpp
+            ? SnapshotWhisperDecodingOptions(
+                threadCount: input.asrConfig.threadCount,
+                beamSize: input.asrConfig.beamSize,
+                chunkMilliseconds: input.asrConfig.chunkMilliseconds)
+            : nil
         return DictationConfigurationSnapshot(
-            snapshotSchemaVersion: 3,
+            snapshotSchemaVersion: 4,
             pipelineVersion: 1,
             modelProviderID: input.voiceModel?.providerID ?? input.selectedVoiceProviderID,
             modelID: input.voiceModel?.id ?? input.selectedVoiceModelID,
@@ -39,10 +45,11 @@ struct DictationConfigurationSnapshotFactory {
                 noiseSuppressionLevel: input.audioProcessing.noiseSuppressionLevel),
             asrOptions: SnapshotASROptions(
                 effectiveLatencyProfile: input.asrConfig.latencyProfile.rawValue,
-                effectiveThreadCount: input.asrConfig.threadCount,
-                effectiveBeamSize: input.asrConfig.beamSize,
-                effectiveChunkMilliseconds: input.asrConfig.chunkMilliseconds,
-                maximumRecordingDurationSeconds: input.asrConfig.maximumRecordingDurationSeconds),
+                effectiveThreadCount: 0,
+                effectiveBeamSize: 0,
+                effectiveChunkMilliseconds: 0,
+                maximumRecordingDurationSeconds: input.asrConfig.maximumRecordingDurationSeconds,
+                whisperDecodingOptions: whisperDecodingOptions),
             aiProviderID: input.aiModel?.providerID,
             aiModelID: input.aiModel?.id,
             snippetRules: input.snippetRules.map {
