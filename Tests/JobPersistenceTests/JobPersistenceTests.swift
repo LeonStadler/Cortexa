@@ -42,6 +42,58 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(backups.count, 1)
     }
 
+    func testFailedSchemaV8MigrationRollsBackAndCanBeRetried() throws {
+        let url = try temporaryDatabaseURL()
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        do {
+            let repository = try SQLiteDictationJobRepository(databaseURL: url)
+            try repository.createJobAndAttempt(job: job, attempt: attempt)
+            _ = try repository.appendResultRevision(
+                jobID: job.id, attemptID: attempt.id, transcript: "keep through failed migration", createdAt: Date())
+        }
+
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        let prepareFailedMigration = """
+            ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail;
+            ALTER TABLE result_revisions DROP COLUMN delivery_status;
+            ALTER TABLE result_revisions ADD COLUMN delivery_failure_detail TEXT;
+            PRAGMA user_version = 7;
+            """
+        XCTAssertEqual(sqlite3_exec(database, prepareFailedMigration, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+
+        XCTAssertThrowsError(try SQLiteDictationJobRepository(databaseURL: url))
+        XCTAssertEqual(try databaseSchemaVersion(at: url), 7)
+        let columnsAfterFailure = try resultRevisionColumnNames(at: url)
+        XCTAssertFalse(columnsAfterFailure.contains("delivery_status"))
+        XCTAssertTrue(columnsAfterFailure.contains("delivery_failure_detail"))
+
+        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
+        let repairDatabase = try XCTUnwrap(handle)
+        XCTAssertEqual(
+            sqlite3_exec(repairDatabase, "ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail", nil, nil, nil),
+            SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(repairDatabase), SQLITE_OK)
+
+        let retriedRepository = try SQLiteDictationJobRepository(databaseURL: url)
+        let retriedJob = try retriedRepository.job(id: job.id)
+        XCTAssertEqual(retriedJob.id, job.id)
+        XCTAssertEqual(retriedJob.state, .completed)
+        let revision = try XCTUnwrap(retriedRepository.resultRevisions(jobID: job.id).first)
+        XCTAssertEqual(revision.transcript, "keep through failed migration")
+        XCTAssertEqual(revision.deliveryStatus, .unknown)
+        XCTAssertEqual(retriedJob.activeResultRevisionID, revision.id)
+        let retriedAttempt = try retriedRepository.attempt(id: attempt.id)
+        XCTAssertEqual(retriedAttempt.id, attempt.id)
+        XCTAssertEqual(retriedAttempt.configuration, attempt.configuration)
+        XCTAssertEqual(retriedAttempt.checkpointOffset, attempt.checkpointOffset)
+        XCTAssertEqual(retriedAttempt.state, .succeeded)
+        XCTAssertEqual(try databaseSchemaVersion(at: url), 8)
+    }
+
     func testPendingDeliveryRevisionCanBeFinalizedIdempotentlyButNotConflicting() throws {
         let url = try temporaryDatabaseURL()
         let repository = try SQLiteDictationJobRepository(databaseURL: url)
@@ -1144,6 +1196,24 @@ final class JobPersistenceTests: XCTestCase {
         defer { sqlite3_finalize(query) }
         XCTAssertEqual(sqlite3_step(query), SQLITE_ROW)
         return Int(sqlite3_column_int(query, 0))
+    }
+
+    private func resultRevisionColumnNames(at url: URL) throws -> Set<String> {
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        defer { sqlite3_close(database) }
+        var statement: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(database, "PRAGMA table_info(result_revisions)", -1, &statement, nil), SQLITE_OK)
+        let query = try XCTUnwrap(statement)
+        defer { sqlite3_finalize(query) }
+        var names: Set<String> = []
+        while sqlite3_step(query) == SQLITE_ROW {
+            if let name = sqlite3_column_text(query, 1) {
+                names.insert(String(cString: name))
+            }
+        }
+        return names
     }
 
     private func persistedSnapshotData(databaseURL: URL) throws -> Data {
