@@ -1,45 +1,46 @@
 import ASRCore
-import DictationOrchestrationCore
 import Foundation
 import SessionCore
 
-enum LiveTranscriptAdmissionPolicy {
-    static func shouldAcceptPartial(hasLockedTarget: Bool, speechActivityDetected: Bool) -> Bool {
+public enum LiveTranscriptAdmissionPolicy {
+    public static func shouldAcceptPartial(hasLockedTarget: Bool, speechActivityDetected: Bool) -> Bool {
         hasLockedTarget || speechActivityDetected
     }
 }
 
 /// Builds the versioned text request produced by an admitted ASR partial.
 /// Callers serialize all methods alongside their authoritative session state.
-final class LiveTranscriptUpdateCoordinator {
+public final class LiveTranscriptUpdateCoordinator {
     private var generation: UInt64 = 0
     private var transformer = LivePartialTransformer()
     private var latestVersion: LiveInsertionVersion?
 
-    var currentVersion: LiveInsertionVersion? {
+    public init() {}
+
+    public var currentVersion: LiveInsertionVersion? {
         latestVersion
     }
 
-    func configure(generation: UInt64, stabilizer: StreamingCommitStabilizer) {
+    public func configure(generation: UInt64, stabilizer: StreamingCommitStabilizer) {
         self.generation = generation
         transformer = LivePartialTransformer(stabilizer: stabilizer)
         latestVersion = nil
     }
 
-    func invalidate(to generation: UInt64) {
+    public func invalidate(to generation: UInt64) {
         self.generation = generation
         latestVersion = nil
     }
 
-    func resetStabilizer() {
+    public func resetStabilizer() {
         transformer.resetStabilizer()
     }
 
-    func prepare(_ partial: PartialTranscript) -> PartialTranscript? {
+    public func prepare(_ partial: PartialTranscript) -> PartialTranscript? {
         transformer.prepare(partial)
     }
 
-    func makeRequest(
+    public func makeRequest(
         from partial: PartialTranscript,
         generation requestedGeneration: UInt64,
         locale: Locale,

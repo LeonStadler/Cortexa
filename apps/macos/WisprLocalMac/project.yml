@@ -24,7 +24,6 @@ targets:
     sources:
       - path: ../AppShell
       - path: ../AppShell/DictationJobOperationAdmission.swift
-      - path: ../AppShell/LiveTranscriptUpdateCoordinator.swift
       - path: ../AppShell/LiveTextDeliveryCoordinator.swift
       - path: ../AppShell/RecoverableDictationsCoordinator.swift
       - path: ../AppShell/SpeechRuntimeRetentionCoordinator.swift

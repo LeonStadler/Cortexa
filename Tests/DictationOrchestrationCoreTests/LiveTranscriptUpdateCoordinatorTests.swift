@@ -3,7 +3,6 @@ import DictationOrchestrationCore
 import Foundation
 import SessionCore
 import XCTest
-@testable import AppShellSupport
 
 final class LiveTranscriptUpdateCoordinatorTests: XCTestCase {
     func testAdmissionGateWaitsForSpeechOnlyWhenNoTargetIsBound() {
