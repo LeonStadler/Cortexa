@@ -178,6 +178,15 @@ Die offenen Issues #1–#28 und #37–#47 wurden am 2026-12-01 gegen den Archite
 - Das sind erfolgreiche, wiederholbare Modell-Kurzläufe auf einem Gerät, aber noch keine allgemeine Regressionbaseline: Die Latenzverteilung stammt aus einer kurzen synthetischen Datei und wenigen Partials; RSS ist der Gesamt-Höchstwert des isolierten XCTest-Prozesses. Nicht erfasst sind App-RSS bei echtem Mikrofon-Diktat, p50 über wiederholte vollständige Läufe, CPU/Energie oder Capture-Queue-Rückstand.
 - SwiftPM-Suite, Xcode-Projektcheck und nativer arm64-Debug-App-Build bestehen aktuell auf `2429982`. `open -n` startete das gebaute Bundle; der Settings-Smoke öffnete das Fenster und navigierte zur Allgemein-Seite. Dort wurden die fehlende NeMo-Runtime sowie nicht erteilte Mikrofon-/Accessibility-Freigaben korrekt angezeigt; es wurden keine Rechte erteilt. Das bestätigt noch keinen Aufnahme-/Einfügeablauf, Recovery-Bedienung, DMG-Installation, Crash-Recovery oder Release.
 
+## Issue-Audit der verbleibenden Arbeit (2026-12-04)
+
+- **#38 Session-Ownership:** Die Produktionsruntime verwendet `TranscriptionSessionStateMachine` über `SynchronizedSessionState` und `DictationSessionOwner`; Start/Stop/Cancel/Failure-Übergänge sowie späte Callbacks haben direkte Owner- und Integrationstests. Die Prüfung fand keinen zweiten autoritativen Sessionautomaten. Manuelle Bedien- und Permission-Smokes bleiben offen.
+- **#39/#41/#45 Persistenz und Lebenszyklus:** Schema-Migrationen v1–v8, Backup-/Rollbackverhalten, idempotenter History-Import, bestätigte Audio-Checkpoints, SIGKILL-Recovery, Löschmarker, Retention und Writer-/Reader-Leases sind durch Repository- und AppShell-Verträge abgedeckt. Nicht belegt bleiben echter Datenträger-voll-/Dateisystemfehler, das ≤1-s-Verlustziel auf Zielhardware sowie installierter Export-/Uninstaller-End-to-End.
+- **#40 Pipelines:** Live-Insertion koalesziert auf höchstens einen laufenden und einen wartenden Auftrag; Finalize und Reprocess laufen durch feste Orchestrierungsverträge mit Cancellation und persistenten Checkpoints. Keine zusätzliche Pipeline-Code-Lücke wurde gefunden. Modell-/Modusparität und Zustellung in echten Ziel-Apps bleiben offen.
+- **#43 AppShell:** `MacAppState` ist Composition-Root/UI-Projektion; Startup, Settings und Recovery delegieren an abgegrenzte Owner. Eine weitere Aufteilung nach Dateigröße allein ist nicht begründet. DE/EN, Keyboard/Accessibility, Menü, Hotkeys, Onboarding und echte Recovery-Bedienung benötigen weiterhin App-Smokes.
+
+Diese Quellprüfung bewertet keine offenen Issues als abgeschlossen. Die fehlenden praktischen Nachweise sind Abschlusskriterien und werden nicht aus Unit-/Vertragstests abgeleitet.
+
 ## Verwendung während des Refactors
 
 1. Vor Änderungen an einem Bereich müssen die referenzierten Tests auf dem Arbeitsstand ausgeführt und der tatsächliche Funktionspfad in der App geprüft sein.
