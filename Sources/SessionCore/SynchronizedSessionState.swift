@@ -90,7 +90,7 @@ public final class SynchronizedSessionState: @unchecked Sendable {
                 }
             case .abortableSession:
                 guard snapshot.state.isAbortable,
-                      snapshot.state != .finalizing,
+                      !snapshot.state.allowsFinalizationWork,
                       stopFailureRecoverySessionID != sessionID else { return nil }
             }
             let token = SessionAbortAdmissionToken(sessionID: sessionID)

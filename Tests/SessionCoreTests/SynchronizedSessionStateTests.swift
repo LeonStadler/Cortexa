@@ -214,6 +214,8 @@ final class SynchronizedSessionStateTests: XCTestCase {
         XCTAssertEqual(state.handle(.recordingStarted(sessionID: sessionID)), .applied)
         XCTAssertEqual(state.handle(.stopRequested(sessionID: sessionID)), .applied)
         XCTAssertEqual(state.handle(.finalSegment(sessionID: sessionID, text: "done")), .applied)
+        XCTAssertEqual(state.snapshot().state, .inserting)
+        XCTAssertNil(state.reserveAbort(sessionID: sessionID, condition: .abortableSession))
         XCTAssertEqual(
             state.handle(.insertSucceeded(sessionID: sessionID, operationID: UUID())),
             .applied)

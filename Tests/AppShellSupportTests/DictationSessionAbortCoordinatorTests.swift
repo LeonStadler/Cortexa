@@ -70,6 +70,30 @@ final class DictationSessionAbortCoordinatorTests: XCTestCase {
         XCTAssertFalse(sessionState.hasAbortAdmission)
     }
 
+    func testLateASRFailureCannotAbortAfterStopEnteredDelivery() async throws {
+        let sessionState = makeRecordingSession()
+        let sessionID = try XCTUnwrap(sessionState.snapshot().sessionID)
+        XCTAssertEqual(sessionState.requestStop(sessionID: sessionID), .applied)
+        XCTAssertEqual(
+            sessionState.handle(.finalSegment(sessionID: sessionID, text: "final text")),
+            .applied)
+        XCTAssertEqual(sessionState.snapshot().state, .inserting)
+        let trace = AbortLifecycleTestTrace()
+        let coordinator = makeCoordinator(
+            sessionState: sessionState,
+            sessionID: sessionID,
+            waitForInsertion: { trace.append("wait-insertion") },
+            ownsSessionAfterInsertion: true,
+            persistenceFailure: nil,
+            trace: trace)
+
+        await coordinator.abort(reason: "late ASR failure", requiredActiveSession: sessionID)
+
+        XCTAssertFalse(sessionState.hasAbortAdmission)
+        XCTAssertTrue(trace.events.isEmpty)
+        XCTAssertEqual(sessionState.snapshot().state, .inserting)
+    }
+
     func testAdmissionStaysReservedUntilJournalFinishAndRejectsDuplicateAbort() async throws {
         let sessionState = makeRecordingSession()
         let sessionID = try XCTUnwrap(sessionState.snapshot().sessionID)
