@@ -48,190 +48,79 @@ extension MacAppState {
     }
 
     func requestVoiceModelSelection(_ model: VoiceModelDescriptor) {
-        guard model.installState != .unavailable,
-            !isVoiceModelInstalled(model)
-                || voiceProviders.contains(where: { $0.id == model.providerID && $0.isAvailable })
-        else {
-            showCapabilityModelManagementAlert()
-            return
-        }
-        let policy = VoiceModelCapabilityPolicy()
-        let languages = policy.supportedLanguages(for: model)
-        guard let suggestedLanguage = policy.suggestedLanguage(
-            for: model, currentLanguage: selectedLanguage
-        ) else {
-            showCapabilityModelManagementAlert()
-            return
-        }
-
-        let conflicts = incompatibleActiveCapabilities(model: model, language: suggestedLanguage)
-        let isInstalled = isVoiceModelInstalled(model)
-        guard !conflicts.isEmpty || !isInstalled else {
-            applyVoiceModelSelection(model, language: suggestedLanguage)
-            return
-        }
-
-        let revision = voiceSelectionRevision
-        if autoResolveVoiceModelConflicts, isInstalled {
-            applyVoiceModelSelection(model, language: suggestedLanguage)
-            return
-        }
-
-        let alternatives = languages.contains(selectedLanguage)
-            ? suggestedModelsPreservingCurrentCapabilities(from: model, language: suggestedLanguage)
-            : []
-        guard isVoiceSelectionRevisionCurrent(revision) else { return }
-        let presenter = VoiceModelCapabilityPromptPresenter()
-        let response = presenter.presentModelSelection(VoiceModelSelectionPromptRequest(
-            selectedModel: promptOption(for: model, language: suggestedLanguage),
-            originalLanguage: selectedLanguage,
-            suggestedLanguage: suggestedLanguage,
-            languages: languages,
-            conflicts: conflicts,
-            alternatives: alternatives.map { promptOption(for: $0, language: suggestedLanguage) },
-            language: capabilityAppLanguage))
-        guard isVoiceSelectionRevisionCurrent(revision) else { return }
-        let chosenModel: VoiceModelDescriptor
-        let language: DictationLanguage
-        let shouldAutoResolve: Bool
-        switch response {
-        case .useSelectedModel(let modelID, let languageCode, let shouldResolve):
-            guard modelID == model.id,
-                  let selectedLanguage = languages.first(where: { $0.rawValue == languageCode }) else { return }
-            chosenModel = model
-            language = selectedLanguage
-            shouldAutoResolve = shouldResolve
-        case .useAlternative(let modelID, let shouldResolve):
-            guard let selectedModel = alternatives.first(where: { $0.id == modelID }) else { return }
-            chosenModel = selectedModel
-            language = suggestedLanguage
-            shouldAutoResolve = shouldResolve
-        case .cancel:
-            return
-        }
-        applyOrInstallVoiceModelSelection(
-            chosenModel,
-            language: language,
-            revision: revision,
-            shouldAutoResolve: shouldAutoResolve
-        )
-    }
-
-    private func applyOrInstallVoiceModelSelection(
-        _ model: VoiceModelDescriptor,
-        language: DictationLanguage,
-        revision: UInt64,
-        shouldAutoResolve: Bool
-    ) {
-        guard isVoiceModelInstalled(model) else {
-            speechModelController.installVoiceModelForCapability(model) { [weak self] in
-                guard let self, self.isVoiceSelectionRevisionCurrent(revision) else { return }
-                self.saveAutoResolveChoice(shouldAutoResolve)
-                self.applyVoiceModelSelection(model, language: language)
-            }
-            return
-        }
-        saveAutoResolveChoice(shouldAutoResolve)
-        applyVoiceModelSelection(model, language: language)
+        voiceModelSelectionCoordinator.requestModelSelection(model)
     }
 
     func requestVoiceCapability(_ choice: VoiceModelCapabilityChoice) {
-        guard let source = activeVoiceModel ?? selectedVoiceModel else {
-            applyVoiceCapability(choice, model: nil)
-            return
-        }
-        if supportsCapability(choice) {
-            applyVoiceCapability(choice, model: nil)
-            return
-        }
-
-        let policy = VoiceModelCapabilityPolicy()
-        let revision = voiceSelectionRevision
-        let usableCatalog = voiceModels.filter { model in
-            let installed = policy.isInstalled(model, files: installedVoiceModelFileNames)
-            return !installed || voiceProviders.contains {
-                $0.id == model.providerID && $0.isAvailable
-            }
-        }
-        let suggestions = policy.suggestedModels(
-            for: choice,
-            currentModel: source,
-            currentLanguage: choice.requiredLanguage(current: selectedLanguage),
-            catalog: usableCatalog,
-            installedFiles: installedVoiceModelFileNames
-        )
-        guard !suggestions.isEmpty else {
-            showCapabilityModelManagementAlert()
-            return
-        }
-        if autoResolveVoiceModelConflicts,
-            let installedSuggestion = policy.bestInstalledSuggestion(
-                for: choice,
-                currentModel: source,
-                currentLanguage: choice.requiredLanguage(current: selectedLanguage),
-                catalog: usableCatalog,
-                installedFiles: installedVoiceModelFileNames
-            ) {
-            applyVoiceCapability(choice, model: installedSuggestion)
-            return
-        }
-
-        let installedSuggestions = suggestions.filter(isVoiceModelInstalled)
-        let modelOptions = installedSuggestions.isEmpty ? suggestions : installedSuggestions
-        let presenter = VoiceModelCapabilityPromptPresenter()
-        let response = presenter.presentCapabilityChange(VoiceCapabilityChangePromptRequest(
-            options: modelOptions.map { model in
-                VoiceModelPromptOption(
-                    model: model,
-                    isInstalled: isVoiceModelInstalled(model),
-                    pausedCapabilities: incompatibleActiveCapabilities(
-                        model: model,
-                        language: choice.requiredLanguage(current: selectedLanguage)))
-            },
-            language: capabilityAppLanguage))
-        guard isVoiceSelectionRevisionCurrent(revision) else { return }
-        let selectedModelID: String
-        let shouldAutoResolve: Bool
-        switch response {
-        case .apply(let modelID, let shouldResolve):
-            selectedModelID = modelID
-            shouldAutoResolve = shouldResolve
-        case .cancel:
-            return
-        }
-        guard let selectedModel = modelOptions.first(where: { $0.id == selectedModelID }) else { return }
-        applyOrInstallCapabilityChoice(
-            choice,
-            model: selectedModel,
-            revision: revision,
-            sourceID: source.id,
-            shouldAutoResolve: shouldAutoResolve
-        )
+        voiceModelSelectionCoordinator.requestCapability(choice)
     }
 
     func resetVoiceModelCapabilityHints() {
         autoResolveVoiceModelConflicts = false
     }
 
-    private func applyOrInstallCapabilityChoice(
-        _ choice: VoiceModelCapabilityChoice,
-        model: VoiceModelDescriptor,
-        revision: UInt64,
-        sourceID: String,
-        shouldAutoResolve: Bool
-    ) {
-        guard isVoiceModelInstalled(model) else {
-            speechModelController.installVoiceModelForCapability(model) { [weak self] in
+    private var voiceModelSelectionCoordinator: VoiceModelSelectionCoordinator {
+        VoiceModelSelectionCoordinator(
+            currentContext: { [weak self] in self?.voiceModelSelectionContext },
+            isRevisionCurrent: { [weak self] revision in
+                self?.isVoiceSelectionRevisionCurrent(revision) ?? false
+            },
+            isModelInstalled: { [weak self] model in
+                self?.isVoiceModelInstalled(model) ?? false
+            },
+            installModel: { [weak self] model, completion in
+                self?.speechModelController.installVoiceModelForCapability(model, onInstalled: completion)
+            },
+            applyModelSelection: { [weak self] model, language in
+                self?.applyVoiceModelSelection(model, language: language)
+            },
+            applyCapability: { [weak self] choice, model in
+                self?.applyVoiceCapability(choice, model: model)
+            },
+            saveAutoResolveChoice: { [weak self] enabled in
+                self?.saveAutoResolveChoice(enabled)
+            },
+            presentModelSelection: { request in
+                VoiceModelCapabilityPromptPresenter().presentModelSelection(request)
+            },
+            presentCapabilityChange: { request in
+                VoiceModelCapabilityPromptPresenter().presentCapabilityChange(request)
+            },
+            showModelManagement: { [weak self] language in
                 guard let self,
-                    self.isVoiceSelectionRevisionCurrent(revision),
-                    self.activeVoiceModel?.id == sourceID else { return }
-                self.saveAutoResolveChoice(shouldAutoResolve)
-                self.applyVoiceCapability(choice, model: model)
+                    VoiceModelCapabilityPromptPresenter().presentModelManagement(language: language)
+                else { return }
+                self.selectedSettingsTab = .speech
+                self.openSettingsWindow()
             }
-            return
-        }
-        saveAutoResolveChoice(shouldAutoResolve)
-        applyVoiceCapability(choice, model: model)
+        )
+    }
+
+    private var voiceModelSelectionContext: VoiceModelSelectionContext {
+        VoiceModelSelectionContext(
+            voiceSelectionRevision: voiceSelectionRevision,
+            activeVoiceModel: activeVoiceModel,
+            selectedVoiceModel: selectedVoiceModel,
+            selectedLanguage: selectedLanguage,
+            voiceLanguageOverrides: voiceLanguageOverrides,
+            voiceModels: voiceModels,
+            voiceProviders: voiceProviders,
+            installedVoiceModelFileNames: installedVoiceModelFileNames,
+            autoResolveVoiceModelConflicts: autoResolveVoiceModelConflicts,
+            translationOutputMode: translationOutputMode,
+            streamingEnabled: streamingEnabled,
+            performanceProfile: performanceProfile,
+            appLanguage: capabilityAppLanguage
+        )
+    }
+
+    private var capabilityAppLanguage: AppLanguage {
+        let raw = UserDefaults.standard.string(forKey: "wispr.uiLanguage") ?? AppLanguage.system.rawValue
+        return AppLanguage(rawValue: raw) ?? .system
+    }
+
+    private func saveAutoResolveChoice(_ shouldAutoResolve: Bool) {
+        if shouldAutoResolve { autoResolveVoiceModelConflicts = true }
     }
 
     private func applyVoiceModelSelection(
@@ -253,46 +142,6 @@ extension MacAppState {
             voiceLanguageOverrides = updatedOverrides
             speechModelController.sanitizeSpeechModelSelections()
         }
-    }
-
-    private func incompatibleActiveCapabilities(
-        model: VoiceModelDescriptor,
-        language: DictationLanguage
-    ) -> [String] {
-        VoiceModelCapabilityPolicy().incompatibleActiveChoices(
-            model: model,
-            proposedLanguage: language,
-            translationOutput: translationOutputMode,
-            streamingEnabled: streamingEnabled,
-            performanceProfile: performanceProfile
-        ).map(capabilityText(for:))
-    }
-
-    private func suggestedModelsPreservingCurrentCapabilities(
-        from selectedModel: VoiceModelDescriptor,
-        language: DictationLanguage
-    ) -> [VoiceModelDescriptor] {
-        let policy = VoiceModelCapabilityPolicy()
-        let catalog = voiceModels.filter { model in
-            !isVoiceModelInstalled(model)
-                || voiceProviders.contains { $0.id == model.providerID && $0.isAvailable }
-        }
-        let selectableInstalledModelIDs = Set(
-            catalog.filter(isVoiceModelInstalled).map(\.id))
-        return policy.suggestedModelsPreservingActiveCapabilities(
-            currentModel: selectedModel,
-            currentLanguage: language,
-            translationOutput: translationOutputMode,
-            streamingEnabled: streamingEnabled,
-            performanceProfile: performanceProfile,
-            catalog: catalog,
-            selectableInstalledModelIDs: selectableInstalledModelIDs,
-            installedFiles: installedVoiceModelFileNames
-        )
-    }
-
-    private func saveAutoResolveChoice(_ shouldAutoResolve: Bool) {
-        if shouldAutoResolve { autoResolveVoiceModelConflicts = true }
     }
 
     private func applyVoiceCapability(
@@ -329,40 +178,5 @@ extension MacAppState {
         case .quality(let profile):
             performanceProfile = profile
         }
-    }
-
-    private func showCapabilityModelManagementAlert() {
-        if VoiceModelCapabilityPromptPresenter().presentModelManagement(language: capabilityAppLanguage) {
-            selectedSettingsTab = .speech
-            openSettingsWindow()
-        }
-    }
-
-    private func promptOption(
-        for model: VoiceModelDescriptor,
-        language: DictationLanguage
-    ) -> VoiceModelPromptOption {
-        VoiceModelPromptOption(
-            model: model,
-            isInstalled: isVoiceModelInstalled(model),
-            pausedCapabilities: incompatibleActiveCapabilities(model: model, language: language))
-    }
-
-    private func capabilityText(for choice: VoiceModelCapabilityChoice) -> String {
-        switch choice {
-        case .language:
-            capabilityAppLanguage.text("Eingabesprache", "Input language")
-        case .translation:
-            capabilityAppLanguage.text("Übersetzung", "Translation")
-        case .liveText:
-            capabilityAppLanguage.text("Live-Text", "Live text")
-        case .quality:
-            capabilityAppLanguage.text("Qualitätsprofil", "Quality profile")
-        }
-    }
-
-    private var capabilityAppLanguage: AppLanguage {
-        let raw = UserDefaults.standard.string(forKey: "wispr.uiLanguage") ?? AppLanguage.system.rawValue
-        return AppLanguage(rawValue: raw) ?? .system
     }
 }
