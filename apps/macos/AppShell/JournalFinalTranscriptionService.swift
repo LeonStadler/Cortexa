@@ -20,6 +20,6 @@ struct JournalFinalTranscriptionService {
             encoding: .float32)
         return try await engine.transcribeFile(
             url: temporaryWAVURL,
-            configuration: asrConfiguration.finalizationConfiguration())
+            configuration: engine.finalTranscriptionConfiguration(for: asrConfiguration))
     }
 }

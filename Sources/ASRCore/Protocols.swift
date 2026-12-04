@@ -17,6 +17,8 @@ public protocol SpeechRecognitionEngine: AnyObject {
     /// Stops live capture and joins pending partial inference. The caller performs the final
     /// transcription from its confirmed audio artifact via `transcribeFile(url:)`.
     func finishStreamingForFileTranscription() async throws
+    /// Returns runtime-specific options for the final file transcription of this session.
+    func finalTranscriptionConfiguration(for configuration: ASRConfig) -> ASRConfig
     func stopStreaming() async throws -> FinalTranscript
     func resetStreaming()
     func cancelStreaming()
@@ -29,6 +31,12 @@ public protocol SpeechRecognitionEngine: AnyObject {
     var onDiagnostic: ((String) -> Void)? { get set }
     var onPartial: ((PartialTranscript) -> Void)? { get set }
     var onFinalSegment: ((FinalSegment) -> Void)? { get set }
+}
+
+public extension SpeechRecognitionEngine {
+    func finalTranscriptionConfiguration(for configuration: ASRConfig) -> ASRConfig {
+        configuration
+    }
 }
 
 public protocol AudioCapture: AnyObject {

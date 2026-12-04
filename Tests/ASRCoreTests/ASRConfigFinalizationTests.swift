@@ -54,6 +54,21 @@ final class ASRConfigFinalizationTests: XCTestCase {
         XCTAssertEqual(final.chunkMilliseconds, 420)
     }
 
+    func testWhisperAdapterOwnsFinalizationQualityPromotion() {
+        let streaming = ASRConfig(
+            languageHint: "de",
+            modelID: "whisper.standard",
+            latencyProfile: .streaming,
+            beamSize: 1,
+            chunkMilliseconds: 280)
+
+        let final = WhisperCppEngine().finalTranscriptionConfiguration(for: streaming)
+
+        XCTAssertEqual(final.latencyProfile, .quality)
+        XCTAssertEqual(final.beamSize, 3)
+        XCTAssertEqual(final.chunkMilliseconds, 420)
+    }
+
     func testQualityConfigurationKeepsHigherRequestedDecodeSettings() {
         let quality = ASRConfig(
             languageHint: "en",

@@ -35,6 +35,9 @@ final class JournalFinalTranscriptionServiceTests: XCTestCase {
         XCTAssertTrue(engine.didFinishStreaming)
         XCTAssertTrue(engine.didTranscribeFile)
         XCTAssertEqual(engine.transcribedURL, temporaryWAVURL)
+        XCTAssertEqual(engine.transcribedConfiguration?.latencyProfile, .streaming)
+        XCTAssertEqual(engine.transcribedConfiguration?.beamSize, 1)
+        XCTAssertEqual(engine.transcribedConfiguration?.chunkMilliseconds, 280)
         XCTAssertEqual(transcript.text, "journal result")
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: temporaryWAVURL.path)[.size] as? NSNumber, 56)
     }
@@ -48,6 +51,7 @@ private final class JournalFinalTranscriptionTestEngine: SpeechRecognitionEngine
     private(set) var didFinishStreaming = false
     private(set) var didTranscribeFile = false
     private(set) var transcribedURL: URL?
+    private(set) var transcribedConfiguration: ASRConfig?
 
     func prepare(modelAt path: URL, config: ASRConfig) async throws {}
     func startStreaming() throws {}
@@ -68,9 +72,7 @@ private final class JournalFinalTranscriptionTestEngine: SpeechRecognitionEngine
     }
 
     func transcribeFile(url: URL, configuration: ASRConfig) async throws -> FinalTranscript {
-        XCTAssertEqual(configuration.latencyProfile, .quality)
-        XCTAssertEqual(configuration.beamSize, 3)
-        XCTAssertEqual(configuration.chunkMilliseconds, 420)
+        transcribedConfiguration = configuration
         return try await transcribeFile(url: url)
     }
 }

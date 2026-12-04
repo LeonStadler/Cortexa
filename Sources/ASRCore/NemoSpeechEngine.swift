@@ -120,7 +120,7 @@ public final class NemoSpeechEngine: SpeechRecognitionEngine {
                 throw ASREngineError.engineNotRunning
             }
             isStreaming = false
-            return (streamingSamples, config.finalizationConfiguration(), modelPath, generation)
+            return (streamingSamples, config, modelPath, generation)
         }
         let temporaryDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("nemo-stream-\(UUID().uuidString)", isDirectory: true)

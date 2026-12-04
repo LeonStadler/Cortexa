@@ -290,6 +290,10 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
         return try await transcribeFile(url: url, configuration: config)
     }
 
+    public func finalTranscriptionConfiguration(for configuration: ASRConfig) -> ASRConfig {
+        configuration.finalizationConfiguration()
+    }
+
     public func transcribeFile(
         url: URL,
         configuration: ASRConfig
