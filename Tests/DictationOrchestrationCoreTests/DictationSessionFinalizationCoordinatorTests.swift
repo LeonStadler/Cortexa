@@ -2,7 +2,6 @@ import AIProcessingCore
 import DictationOrchestrationCore
 import Foundation
 import XCTest
-@testable import AppShellSupport
 
 final class DictationSessionFinalizationCoordinatorTests: XCTestCase {
     func testFinalizeRunsStagesInOrderAndReturnsProcessedResult() async throws {
@@ -85,6 +84,84 @@ final class DictationSessionFinalizationCoordinatorTests: XCTestCase {
         XCTAssertEqual(steps.snapshot(), ["drain", "finalize-audio"])
     }
 
+    func testFinalizeStopsWhenAudioDrainFails() async {
+        let steps = LockedFinalizationSteps()
+        let request = makeRequest()
+        let coordinator = DictationSessionFinalizationCoordinator(
+            operations: DictationSessionFinalizationOperations(
+                drainAudioCapture: {
+                    steps.append("drain")
+                    throw FinalizationFailure.audioDrain
+                },
+                finalizeAudio: { _ in
+                    steps.append("finalize-audio")
+                    return FinalizedDictationTranscript(text: "unexpected", languageCode: "en")
+                },
+                waitForLiveInsertion: { steps.append("wait-live-insertion") },
+                ensureSessionActive: { _ in steps.append("ensure-active") },
+                makeFinalTextRequest: { _ in
+                    steps.append("make-request")
+                    return request
+                },
+                processFinalText: { _, _, _ in
+                    steps.append("process-text")
+                    return DictationFinalTextResult(
+                        transcript: "unexpected",
+                        languageCode: "en",
+                        processingOutcome: .bypassed(text: "unexpected", reason: "Unexpected"))
+                }))
+
+        do {
+            _ = try await coordinator.finalize(sessionID: UUID())
+            XCTFail("A failed audio drain must stop finalization.")
+        } catch FinalizationFailure.audioDrain {
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertEqual(steps.snapshot(), ["drain"])
+    }
+
+    func testSessionInvalidationAfterLiveInsertionSkipsRequestAndTextProcessing() async {
+        let steps = LockedFinalizationSteps()
+        let request = makeRequest()
+        let coordinator = DictationSessionFinalizationCoordinator(
+            operations: DictationSessionFinalizationOperations(
+                drainAudioCapture: { steps.append("drain") },
+                finalizeAudio: { _ in
+                    steps.append("finalize-audio")
+                    return FinalizedDictationTranscript(text: "raw", languageCode: "en")
+                },
+                waitForLiveInsertion: { steps.append("wait-live-insertion") },
+                ensureSessionActive: { _ in
+                    steps.append("ensure-active")
+                    throw CancellationError()
+                },
+                makeFinalTextRequest: { _ in
+                    steps.append("make-request")
+                    return request
+                },
+                processFinalText: { _, _, _ in
+                    steps.append("process-text")
+                    return DictationFinalTextResult(
+                        transcript: "unexpected",
+                        languageCode: "en",
+                        processingOutcome: .bypassed(text: "unexpected", reason: "Unexpected"))
+                }))
+
+        do {
+            _ = try await coordinator.finalize(sessionID: UUID())
+            XCTFail("A stale session must not create or process a final-text request.")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertEqual(steps.snapshot(), [
+            "drain", "finalize-audio", "wait-live-insertion", "ensure-active",
+        ])
+    }
+
     private func makeRequest() -> DictationFinalTextRequest {
         DictationFinalTextRequest(
             fallbackLocale: Locale(identifier: "en_US"),
@@ -98,6 +175,10 @@ final class DictationSessionFinalizationCoordinatorTests: XCTestCase {
             dictionaryTerms: [],
             aiDisabledReason: "Test")
     }
+}
+
+private enum FinalizationFailure: Error {
+    case audioDrain
 }
 
 private final class LockedFinalizationSteps: @unchecked Sendable {
