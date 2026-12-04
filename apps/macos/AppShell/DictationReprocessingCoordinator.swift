@@ -143,15 +143,18 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             hasConfirmedAudio = false
         }
         if !hasConfirmedAudio { audioJournalReadLease?.release() }
-        let canReprocessAudio = hasConfirmedAudio
-            && sourceAttempt.configuration.hasCompleteReprocessingOptions
-        let canReprocessText = sourceAttempt.configuration.pipelineVersion > 0
-            && activeTranscript != nil
-        guard canReprocessAudio || canResumeTextProcessing || canReprocessText else {
-            if hasConfirmedAudio {
-                throw JobPersistenceError.invalidData(
-                    "Audio kann für dieses ältere Diktat nicht erneut transkribiert werden, weil die ursprünglichen Audio- und ASR-Einstellungen fehlen.")
-            }
+        let source: DictationReprocessingSource
+        do {
+            source = try DictationReprocessingSourcePolicy().select(
+                savedASRTranscript: savedASRTranscript,
+                hasConfirmedAudio: hasConfirmedAudio,
+                hasCompatibleASRConfiguration: sourceAttempt.configuration.hasCompleteReprocessingOptions,
+                activeResultTranscript: activeTranscript?.transcript,
+                pipelineVersion: sourceAttempt.configuration.pipelineVersion)
+        } catch DictationReprocessingSourceSelectionError.confirmedAudioHasNoCompatibleASRConfiguration {
+            throw JobPersistenceError.invalidData(
+                "Audio kann für dieses ältere Diktat nicht erneut transkribiert werden, weil die ursprünglichen Audio- und ASR-Einstellungen fehlen.")
+        } catch DictationReprocessingSourceSelectionError.noRecoverableSource {
             throw JobPersistenceError.invalidData(
                 "Für dieses Diktat sind weder bestätigtes Audio noch ein gespeichertes Transkript verfügbar.")
         }
@@ -165,32 +168,29 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             configuration: sourceAttempt.configuration,
             createdAt: startedAt,
             updatedAt: startedAt,
-            checkpointStage: canResumeTextProcessing
-                ? DictationProcessingCheckpointStage.asrComplete.rawValue
-                : (canReprocessAudio
-                    ? DictationProcessingCheckpointStage.asr.rawValue
-                    : DictationProcessingCheckpointStage.text.rawValue),
+            checkpointStage: reprocessingCheckpointStage(for: source),
             checkpointOffset: sourceAttempt.checkpointOffset,
             failureMessage: nil)
         try jobStore.beginReprocessingAttempt(attempt, updatedAt: startedAt)
 
         do {
             try Task.checkCancellation()
-            if canResumeTextProcessing, let savedASRTranscript {
+            if case .savedASRCheckpoint(let transcript) = source {
                 try jobStore.saveReprocessingASRCheckpoint(
                     attemptID: attempt.id,
-                    transcript: savedASRTranscript,
+                    transcript: transcript,
                     recognizedLanguageCode: sourceAttempt.recognizedLanguageCode,
                     updatedAt: Date())
             }
             let recognition: FinalTranscript?
             var transcript: String
             let resultLanguageCode: String
-            if canResumeTextProcessing, let savedASRTranscript {
+            switch source {
+            case .savedASRCheckpoint(let savedTranscript):
                 recognition = nil
-                transcript = textProcessor.normalize(savedASRTranscript)
+                transcript = textProcessor.normalize(savedTranscript)
                 resultLanguageCode = sourceAttempt.recognizedLanguageCode ?? sourceAttempt.configuration.languageCode
-            } else if canReprocessAudio {
+            case .confirmedAudio:
                 try PCMJournalWAVConverter.convert(
                     journalURL: audioURL,
                     sampleCount: sourceAttempt.checkpointOffset,
@@ -214,9 +214,9 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                 recognition = final
                 transcript = textProcessor.normalize(final.text)
                 resultLanguageCode = final.language ?? sourceAttempt.configuration.languageCode
-            } else {
+            case .activeResult(let activeResultTranscript):
                 recognition = nil
-                transcript = textProcessor.normalize(activeTranscript?.transcript ?? "")
+                transcript = textProcessor.normalize(activeResultTranscript)
                 resultLanguageCode = sourceAttempt.configuration.languageCode
             }
             audioJournalReadLease?.release()
@@ -263,6 +263,17 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                 updatedAt: Date())
             if wasCancelled { throw CancellationError() }
             throw error
+        }
+    }
+
+    private func reprocessingCheckpointStage(for source: DictationReprocessingSource) -> String {
+        switch source {
+        case .savedASRCheckpoint:
+            return DictationProcessingCheckpointStage.asrComplete.rawValue
+        case .confirmedAudio:
+            return DictationProcessingCheckpointStage.asr.rawValue
+        case .activeResult:
+            return DictationProcessingCheckpointStage.text.rawValue
         }
     }
 
