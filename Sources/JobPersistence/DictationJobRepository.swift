@@ -1008,6 +1008,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 do {
                     try SQLiteDatabaseSnapshot.copy(source: database, to: pendingBackupURL)
                     try SQLiteDatabaseSnapshot.removePersistedPromptContexts(from: pendingBackupURL)
+                    try removeSchemaMigrationBackupSidecars(at: pendingBackupURL)
                     try FileManager.default.moveItem(at: pendingBackupURL, to: backupURL)
                     try SecurePersistence.hardenFileIfPresent(at: backupURL)
                 } catch let backupError {
@@ -1307,6 +1308,14 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
     private func removeSchemaMigrationBackupArtifacts(at backupURL: URL) throws {
         let fileManager = FileManager.default
         for path in [backupURL.path, backupURL.path + "-wal", backupURL.path + "-shm", backupURL.path + "-journal"] {
+            guard fileManager.fileExists(atPath: path) else { continue }
+            try fileManager.removeItem(atPath: path)
+        }
+    }
+
+    private func removeSchemaMigrationBackupSidecars(at backupURL: URL) throws {
+        let fileManager = FileManager.default
+        for path in [backupURL.path + "-wal", backupURL.path + "-shm", backupURL.path + "-journal"] {
             guard fileManager.fileExists(atPath: path) else { continue }
             try fileManager.removeItem(atPath: path)
         }

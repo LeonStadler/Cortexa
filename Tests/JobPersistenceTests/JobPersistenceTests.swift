@@ -355,19 +355,29 @@ final class JobPersistenceTests: XCTestCase {
     func testSchemaMigrationStopsIfBackupCannotBeCreated() throws {
         let url = try temporaryDatabaseURL()
         let job = makeJob()
-        try createVersionThreeDatabase(at: url, job: job)
+        let attempt = makeAttempt(jobID: job.id)
+        try createVersionThreeDatabase(at: url, job: job, attempt: attempt)
+        let originalSnapshot = try persistedSnapshotData(databaseURL: url)
         let blockedDirectory = url.deletingLastPathComponent().appendingPathComponent("sqlite-schema-backups")
         try Data("occupied".utf8).write(to: blockedDirectory)
         XCTAssertThrowsError(try SQLiteDictationJobRepository(databaseURL: url))
-        var handle: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
-        let database = try XCTUnwrap(handle)
-        var statement: OpaquePointer?
-        XCTAssertEqual(sqlite3_prepare_v2(database, "PRAGMA user_version", -1, &statement, nil), SQLITE_OK)
-        XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
-        XCTAssertEqual(sqlite3_column_int(statement, 0), 3)
-        sqlite3_finalize(statement)
-        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+        XCTAssertEqual(try databaseSchemaVersion(at: url), 3)
+        XCTAssertEqual(try persistedSnapshotData(databaseURL: url), originalSnapshot)
+
+        try FileManager.default.removeItem(at: blockedDirectory)
+        let repository = try SQLiteDictationJobRepository(databaseURL: url)
+        XCTAssertEqual(try repository.job(id: job.id), job)
+        XCTAssertEqual(try repository.attempt(id: attempt.id), attempt)
+        XCTAssertEqual(try databaseSchemaVersion(at: url), 8)
+
+        let backupDirectory = url.deletingLastPathComponent().appendingPathComponent("sqlite-schema-backups")
+        let backupArtifacts = try FileManager.default.contentsOfDirectory(
+            at: backupDirectory,
+            includingPropertiesForKeys: nil)
+        XCTAssertEqual(backupArtifacts.filter { $0.pathExtension == "sqlite" }.count, 1)
+        XCTAssertFalse(
+            backupArtifacts.contains { $0.lastPathComponent.contains(".sqlite.pending") },
+            "Unexpected pending backup artifacts: \(backupArtifacts.map(\.lastPathComponent).joined(separator: ", "))")
     }
 
     func testOpeningDatabaseWithForeignKeyViolationFailsBeforeMutation() throws {
@@ -1083,9 +1093,21 @@ final class JobPersistenceTests: XCTestCase {
     }
 
     private func createVersionThreeDatabase(at url: URL, job: DictationJob) throws {
+        try createVersionThreeDatabase(at: url, job: job, attempt: nil)
+    }
+
+    private func createVersionThreeDatabase(
+        at url: URL,
+        job: DictationJob,
+        attempt: DictationProcessingAttempt?
+    ) throws {
         do {
             let repository = try SQLiteDictationJobRepository(databaseURL: url)
-            try repository.createJob(job)
+            if let attempt {
+                try repository.createJobAndAttempt(job: job, attempt: attempt)
+            } else {
+                try repository.createJob(job)
+            }
         }
         var handle: OpaquePointer?
         XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
@@ -1109,6 +1131,19 @@ final class JobPersistenceTests: XCTestCase {
             .appendingPathComponent("JobPersistenceTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory.appendingPathComponent("jobs.sqlite")
+    }
+
+    private func databaseSchemaVersion(at url: URL) throws -> Int {
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        defer { sqlite3_close(database) }
+        var statement: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(database, "PRAGMA user_version", -1, &statement, nil), SQLITE_OK)
+        let query = try XCTUnwrap(statement)
+        defer { sqlite3_finalize(query) }
+        XCTAssertEqual(sqlite3_step(query), SQLITE_ROW)
+        return Int(sqlite3_column_int(query, 0))
     }
 
     private func persistedSnapshotData(databaseURL: URL) throws -> Data {
