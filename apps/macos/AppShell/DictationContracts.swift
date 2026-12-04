@@ -312,7 +312,15 @@ struct RecoverableDictationSummary: Identifiable, Equatable {
     let canReprocessAudio: Bool
     let canResumeTextProcessing: Bool
     let canReprocessText: Bool
+    let audioReprocessingUnavailableReason: AudioReprocessingUnavailableReason?
     let failureMessage: String?
+}
+
+enum AudioReprocessingUnavailableReason: Equatable {
+    case missingASRConfiguration
+    case modelNotInCatalog(modelID: String)
+    case modelArtifactMissing(modelID: String)
+    case modelArtifactResolutionFailed(modelID: String, detail: String)
 }
 
 enum DictationRuntimeError: LocalizedError {

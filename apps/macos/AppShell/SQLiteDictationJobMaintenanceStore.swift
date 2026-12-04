@@ -1,3 +1,4 @@
+import ASRCore
 import Foundation
 import JobPersistence
 import SnippetCore
@@ -8,16 +9,31 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
     private let repositoryProvider: any DictationJobRepositoryProviding
     private let audioArtifacts: any AudioJournalArtifactAccessing
     private let historyFileURL: URL
+    private let modelArtifactLocator: SpeechModelArtifactLocator
     private var audioRetentionPolicy: AudioRetentionPolicy?
 
-    init(
+    convenience init(
         repositoryProvider: any DictationJobRepositoryProviding,
         audioArtifacts: any AudioJournalArtifactAccessing,
         historyFileURL: URL
     ) {
+        self.init(
+            repositoryProvider: repositoryProvider,
+            audioArtifacts: audioArtifacts,
+            historyFileURL: historyFileURL,
+            modelArtifactLocator: SpeechModelArtifactLocator())
+    }
+
+    init(
+        repositoryProvider: any DictationJobRepositoryProviding,
+        audioArtifacts: any AudioJournalArtifactAccessing,
+        historyFileURL: URL,
+        modelArtifactLocator: SpeechModelArtifactLocator
+    ) {
         self.repositoryProvider = repositoryProvider
         self.audioArtifacts = audioArtifacts
         self.historyFileURL = historyFileURL
+        self.modelArtifactLocator = modelArtifactLocator
     }
 
     func deleteHistoryJob(id: UUID) throws {
@@ -80,6 +96,7 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary] {
         let repository = try repositoryProvider.openRepository()
         let activeHistoryJobIDs = try repository.activeHistoryJobIDs()
+        var modelAvailabilityByIdentity: [ModelAvailabilityIdentity: ModelArtifactAvailability] = [:]
         return try repository.listRecoveryJobs().compactMap { job in
             let hasAudioJournal = try audioArtifacts.containsJournal(jobID: job.id)
             let hasActiveResult = activeHistoryJobIDs.contains(job.id)
@@ -97,6 +114,25 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
             } else {
                 audioAvailable = false
             }
+            let audioReprocessingUnavailableReason: AudioReprocessingUnavailableReason?
+            if audioAvailable {
+                if !attempt.configuration.hasCompleteReprocessingOptions {
+                    audioReprocessingUnavailableReason = .missingASRConfiguration
+                } else {
+                    let identity = ModelAvailabilityIdentity(
+                        providerID: attempt.configuration.modelProviderID,
+                        modelID: attempt.configuration.modelID)
+                    if let cachedAvailability = modelAvailabilityByIdentity[identity] {
+                        audioReprocessingUnavailableReason = cachedAvailability.unavailableReason
+                    } else {
+                        let availability = speechModelAvailability(for: attempt.configuration)
+                        modelAvailabilityByIdentity[identity] = availability
+                        audioReprocessingUnavailableReason = availability.unavailableReason
+                    }
+                }
+            } else {
+                audioReprocessingUnavailableReason = nil
+            }
             guard job.state != .completed || audioAvailable || hasActiveTranscript || canResumeTextProcessing else {
                 return nil
             }
@@ -108,10 +144,51 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
                 languageCode: attempt.configuration.languageCode,
                 confirmedSampleCount: attempt.checkpointOffset,
                 hasConfirmedAudio: audioAvailable,
-                canReprocessAudio: audioAvailable && attempt.configuration.hasCompleteReprocessingOptions,
+                canReprocessAudio: audioAvailable && audioReprocessingUnavailableReason == nil,
                 canResumeTextProcessing: canResumeTextProcessing,
                 canReprocessText: hasActiveTranscript,
+                audioReprocessingUnavailableReason: audioReprocessingUnavailableReason,
                 failureMessage: attempt.failureMessage)
+        }
+    }
+
+    private func speechModelAvailability(
+        for configuration: DictationConfigurationSnapshot
+    ) -> ModelArtifactAvailability {
+        guard let descriptor = LocalVoiceModelCatalog.model(
+            id: configuration.modelID,
+            includeParakeet: true),
+              descriptor.providerID == configuration.modelProviderID else {
+            return .unavailable(.modelNotInCatalog(modelID: configuration.modelID))
+        }
+
+        do {
+            let modelURL = try modelArtifactLocator.resolveInstalledArtifact(for: descriptor)
+            guard FileManager.default.fileExists(atPath: modelURL.path) else {
+                return .unavailable(.modelArtifactMissing(modelID: configuration.modelID))
+            }
+            return .available
+        } catch {
+            return .unavailable(.modelArtifactResolutionFailed(
+                modelID: configuration.modelID,
+                detail: error.localizedDescription))
+        }
+    }
+
+    private struct ModelAvailabilityIdentity: Hashable {
+        let providerID: String
+        let modelID: String
+    }
+
+    private enum ModelArtifactAvailability {
+        case available
+        case unavailable(AudioReprocessingUnavailableReason)
+
+        var unavailableReason: AudioReprocessingUnavailableReason? {
+            switch self {
+            case .available: nil
+            case .unavailable(let reason): reason
+            }
         }
     }
 

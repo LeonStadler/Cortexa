@@ -248,16 +248,11 @@ extension SettingsView {
                                 )
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            } else if dictation.hasConfirmedAudio && !dictation.canReprocessAudio {
+                            } else if let reason = dictation.audioReprocessingUnavailableReason {
                                 Text(
-                                    text(
-                                        dictation.canReprocessText
-                                            ? "Die ursprünglichen Audio-/ASR-Einstellungen fehlen. Audio wird nicht erneut transkribiert; das gesicherte Transkript kann textverarbeitet werden."
-                                            : "Die ursprünglichen Audio-/ASR-Einstellungen fehlen. Die gesicherte Aufnahme kann nicht sicher erneut transkribiert werden.",
-                                        dictation.canReprocessText
-                                            ? "The original audio/ASR settings are missing. Audio will not be transcribed again; the saved transcript can still be reprocessed."
-                                            : "The original audio/ASR settings are missing. The saved recording cannot be safely transcribed again."
-                                    )
+                                    audioReprocessingUnavailableMessage(
+                                        reason,
+                                        canReprocessText: dictation.canReprocessText)
                                 )
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -291,7 +286,8 @@ extension SettingsView {
                                             ? text("Erneut transkribieren", "Transcribe again")
                                             : (dictation.canReprocessText
                                                 ? text("Text nachbearbeiten", "Reprocess text")
-                                                : text("Einstellungen fehlen", "Settings unavailable")))
+                                                    : audioReprocessingUnavailableTitle(
+                                                        dictation.audioReprocessingUnavailableReason)))
                                 )
                             }
                         }
@@ -408,6 +404,60 @@ extension SettingsView {
             return text("Kopiert", "Copied")
         case .failed:
             return text("Fehlgeschlagen", "Failed")
+        }
+    }
+
+    func audioReprocessingUnavailableTitle(
+        _ reason: AudioReprocessingUnavailableReason?
+    ) -> String {
+        guard let reason else {
+            return text("Einstellungen fehlen", "Settings unavailable")
+        }
+        switch reason {
+        case .missingASRConfiguration:
+            return text("Einstellungen fehlen", "Settings unavailable")
+        case .modelNotInCatalog, .modelArtifactMissing, .modelArtifactResolutionFailed:
+            return text("Modell nicht verfügbar", "Model unavailable")
+        }
+    }
+
+    func audioReprocessingUnavailableMessage(
+        _ reason: AudioReprocessingUnavailableReason,
+        canReprocessText: Bool
+    ) -> String {
+        switch reason {
+        case .missingASRConfiguration:
+            return text(
+                canReprocessText
+                    ? "Die ursprünglichen Audio-/ASR-Einstellungen fehlen. Audio wird nicht erneut transkribiert; das gesicherte Transkript kann textverarbeitet werden."
+                    : "Die ursprünglichen Audio-/ASR-Einstellungen fehlen. Die gesicherte Aufnahme kann nicht sicher erneut transkribiert werden.",
+                canReprocessText
+                    ? "The original audio/ASR settings are missing. Audio will not be transcribed again; the saved transcript can still be reprocessed."
+                    : "The original audio/ASR settings are missing. The saved recording cannot be safely transcribed again.")
+        case .modelNotInCatalog(let modelID):
+            return text(
+                canReprocessText
+                    ? "Das gespeicherte Sprachmodell \(modelID) ist nicht verfügbar. Audio kann nicht erneut transkribiert werden; das gesicherte Transkript kann textverarbeitet werden."
+                    : "Das gespeicherte Sprachmodell \(modelID) ist nicht verfügbar. Audio kann nicht erneut transkribiert werden.",
+                canReprocessText
+                    ? "The saved speech model \(modelID) is unavailable. Audio cannot be transcribed again; the saved transcript can still be reprocessed."
+                    : "The saved speech model \(modelID) is unavailable. Audio cannot be transcribed again.")
+        case .modelArtifactMissing(let modelID):
+            return text(
+                canReprocessText
+                    ? "Die Modelldatei für \(modelID) fehlt. Audio kann nicht erneut transkribiert werden; das gesicherte Transkript kann textverarbeitet werden."
+                    : "Die Modelldatei für \(modelID) fehlt. Audio kann nicht erneut transkribiert werden.",
+                canReprocessText
+                    ? "The model file for \(modelID) is missing. Audio cannot be transcribed again; the saved transcript can still be reprocessed."
+                    : "The model file for \(modelID) is missing. Audio cannot be transcribed again.")
+        case .modelArtifactResolutionFailed(let modelID, let detail):
+            return text(
+                canReprocessText
+                    ? "Das Sprachmodell \(modelID) kann nicht verwendet werden: \(detail) Das gesicherte Transkript kann weiterhin textverarbeitet werden."
+                    : "Das Sprachmodell \(modelID) kann nicht verwendet werden: \(detail)",
+                canReprocessText
+                    ? "The speech model \(modelID) cannot be used: \(detail) The saved transcript can still be reprocessed."
+                    : "The speech model \(modelID) cannot be used: \(detail)")
         }
     }
 

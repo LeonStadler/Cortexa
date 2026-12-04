@@ -304,7 +304,7 @@ final class JournalCrashRecoveryTests: XCTestCase {
                     .loadRecoverableDictations().first(where: { $0.id == jobID }))
             if boundary != "asr" {
                 XCTAssertEqual(recoverable.confirmedSampleCount, boundary == "before" ? 2 : 4)
-                XCTAssertTrue(recoverable.canReprocessAudio)
+                XCTAssertTrue(recoverable.hasConfirmedAudio)
             }
             let recoveredTranscript = boundary == "asr"
                 ? "durably recognized"

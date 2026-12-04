@@ -24,6 +24,7 @@ struct SpeechModelArtifactLocator {
     typealias ManagedModelURLProvider = (String) throws -> URL
 
     private let whisperModelsDirectoryProvider: WhisperModelsDirectoryProvider
+    private let installedWhisperModelsDirectoryProvider: WhisperModelsDirectoryProvider
     private let parakeetModelURLProvider: ManagedModelURLProvider
     private let nativeModelURLProvider: ManagedModelURLProvider
 
@@ -34,6 +35,16 @@ struct SpeechModelArtifactLocator {
                     bundle: .main,
                     appName: "WisprLocal").modelsDirectoryURL
             },
+            installedWhisperModelsDirectoryProvider: {
+                try FileManager.default.url(
+                    for: .applicationSupportDirectory,
+                    in: .userDomainMask,
+                    appropriateFor: nil,
+                    create: false)
+                    .appendingPathComponent("WisprLocal", isDirectory: true)
+                    .appendingPathComponent("runtime", isDirectory: true)
+                    .appendingPathComponent("models", isDirectory: true)
+            },
             parakeetModelURLProvider: { try VoiceModelInstaller.parakeetModelURL(fileName: $0) },
             nativeModelURLProvider: { try VoiceModelInstaller.nativeModelURL(modelID: $0) })
     }
@@ -43,9 +54,30 @@ struct SpeechModelArtifactLocator {
         parakeetModelURLProvider: @escaping ManagedModelURLProvider,
         nativeModelURLProvider: @escaping ManagedModelURLProvider
     ) {
+        self.init(
+            whisperModelsDirectoryProvider: whisperModelsDirectoryProvider,
+            installedWhisperModelsDirectoryProvider: whisperModelsDirectoryProvider,
+            parakeetModelURLProvider: parakeetModelURLProvider,
+            nativeModelURLProvider: nativeModelURLProvider)
+    }
+
+    private init(
+        whisperModelsDirectoryProvider: @escaping WhisperModelsDirectoryProvider,
+        installedWhisperModelsDirectoryProvider: @escaping WhisperModelsDirectoryProvider,
+        parakeetModelURLProvider: @escaping ManagedModelURLProvider,
+        nativeModelURLProvider: @escaping ManagedModelURLProvider
+    ) {
         self.whisperModelsDirectoryProvider = whisperModelsDirectoryProvider
+        self.installedWhisperModelsDirectoryProvider = installedWhisperModelsDirectoryProvider
         self.parakeetModelURLProvider = parakeetModelURLProvider
         self.nativeModelURLProvider = nativeModelURLProvider
+    }
+
+    func resolveInstalledArtifact(for descriptor: VoiceModelDescriptor) throws -> URL {
+        try resolve(
+            for: descriptor,
+            modelFileName: descriptor.localFileName,
+            whisperModelsDirectoryURLProvider: installedWhisperModelsDirectoryProvider)
     }
 
     func resolve(for descriptor: VoiceModelDescriptor) throws -> URL {

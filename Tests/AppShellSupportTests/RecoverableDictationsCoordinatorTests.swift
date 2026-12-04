@@ -251,6 +251,7 @@ final class RecoverableDictationsCoordinatorTests: XCTestCase {
             canReprocessAudio: false,
             canResumeTextProcessing: false,
             canReprocessText: false,
+            audioReprocessingUnavailableReason: nil,
             failureMessage: nil)
     }
 }

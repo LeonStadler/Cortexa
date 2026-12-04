@@ -8,6 +8,40 @@ import XCTest
 @testable import AppShellSupport
 
 final class DictationReprocessingCheckpointTests: XCTestCase {
+    func testRecoveryProjectionDisablesAudioReprocessingWhenSavedModelArtifactIsMissing() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("recovery-missing-asr-artifact-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let modelDirectoryURL = root.appendingPathComponent("models", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelDirectoryURL, withIntermediateDirectories: true)
+
+        let summary = try makeRecoverySummary(root: root, modelDirectoryURL: modelDirectoryURL)
+
+        XCTAssertTrue(summary.hasConfirmedAudio)
+        XCTAssertFalse(summary.canReprocessAudio)
+        XCTAssertEqual(
+            summary.audioReprocessingUnavailableReason,
+            .modelArtifactMissing(modelID: LocalVoiceModelCatalog.defaultModelID))
+    }
+
+    func testRecoveryProjectionKeepsAudioReprocessingAvailableWhenSavedModelArtifactExists() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("recovery-existing-asr-artifact-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let modelDirectoryURL = root.appendingPathComponent("models", isDirectory: true)
+        try FileManager.default.createDirectory(at: modelDirectoryURL, withIntermediateDirectories: true)
+        let descriptor = try XCTUnwrap(
+            LocalVoiceModelCatalog.model(id: LocalVoiceModelCatalog.defaultModelID, includeParakeet: true))
+        let modelFileName = try XCTUnwrap(descriptor.localFileName)
+        try Data([0x01]).write(to: modelDirectoryURL.appendingPathComponent(modelFileName))
+
+        let summary = try makeRecoverySummary(root: root, modelDirectoryURL: modelDirectoryURL)
+
+        XCTAssertTrue(summary.hasConfirmedAudio)
+        XCTAssertTrue(summary.canReprocessAudio)
+        XCTAssertNil(summary.audioReprocessingUnavailableReason)
+    }
+
     func testReprocessingRejectsJobAlreadyMarkedForDeletion() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("reprocess-deleting-job-\(UUID().uuidString)", isDirectory: true)
@@ -506,6 +540,43 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         return try JSONDecoder().decode(
             DictationConfigurationSnapshot.self,
             from: JSONSerialization.data(withJSONObject: object))
+    }
+
+    private func makeRecoverySummary(
+        root: URL,
+        modelDirectoryURL: URL
+    ) throws -> RecoverableDictationSummary {
+        let databaseURL = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let jobID = UUID()
+        let createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let attempt = DictationProcessingAttempt(
+            id: UUID(), jobID: jobID, pipeline: .finalize, state: .interrupted,
+            configuration: makeSnapshot(), createdAt: createdAt, updatedAt: createdAt,
+            checkpointStage: DictationProcessingCheckpointStage.asr.rawValue,
+            checkpointOffset: 16, failureMessage: "interrupted")
+        try repository.createJobAndAttempt(
+            job: DictationJob(
+                id: jobID, createdAt: createdAt, updatedAt: createdAt,
+                state: .interrupted, activeResultRevisionID: nil),
+            attempt: attempt)
+        let audioArtifacts = AudioJournalArtifactStore(directoryURL: audioDirectory)
+        try Data(repeating: 0, count: 16 * MemoryLayout<Float>.size)
+            .write(to: audioArtifacts.audioJournalURL(jobID: jobID))
+        let modelArtifactLocator = SpeechModelArtifactLocator(
+            whisperModelsDirectoryProvider: { modelDirectoryURL },
+            parakeetModelURLProvider: { fileName in modelDirectoryURL.appendingPathComponent(fileName) },
+            nativeModelURLProvider: { modelID in modelDirectoryURL.appendingPathComponent(modelID) })
+        let store = SQLiteDictationJobMaintenanceStore(
+            repositoryProvider: SQLiteDictationJobRepositoryProvider(databaseURL: databaseURL),
+            audioArtifacts: audioArtifacts,
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root),
+            modelArtifactLocator: modelArtifactLocator)
+
+        return try XCTUnwrap(store.loadRecoverableDictations().first(where: { $0.id == jobID }))
     }
 
     private func makeSnapshot() -> DictationConfigurationSnapshot {

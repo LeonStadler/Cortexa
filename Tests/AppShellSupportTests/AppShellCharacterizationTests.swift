@@ -208,6 +208,7 @@ final class AppShellCharacterizationTests: XCTestCase {
             canReprocessAudio: false,
             canResumeTextProcessing: false,
             canReprocessText: true,
+            audioReprocessingUnavailableReason: nil,
             failureMessage: nil
         )
         jobs.recoverableDictations = [dictation]
@@ -255,6 +256,7 @@ final class AppShellCharacterizationTests: XCTestCase {
             canReprocessAudio: false,
             canResumeTextProcessing: false,
             canReprocessText: true,
+            audioReprocessingUnavailableReason: nil,
             failureMessage: nil)
         let recoveryUpdate = expectation(description: "MacAppState forwards recovery coordinator publication")
         recoveryUpdate.assertForOverFulfill = false
