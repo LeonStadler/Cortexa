@@ -128,6 +128,63 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
         XCTAssertTrue(failedJob.failureMessage?.contains("Live transcription failed") == true)
     }
 
+    func testLateAudioJournalFailureFromPriorSessionDoesNotAbortCurrentSession() async throws {
+        let storageRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cortexa-runtime-stale-journal-failure-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: storageRoot) }
+
+        let infrastructure = DictationRuntimeFactory.makeInfrastructure(storageRootDirectory: storageRoot)
+        let sessionJobStore = CapturingAudioJournalFailureSessionJobStore(
+            base: infrastructure.durableJobCoordinator)
+        let capture = ImmediateAudioCapture()
+        let runtime = makeRuntime(
+            storageRoot: storageRoot,
+            capture: capture,
+            engine: RuntimeLifecycleTestEngine(),
+            copyTranscriptToClipboard: { _ in },
+            infrastructure: infrastructure,
+            sessionJobStore: sessionJobStore)
+        let firstRecording = expectation(description: "First session reaches recording")
+        let secondRecording = expectation(description: "Second session reaches recording")
+        let statuses = LockedRuntimeStatuses()
+        runtime.onStatus = { status in
+            statuses.append(status)
+            if status == .recording {
+                if statuses.values.filter({ $0 == .recording }).count == 1 {
+                    firstRecording.fulfill()
+                } else if statuses.values.filter({ $0 == .recording }).count == 2 {
+                    secondRecording.fulfill()
+                }
+            }
+        }
+
+        await runtime.start(options: Self.startOptions())
+        await fulfillment(of: [firstRecording], timeout: 5)
+        let firstIdentity = try XCTUnwrap(sessionJobStore.activeJobIdentity)
+
+        await runtime.cancel()
+        await runtime.saveDictationAndPrepareForTermination()
+        XCTAssertFalse(infrastructure.durableJobCoordinator.hasActiveJobOrJournal)
+
+        await runtime.start(options: Self.startOptions())
+        await fulfillment(of: [secondRecording], timeout: 5)
+        let secondIdentity = try XCTUnwrap(sessionJobStore.activeJobIdentity)
+        XCTAssertNotEqual(secondIdentity.sessionID, firstIdentity.sessionID)
+
+        try sessionJobStore.emitFailure(
+            forSessionID: firstIdentity.sessionID,
+            error: NSError(domain: "DelayedAudioJournalFailure", code: 1))
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertTrue(runtime.isSessionRunning)
+        XCTAssertEqual(sessionJobStore.activeJobIdentity?.sessionID, secondIdentity.sessionID)
+        XCTAssertFalse(statuses.values.contains(.error))
+
+        await runtime.cancel()
+        await runtime.saveDictationAndPrepareForTermination()
+        XCTAssertFalse(infrastructure.durableJobCoordinator.hasActiveJobOrJournal)
+    }
+
     func testJournalCheckpointFailureStopsCaptureAndPreservesOnlyConfirmedAudioForRetry() async throws {
         let storageRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("cortexa-runtime-checkpoint-failure-\(UUID().uuidString)")
@@ -603,6 +660,109 @@ private final class BlockingBeginDictationSessionJobStore: DictationSessionJobSt
             runtimeMode: runtimeMode,
             sessionID: sessionID,
             onFailure: onFailure)
+    }
+
+    func transition(
+        sessionID: UUID,
+        jobState: DictationJobState,
+        attemptState: ProcessingAttemptState,
+        checkpointStage: String?,
+        failureMessage: String?
+    ) throws {
+        try base.transition(
+            sessionID: sessionID,
+            jobState: jobState,
+            attemptState: attemptState,
+            checkpointStage: checkpointStage,
+            failureMessage: failureMessage)
+    }
+
+    func persistASRCheckpoint(
+        sessionID: UUID,
+        transcript: String,
+        recognizedLanguageCode: String?
+    ) throws {
+        try base.persistASRCheckpoint(
+            sessionID: sessionID,
+            transcript: transcript,
+            recognizedLanguageCode: recognizedLanguageCode)
+    }
+
+    func persistFinalResult(
+        _ transcript: String,
+        sessionID: UUID,
+        onAudioRemovalFailure: (Error) -> Void
+    ) throws -> DictationResultRevision? {
+        try base.persistFinalResult(
+            transcript,
+            sessionID: sessionID,
+            onAudioRemovalFailure: onAudioRemovalFailure)
+    }
+
+    func finalizeDeliveryStatus(
+        revisionID: UUID,
+        status: DictationDeliveryStatus,
+        failureDetail: String?
+    ) throws {
+        try base.finalizeDeliveryStatus(
+            revisionID: revisionID,
+            status: status,
+            failureDetail: failureDetail)
+    }
+
+    func discardActiveJob(
+        sessionID: UUID,
+        onAudioRemovalFailure: (Error) -> Void
+    ) throws {
+        try base.discardActiveJob(
+            sessionID: sessionID,
+            onAudioRemovalFailure: onAudioRemovalFailure)
+    }
+}
+
+private final class CapturingAudioJournalFailureSessionJobStore: DictationSessionJobStoring, @unchecked Sendable {
+    private struct CapturedFailure {
+        let jobID: UUID
+        let handler: DictationAudioJournalFailureHandler
+    }
+
+    private let base: any DictationSessionJobStoring
+    private let lock = NSLock()
+    private var failuresBySessionID: [UUID: CapturedFailure] = [:]
+
+    init(base: any DictationSessionJobStoring) {
+        self.base = base
+    }
+
+    var activeJobIdentity: ActiveDictationJobIdentity? {
+        base.activeJobIdentity
+    }
+
+    func begin(
+        configuration: DictationConfigurationSnapshot,
+        runtimeMode: DictationMode,
+        sessionID: UUID,
+        onFailure: @escaping DictationAudioJournalFailureHandler
+    ) throws -> UUID {
+        let jobID = try base.begin(
+            configuration: configuration,
+            runtimeMode: runtimeMode,
+            sessionID: sessionID,
+            onFailure: onFailure)
+        lock.lock()
+        failuresBySessionID[sessionID] = CapturedFailure(jobID: jobID, handler: onFailure)
+        lock.unlock()
+        return jobID
+    }
+
+    func emitFailure(forSessionID sessionID: UUID, error: Error) throws {
+        lock.lock()
+        let failure = failuresBySessionID[sessionID]
+        lock.unlock()
+        guard let failure else {
+            throw NSError(domain: "CapturedAudioJournalFailureSessionJobStore", code: 1)
+        }
+        failure.handler(error, failure.jobID, sessionID)
     }
 
     func transition(
