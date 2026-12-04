@@ -6,6 +6,7 @@ import XCTest
 final class LiveTextDeliveryCoordinatorTests: XCTestCase {
     func testMissingTargetRetainsLatestPreviewAndSchedulesRetry() {
         let coordinator = makeCoordinator()
+        coordinator.begin(target: nil)
         var published: [String] = []
         var retryCount = 0
 
@@ -66,7 +67,7 @@ final class LiveTextDeliveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.state.target?.insertedLength, 17)
     }
 
-    func testFailedInsertionRebindsAndInsertsIntoNewTarget() {
+    func testFailedInsertionOnBoundTargetNeverRebindsToCurrentFocus() {
         let coordinator = makeCoordinator()
         let originalTarget = makeTarget()
         let reboundTarget = makeTarget()
@@ -78,26 +79,25 @@ final class LiveTextDeliveryCoordinatorTests: XCTestCase {
             "finaler Live-Text",
             maximumMutableCharacterCount: 72,
             operations: makeOperations(
-                resolve: { reboundTarget },
+                resolve: { XCTFail("A lost bound target must never be rebound"); return reboundTarget },
                 insert: { _, receivedTarget, _, _ in
                     insertCount += 1
-                    if insertCount == 1 { throw DictationRuntimeError.focusedElementUnavailable }
-                    XCTAssertTrue(CFEqual(receivedTarget.element, reboundTarget.element))
-                    return receivedTarget
+                    throw DictationRuntimeError.focusedElementUnavailable
                 },
                 updateTargetAvailability: { availability.append($0) }
             ))
 
-        XCTAssertEqual(insertCount, 2)
+        XCTAssertEqual(insertCount, 1)
         XCTAssertEqual(availability.count, 2)
         XCTAssertNil(availability[0])
-        XCTAssertTrue(CFEqual(availability[1]!.element, reboundTarget.element))
-        XCTAssertTrue(CFEqual(coordinator.state.target?.element, reboundTarget.element))
+        XCTAssertNil(availability[1])
+        XCTAssertNil(coordinator.state.target)
         XCTAssertFalse(coordinator.state.isWaitingForTarget)
         XCTAssertEqual(coordinator.state.latestPreview, "finaler Live-Text")
+        XCTAssertTrue(coordinator.state.sessionHadBoundTarget)
     }
 
-    func testRecoverableRebindFailureRetainsPreviewAndSchedulesRetry() {
+    func testLostBoundTargetRetainsPreviewWithoutSchedulingAutomaticRetry() {
         let coordinator = makeCoordinator()
         coordinator.begin(target: makeTarget())
         var insertCount = 0
@@ -108,7 +108,7 @@ final class LiveTextDeliveryCoordinatorTests: XCTestCase {
             "Text bleibt erhalten",
             maximumMutableCharacterCount: 72,
             operations: makeOperations(
-                resolve: { self.makeTarget() },
+                resolve: { XCTFail("A lost bound target must not be resolved again"); return self.makeTarget() },
                 insert: { _, _, _, _ in
                     insertCount += 1
                     throw DictationRuntimeError.unsafePasteFallback
@@ -117,17 +117,18 @@ final class LiveTextDeliveryCoordinatorTests: XCTestCase {
                 publishDiagnostic: { diagnostics.append($0) }
             ))
 
-        XCTAssertEqual(insertCount, 2)
+        XCTAssertEqual(insertCount, 1)
         XCTAssertNil(coordinator.state.target)
-        XCTAssertTrue(coordinator.state.isWaitingForTarget)
+        XCTAssertFalse(coordinator.state.isWaitingForTarget)
         XCTAssertEqual(coordinator.state.latestPreview, "Text bleibt erhalten")
-        XCTAssertEqual(retryCount, 1)
+        XCTAssertEqual(retryCount, 0)
         XCTAssertEqual(diagnostics.count, 1)
-        XCTAssertTrue(diagnostics[0].contains("bisherige Text bleibt"))
+        XCTAssertTrue(diagnostics[0].contains("ursprüngliche Textfeld"))
     }
 
     func testRetryInsertsLatestPreviewAndClearsWaitingState() {
         let coordinator = makeCoordinator()
+        coordinator.begin(target: nil)
         let expectedTarget = makeTarget()
         coordinator.insertLivePatch(
             "gespeicherte Vorschau",

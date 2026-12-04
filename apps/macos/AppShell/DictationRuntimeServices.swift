@@ -378,6 +378,9 @@ internal struct StreamingTextInsertionService {
         replacementRange: CFRange?,
         restoreClipboard: Bool
     ) throws -> Bool {
+        guard isFocusedElement(target.element) else {
+            throw DictationRuntimeError.unsafePasteFallback
+        }
         if let expectedBundleIdentifier = target.fallbackBundleIdentifier {
             let frontmostBundleIdentifier = NSWorkspace.shared.frontmostApplication?
                 .bundleIdentifier
@@ -387,6 +390,9 @@ internal struct StreamingTextInsertionService {
         }
 
         if let replacementRange {
+            guard isFocusedElement(target.element) else {
+                throw DictationRuntimeError.unsafePasteFallback
+            }
             setSelectedRange(replacementRange, for: target.element)
         }
 
@@ -408,6 +414,9 @@ internal struct StreamingTextInsertionService {
         }
 
         let keyV: CGKeyCode = 9
+        guard isFocusedElement(target.element) else {
+            throw DictationRuntimeError.unsafePasteFallback
+        }
         let down = CGEvent(keyboardEventSource: source, virtualKey: keyV, keyDown: true)
         down?.flags = .maskCommand
         let up = CGEvent(keyboardEventSource: source, virtualKey: keyV, keyDown: false)
@@ -466,7 +475,7 @@ internal struct StreamingTextInsertionService {
 
         var autoSent = false
         if options.autoSendAfterPaste {
-            try sendReturnKey()
+            try sendReturnKey(for: lockedTarget)
             autoSent = true
         }
         return FinalInsertionMetrics(
@@ -477,6 +486,9 @@ internal struct StreamingTextInsertionService {
     }
 
     func simulateKeyboardInsertion(_ text: String, into target: LockedTextTarget) throws {
+        guard isFocusedElement(target.element) else {
+            throw DictationRuntimeError.unsafePasteFallback
+        }
         if let expectedBundleIdentifier = target.fallbackBundleIdentifier {
             let frontmostBundleIdentifier = NSWorkspace.shared.frontmostApplication?
                 .bundleIdentifier
@@ -497,6 +509,9 @@ internal struct StreamingTextInsertionService {
 
         let chunkSize = 48
         for chunkStart in stride(from: 0, to: unicodeValues.count, by: chunkSize) {
+            guard isFocusedElement(target.element) else {
+                throw DictationRuntimeError.unsafePasteFallback
+            }
             let chunkEnd = min(chunkStart + chunkSize, unicodeValues.count)
             let chunk = Array(unicodeValues[chunkStart..<chunkEnd])
 
@@ -520,7 +535,10 @@ internal struct StreamingTextInsertionService {
         }
     }
 
-    func sendReturnKey() throws {
+    func sendReturnKey(for target: LockedTextTarget) throws {
+        guard isFocusedElement(target.element) else {
+            throw DictationRuntimeError.unsafePasteFallback
+        }
         guard
             let source = CGEventSource(stateID: .hidSystemState)
                 ?? CGEventSource(stateID: .combinedSessionState)
@@ -537,6 +555,31 @@ internal struct StreamingTextInsertionService {
 
         down.post(tap: .cghidEventTap)
         up.post(tap: .cghidEventTap)
+    }
+
+    func isFocusedElement(_ target: AXUIElement, currentFocusedElement: AXUIElement?) -> Bool {
+        guard let currentFocusedElement else { return false }
+        return CFEqual(target, currentFocusedElement)
+    }
+
+    private func isFocusedElement(_ target: AXUIElement) -> Bool {
+        runOnMainThread {
+            let systemWideElement = AXUIElementCreateSystemWide()
+            var focusedElementReference: CFTypeRef?
+            let result = AXUIElementCopyAttributeValue(
+                systemWideElement,
+                kAXFocusedUIElementAttribute as CFString,
+                &focusedElementReference)
+            guard result == .success,
+                  let focusedElementReference,
+                  CFGetTypeID(focusedElementReference) == AXUIElementGetTypeID()
+            else {
+                return false
+            }
+            return isFocusedElement(
+                target,
+                currentFocusedElement: (focusedElementReference as! AXUIElement))
+        }
     }
 
     func copyTranscriptToClipboard(_ text: String) {
@@ -567,6 +610,7 @@ internal struct FinalTranscriptDeliveryService {
         _ finalText: String,
         currentOptions: DictationStartOptions?,
         activeStreamingTarget: LockedTextTarget?,
+        sessionHadBoundTarget: Bool,
         isAccessibilityTrusted: () -> Bool,
         resolveAvailableTextTarget: () -> LockedTextTarget?,
         waitForAvailableTextTarget: (UInt64) async -> LockedTextTarget?,
@@ -620,9 +664,30 @@ internal struct FinalTranscriptDeliveryService {
                 return .inserted
             } catch {
                 publishDiagnostic(
-                    "Vorhandenes Live-Textziel konnte nicht aktualisiert werden. Versuche das aktuelle Fokusziel erneut."
+                    "Das ursprüngliche Textziel ist nicht mehr verfügbar. Das finale Transkript bleibt in der History; ein anderes Textfeld wird nicht automatisch verwendet."
                 )
+                setWaitingForInsertionTarget(false)
+                if currentOptions.clipboardFallbackWhenNoTarget {
+                    copyTranscriptToClipboard(finalText)
+                    publishDiagnostic(
+                        "Das finale Transkript wurde in die Zwischenablage kopiert und in der History gespeichert.")
+                    return .copiedToClipboard
+                }
+                return .historyOnlyNoTarget
             }
+        }
+
+        if sessionHadBoundTarget {
+            setWaitingForInsertionTarget(false)
+            if currentOptions.clipboardFallbackWhenNoTarget {
+                copyTranscriptToClipboard(finalText)
+                publishDiagnostic(
+                    "Das ursprüngliche Textziel ist nicht mehr verfügbar. Das finale Transkript wurde in die Zwischenablage kopiert und in der History gespeichert.")
+                return .copiedToClipboard
+            }
+            publishDiagnostic(
+                "Das ursprüngliche Textziel ist nicht mehr verfügbar. Das finale Transkript bleibt in der History; ein anderes Textfeld wird nicht automatisch verwendet.")
+            return .historyOnlyNoTarget
         }
 
         if let resolvedTarget = resolveAvailableTextTarget() {

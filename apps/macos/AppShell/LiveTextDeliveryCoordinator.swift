@@ -5,6 +5,7 @@ import Foundation
 /// lifecycle paths that read this state from other queues.
 internal struct LiveTextDeliveryCoordinatorSnapshot {
     let target: LockedTextTarget?
+    let sessionHadBoundTarget: Bool
     let latestPreview: String
     let isWaitingForTarget: Bool
 }
@@ -34,6 +35,9 @@ internal final class LiveTextDeliveryCoordinator {
     private let lock = NSLock()
     private let insertionService: StreamingTextInsertionService
     private var target: LockedTextTarget?
+    private var sessionHadBoundTarget = false
+    private var mayAcquireTarget = false
+    private var hasReportedBoundTargetLoss = false
     private var latestPreview = ""
     private var isWaitingForTarget = false
     private var lastRecoverableInsertDiagnosticAt: Date?
@@ -46,6 +50,7 @@ internal final class LiveTextDeliveryCoordinator {
         lock.withLock {
             LiveTextDeliveryCoordinatorSnapshot(
                 target: target,
+                sessionHadBoundTarget: sessionHadBoundTarget,
                 latestPreview: latestPreview,
                 isWaitingForTarget: isWaitingForTarget)
         }
@@ -55,6 +60,9 @@ internal final class LiveTextDeliveryCoordinator {
     internal func begin(target: LockedTextTarget?) {
         lock.withLock {
             self.target = target
+            sessionHadBoundTarget = target != nil
+            mayAcquireTarget = target == nil
+            hasReportedBoundTargetLoss = false
             latestPreview = ""
             isWaitingForTarget = target == nil
             lastRecoverableInsertDiagnosticAt = nil
@@ -63,7 +71,10 @@ internal final class LiveTextDeliveryCoordinator {
 
     /// Updates the target after a final insertion path refreshes the same live target.
     internal func updateTarget(_ target: LockedTextTarget?) {
-        lock.withLock { self.target = target }
+        lock.withLock {
+            self.target = target
+            if target != nil { sessionHadBoundTarget = true }
+        }
     }
 
     /// Updates the waiting projection when the final-delivery path waits for a new target.
@@ -75,13 +86,17 @@ internal final class LiveTextDeliveryCoordinator {
     internal func reset() {
         lock.withLock {
             target = nil
+            sessionHadBoundTarget = false
+            mayAcquireTarget = false
+            hasReportedBoundTargetLoss = false
             latestPreview = ""
             isWaitingForTarget = false
             lastRecoverableInsertDiagnosticAt = nil
         }
     }
 
-    /// Applies a new live transcript, rebinding the focused target after recoverable AX failures.
+    /// Applies a new live transcript. A session that began without a target may acquire one;
+    /// a session with a bound target never redirects text after that target is lost.
     internal func insertLivePatch(
         _ patchText: String,
         maximumMutableCharacterCount: Int,
@@ -91,6 +106,10 @@ internal final class LiveTextDeliveryCoordinator {
 
         var activeTarget = state.target
         if activeTarget == nil {
+            guard lock.withLock({ mayAcquireTarget }) else {
+                retainPreviewAfterBoundTargetLoss(patchText, operations: operations)
+                return
+            }
             activeTarget = operations.resolveAvailableTarget()
             guard activeTarget != nil else {
                 markWaitingForTarget(patchText, operations: operations)
@@ -119,6 +138,14 @@ internal final class LiveTextDeliveryCoordinator {
         } catch {
             updateTarget(nil)
             operations.updateTargetAvailability(nil)
+            guard lock.withLock({ mayAcquireTarget }) else {
+                guard isRecoverableInsertionFailure(error) else {
+                    operations.abortSession("Streaming insert failed: \(error.localizedDescription)")
+                    return
+                }
+                retainPreviewAfterBoundTargetLoss(patchText, operations: operations)
+                return
+            }
             do {
                 guard var reboundTarget = operations.resolveAvailableTarget() else {
                     markWaitingForTarget(patchText, operations: operations)
@@ -185,6 +212,8 @@ internal final class LiveTextDeliveryCoordinator {
         updatedTarget.insertedLength = text.count
         lock.withLock {
             self.target = updatedTarget
+            sessionHadBoundTarget = true
+            mayAcquireTarget = false
             isWaitingForTarget = false
             latestPreview = text
         }
@@ -192,19 +221,33 @@ internal final class LiveTextDeliveryCoordinator {
         operations.publishTranscript(text)
     }
 
+    private func retainPreviewAfterBoundTargetLoss(
+        _ text: String,
+        operations: LiveTextDeliveryOperations
+    ) {
+        let shouldPublishDiagnostic = lock.withLock { () -> Bool in
+            let shouldPublish = !hasReportedBoundTargetLoss
+            hasReportedBoundTargetLoss = true
+            target = nil
+            mayAcquireTarget = false
+            isWaitingForTarget = false
+            latestPreview = text
+            return shouldPublish
+        }
+        operations.updateTargetAvailability(nil)
+        operations.publishTranscript(text)
+        if shouldPublishDiagnostic {
+            operations.publishDiagnostic(
+                "Das ursprüngliche Textfeld ist nicht mehr verfügbar. Der Text bleibt in der History; zum Einfügen bitte ein Ziel ausdrücklich auswählen.")
+        }
+    }
+
     private func handleRecoverableInsertionFailure(
         _ error: Error,
         patchText: String,
         operations: LiveTextDeliveryOperations
     ) -> Bool {
-        guard let runtimeError = error as? DictationRuntimeError else { return false }
-        switch runtimeError {
-        case .focusedElementUnavailable, .unsupportedTextTarget, .unsafePasteFallback:
-            break
-        default:
-            return false
-        }
-
+        guard isRecoverableInsertionFailure(error) else { return false }
         lock.withLock {
             target = nil
             isWaitingForTarget = true
@@ -229,6 +272,16 @@ internal final class LiveTextDeliveryCoordinator {
                 "Streaming wartet auf ein geeignetes Textfeld. Der bisherige Text bleibt erhalten.")
         }
         return true
+    }
+
+    private func isRecoverableInsertionFailure(_ error: Error) -> Bool {
+        guard let runtimeError = error as? DictationRuntimeError else { return false }
+        switch runtimeError {
+        case .focusedElementUnavailable, .unsupportedTextTarget, .unsafePasteFallback:
+            return true
+        default:
+            return false
+        }
     }
 }
 

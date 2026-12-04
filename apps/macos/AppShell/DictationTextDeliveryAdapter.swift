@@ -72,6 +72,7 @@ internal struct DictationTextDeliveryAdapter {
             finalText,
             currentOptions: currentOptions(),
             activeStreamingTarget: liveDeliveryCoordinator.state.target,
+            sessionHadBoundTarget: liveDeliveryCoordinator.state.sessionHadBoundTarget,
             isAccessibilityTrusted: isAccessibilityTrusted,
             resolveAvailableTextTarget: { resolveAvailableTextTarget() },
             waitForAvailableTextTarget: { timeout in
@@ -164,7 +165,7 @@ internal struct DictationTextDeliveryAdapter {
             preservingPrefixLength: 0)
         var autoSent = false
         if options.autoSendAfterPaste {
-            try insertionService.sendReturnKey()
+            try insertionService.sendReturnKey(for: lockedTarget)
             autoSent = true
         }
         return FinalInsertionMetrics(
