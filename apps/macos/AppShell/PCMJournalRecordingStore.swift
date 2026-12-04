@@ -38,16 +38,27 @@ final class PCMJournalRecordingStore: @unchecked Sendable {
             activeSessionID = sessionID
             writerFailure = nil
         }
-        let newWriter = try PCMJournalWriter(
-            fileURL: journalURL,
-            confirmedSampleOffset: 0,
-            maximumPendingSamples: 16_000,
-            checkpointHandler: { checkpoint in
-                try checkpointHandler(checkpoint.sampleOffset)
-            },
-            failureHandler: { [weak self] error in
-                self?.recordFailure(error, jobID: jobID, sessionID: sessionID, handler: failureHandler)
-            })
+        let newWriter: PCMJournalWriter
+        do {
+            newWriter = try PCMJournalWriter(
+                fileURL: journalURL,
+                confirmedSampleOffset: 0,
+                maximumPendingSamples: 16_000,
+                checkpointHandler: { checkpoint in
+                    try checkpointHandler(checkpoint.sampleOffset)
+                },
+                failureHandler: { [weak self] error in
+                    self?.recordFailure(error, jobID: jobID, sessionID: sessionID, handler: failureHandler)
+                })
+        } catch {
+            withLock {
+                guard activeJobID == jobID, activeSessionID == sessionID else { return }
+                activeJobID = nil
+                activeSessionID = nil
+                writerFailure = nil
+            }
+            throw error
+        }
         withLock {
             finishTask = nil
             writer = newWriter

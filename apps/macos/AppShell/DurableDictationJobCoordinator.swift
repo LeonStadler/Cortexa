@@ -32,6 +32,16 @@ final class AudioJournalReadLease: @unchecked Sendable {
     }
 }
 
+struct DurableDictationJobStartRecoveryError: Error, Equatable, LocalizedError, Sendable {
+    let journalStartFailure: String
+    let recoveryFailures: [String]
+
+    var errorDescription: String? {
+        "Audiojournal konnte nicht geöffnet werden: \(journalStartFailure). "
+            + recoveryFailures.joined(separator: "; ")
+    }
+}
+
 final class DurableDictationJobCoordinator: @unchecked Sendable {
     typealias AudioJournalFailureHandler = DictationAudioJournalFailureHandler
 
@@ -203,16 +213,50 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
                 sessionID: sessionID)
         }
 
-        try audioJournalRecordingStore.start(
-            jobID: jobID,
-            attemptID: attemptID,
-            sessionID: sessionID,
-            journalURL: audioJournalURL(jobID: jobID),
-            checkpointHandler: { sampleOffset in
-                try repository.updateAudioCheckpoint(
-                    attemptID: attemptID, sampleOffset: sampleOffset, updatedAt: Date())
-            },
-            failureHandler: onFailure)
+        do {
+            try audioJournalRecordingStore.start(
+                jobID: jobID,
+                attemptID: attemptID,
+                sessionID: sessionID,
+                journalURL: audioJournalURL(jobID: jobID),
+                checkpointHandler: { sampleOffset in
+                    try repository.updateAudioCheckpoint(
+                        attemptID: attemptID, sampleOffset: sampleOffset, updatedAt: Date())
+                },
+                failureHandler: onFailure)
+        } catch let journalStartError {
+            withLock {
+                guard activeJobValue?.jobID == jobID,
+                      activeJobValue?.sessionID == sessionID else { return }
+                activeJobValue = nil
+            }
+
+            var recoveryFailures: [String] = []
+            do {
+                try repository.transitionJobAndAttempt(
+                    jobID: jobID,
+                    attemptID: attemptID,
+                    jobState: .failed,
+                    attemptState: .failed,
+                    checkpointStage: nil,
+                    failureMessage: journalStartError.localizedDescription,
+                    updatedAt: Date())
+            } catch {
+                recoveryFailures.append("Jobstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
+            }
+            do {
+                try audioJournalArtifactStore.removeAudioJournal(jobID: jobID)
+            } catch {
+                recoveryFailures.append("Unvollständiges Audiojournal konnte nicht entfernt werden: \(error.localizedDescription)")
+            }
+
+            guard recoveryFailures.isEmpty else {
+                throw DurableDictationJobStartRecoveryError(
+                    journalStartFailure: journalStartError.localizedDescription,
+                    recoveryFailures: recoveryFailures)
+            }
+            throw journalStartError
+        }
         return jobID
     }
 
