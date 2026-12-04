@@ -551,8 +551,7 @@ final class DictationRuntime: @unchecked Sendable {
                             guard self.sessionState.snapshot().sessionID == sessionID,
                                   !self.sessionCleanupGate.isActive,
                                   !self.sessionState.hasAbortAdmission else { return false }
-                            return self.sessionState.handle(
-                                .cancelRequested(sessionID: sessionID)) == .applied
+                            return self.sessionState.requestCancellation(sessionID: sessionID) == .applied
                         }
                     },
                     waitForDurableJobStart: { [weak self] sessionID in
@@ -643,9 +642,10 @@ final class DictationRuntime: @unchecked Sendable {
                     return self.withSessionLock { self.activeAttempt?.options.soundFeedback }
                 },
                 markFailed: { [weak self] sessionID, reason in
-                    _ = self?.handleSessionEvent(
-                        .sessionFailed(sessionID: sessionID, reason: reason),
-                        forSessionID: sessionID)
+                    guard let self else { return }
+                    _ = self.withSessionLock {
+                        self.sessionState.fail(sessionID: sessionID, reason: reason)
+                    }
                 },
                 persistFailed: { [weak self] sessionID, reason in
                     guard let self else { throw CancellationError() }
@@ -1099,9 +1099,9 @@ final class DictationRuntime: @unchecked Sendable {
                 operations: DictationSessionStopOperations(
                     admitStop: { [weak self] sessionID in
                         guard let self else { return false }
-                        return self.handleSessionEvent(
-                            .stopRequested(sessionID: sessionID),
-                            forSessionID: sessionID) == .applied
+                        return self.withSessionLock {
+                            self.sessionState.requestStop(sessionID: sessionID) == .applied
+                        }
                     },
                     publishStopBegin: { [weak self] in
                         self?.publishDebug("dictation.stop.begin")
@@ -1172,9 +1172,10 @@ final class DictationRuntime: @unchecked Sendable {
                     publishFinalTranscript: { [weak self] event in self?.publishFinalTranscript(event) },
                     publishDebug: { [weak self] message in self?.publishDebug(message) },
                     markSessionFailed: { [weak self] sessionID, reason in
-                        _ = self?.handleSessionEvent(
-                            .sessionFailed(sessionID: sessionID, reason: reason),
-                            forSessionID: sessionID)
+                        guard let self else { return }
+                        _ = self.withSessionLock {
+                            self.sessionState.fail(sessionID: sessionID, reason: reason)
+                        }
                     },
                     persistInterrupted: { [weak self] sessionID in
                         guard let self else { throw CancellationError() }

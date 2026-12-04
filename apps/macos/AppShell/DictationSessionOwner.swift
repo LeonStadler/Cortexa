@@ -23,6 +23,20 @@ final class DictationSessionOwner: @unchecked Sendable {
         synchronizedState.handle(.startRequested(sessionID: sessionID, mode: mode))
     }
 
+    func requestStop(sessionID: UUID) -> SessionEventDisposition {
+        synchronizedState.handle(.stopRequested(sessionID: sessionID), forSessionID: sessionID)
+    }
+
+    func requestCancellation(sessionID: UUID) -> SessionEventDisposition {
+        synchronizedState.handle(.cancelRequested(sessionID: sessionID), forSessionID: sessionID)
+    }
+
+    func fail(sessionID: UUID, reason: String) -> SessionEventDisposition {
+        synchronizedState.handle(
+            .sessionFailed(sessionID: sessionID, reason: reason),
+            forSessionID: sessionID)
+    }
+
     func markRecordingStarted(sessionID: UUID) -> SessionEventDisposition {
         synchronizedState.handle(.recordingStarted(sessionID: sessionID), forSessionID: sessionID)
     }

@@ -36,4 +36,41 @@ final class DictationSessionOwnerTests: XCTestCase {
             owner.commitStableTranscript(sessionID: UUID(), committedPrefix: "stale", tail: ""),
             .ignoredStaleSession)
     }
+
+    func testStopTransitionIsSessionBoundAndRejectsDuplicateStop() {
+        let owner = DictationSessionOwner()
+        let sessionID = UUID()
+        XCTAssertEqual(owner.requestStart(sessionID: sessionID, mode: .streamingInsert), .applied)
+        XCTAssertEqual(owner.markRecordingStarted(sessionID: sessionID), .applied)
+
+        XCTAssertEqual(owner.requestStop(sessionID: UUID()), .ignoredStaleSession)
+        XCTAssertEqual(owner.requestStop(sessionID: sessionID), .applied)
+        XCTAssertEqual(owner.requestStop(sessionID: sessionID), .ignoredInvalidTransition)
+        XCTAssertEqual(owner.snapshot().state, .finalizing)
+    }
+
+    func testCancellationTransitionIsSessionBoundAndRejectsDuplicateCancellation() {
+        let owner = DictationSessionOwner()
+        let sessionID = UUID()
+        XCTAssertEqual(owner.requestStart(sessionID: sessionID, mode: .finalizeInsert), .applied)
+
+        XCTAssertEqual(owner.requestCancellation(sessionID: UUID()), .ignoredStaleSession)
+        XCTAssertEqual(owner.requestCancellation(sessionID: sessionID), .applied)
+        XCTAssertEqual(owner.requestCancellation(sessionID: sessionID), .ignoredInvalidTransition)
+        XCTAssertEqual(owner.snapshot().state, .cancelled)
+    }
+
+    func testFailureTransitionIsSessionBoundAndRejectsDuplicateFailure() {
+        let owner = DictationSessionOwner()
+        let sessionID = UUID()
+        XCTAssertEqual(owner.requestStart(sessionID: sessionID, mode: .streamingInsert), .applied)
+        XCTAssertEqual(owner.markRecordingStarted(sessionID: sessionID), .applied)
+
+        XCTAssertEqual(owner.fail(sessionID: UUID(), reason: "stale"), .ignoredStaleSession)
+        XCTAssertEqual(owner.fail(sessionID: sessionID, reason: "audio failed"), .applied)
+        XCTAssertEqual(
+            owner.fail(sessionID: sessionID, reason: "duplicate failure"),
+            .ignoredInvalidTransition)
+        XCTAssertEqual(owner.snapshot().state, .error(recoverable: true, message: "audio failed"))
+    }
 }
