@@ -96,6 +96,7 @@ let package = Package(
             dependencies: ["SessionCore"]
         ),
         .testTarget(name: "JobPersistenceTests", dependencies: ["JobPersistence"]),
+        .testTarget(name: "TextTargetMacTests", dependencies: ["TextTargetMac"]),
         .testTarget(
             name: "CapabilityCoreTests",
             dependencies: ["CapabilityCore"]

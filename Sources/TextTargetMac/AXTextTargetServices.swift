@@ -326,28 +326,6 @@ public final class AXTextTargetResolver: TextTargetResolver {
     }
 }
 
-private struct PasteboardSnapshot {
-    let items: [NSPasteboardItem]
-
-    static func capture(from pasteboard: NSPasteboard) -> PasteboardSnapshot {
-        let copiedItems =
-            pasteboard.pasteboardItems?.compactMap { item in
-                item.copy() as? NSPasteboardItem
-            } ?? []
-        return PasteboardSnapshot(items: copiedItems)
-    }
-
-    var isEmpty: Bool {
-        items.isEmpty
-    }
-
-    func restore(to pasteboard: NSPasteboard) {
-        pasteboard.clearContents()
-        guard !items.isEmpty else { return }
-        pasteboard.writeObjects(items)
-    }
-}
-
 public final class AXTextInserter: TextInserter {
     private let useClipboardFallback: Bool
     private let allowUnsafeStreamingClipboardFallback: Bool
@@ -425,7 +403,7 @@ public final class AXTextInserter: TextInserter {
     }
 
     private func pasteWithClipboard(_ text: String, target: TextTargetSnapshot) throws {
-        try runOnMainThread {
+        _ = try runOnMainThread {
             if let expectedBundleIdentifier = target.fallbackBundleIdentifier {
                 let frontmostBundleIdentifier = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
                 guard frontmostBundleIdentifier == expectedBundleIdentifier else {
@@ -433,29 +411,24 @@ public final class AXTextInserter: TextInserter {
                 }
             }
 
-            let pasteboard = NSPasteboard.general
-            let previousSnapshot = PasteboardSnapshot.capture(from: pasteboard)
+            _ = try MainActor.assumeIsolated {
+                try ClipboardPasteRestorationCoordinator.shared.paste(
+                    text,
+                    restorePreviousContents: true
+                ) {
+                    guard let source = CGEventSource(stateID: .hidSystemState) else {
+                        throw TextTargetError.unableToWriteValue
+                    }
 
-            pasteboard.clearContents()
+                    let vDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true)
+                    vDown?.flags = .maskCommand
+                    let vUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false)
+                    vUp?.flags = .maskCommand
 
-            defer {
-                usleep(50_000)
-                previousSnapshot.restore(to: pasteboard)
+                    vDown?.post(tap: .cghidEventTap)
+                    vUp?.post(tap: .cghidEventTap)
+                }
             }
-
-            pasteboard.setString(text, forType: .string)
-
-            guard let source = CGEventSource(stateID: .hidSystemState) else {
-                throw TextTargetError.unableToWriteValue
-            }
-
-            let vDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true)
-            vDown?.flags = .maskCommand
-            let vUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false)
-            vUp?.flags = .maskCommand
-
-            vDown?.post(tap: .cghidEventTap)
-            vUp?.post(tap: .cghidEventTap)
         }
     }
 }

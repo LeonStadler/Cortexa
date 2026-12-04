@@ -25,7 +25,7 @@ internal struct LockedTextTarget {
 
 internal struct FinalInsertionMetrics {
     let path: String
-    let clipboardRestored: Bool
+    let clipboardRestoreScheduled: Bool
     let autoSent: Bool
 }
 
@@ -289,7 +289,7 @@ internal struct StreamingTextInsertionService {
         preservingPrefixLength: Int = 0,
         restoreClipboardAfterPaste: Bool,
         onTargetUpdated: (LockedTextTarget) -> Void
-    ) throws -> (path: String, clipboardRestored: Bool) {
+    ) throws -> (path: String, clipboardRestoreScheduled: Bool) {
         try runOnMainThread {
             var valueRef: CFTypeRef?
             let readResult = AXUIElementCopyAttributeValue(
@@ -300,7 +300,7 @@ internal struct StreamingTextInsertionService {
                         location: max(0, lockedTarget.insertionLocation),
                         length: max(0, lockedTarget.insertedLength)
                     )
-                    let clipboardRestored = try pasteIntoFallbackTarget(
+                    let clipboardRestoreScheduled = try pasteIntoFallbackTarget(
                         lockedTarget,
                         text: text,
                         replacementRange: replacementRange,
@@ -309,7 +309,7 @@ internal struct StreamingTextInsertionService {
                     var updated = lockedTarget
                     updated.insertedLength = text.count
                     onTargetUpdated(updated)
-                    return ("clipboardPaste", clipboardRestored)
+                    return ("clipboardPaste", clipboardRestoreScheduled)
                 }
                 throw DictationRuntimeError.focusedElementUnavailable
             }
@@ -339,7 +339,7 @@ internal struct StreamingTextInsertionService {
                         location: replacementStart,
                         length: max(0, replacementEnd - replacementStart)
                     )
-                    let clipboardRestored = try pasteIntoFallbackTarget(
+                    let clipboardRestoreScheduled = try pasteIntoFallbackTarget(
                         lockedTarget,
                         text: String(text.dropFirst(preservedLength)),
                         replacementRange: replacementRange,
@@ -348,7 +348,7 @@ internal struct StreamingTextInsertionService {
                     var updated = lockedTarget
                     updated.insertedLength = text.count
                     onTargetUpdated(updated)
-                    return ("clipboardPaste", clipboardRestored)
+                    return ("clipboardPaste", clipboardRestoreScheduled)
                 }
                 throw DictationRuntimeError.focusedElementUnavailable
             }
@@ -402,35 +402,30 @@ internal struct StreamingTextInsertionService {
             setSelectedRange(replacementRange, for: target.element)
         }
 
-        let pasteboard = NSPasteboard.general
-        let previousSnapshot = PasteboardSnapshot.capture(from: pasteboard)
+        return try runOnMainThread {
+            try MainActor.assumeIsolated {
+                try ClipboardPasteRestorationCoordinator.shared.paste(
+                    text,
+                    restorePreviousContents: restoreClipboard
+                ) {
+                    guard let source = CGEventSource(stateID: .combinedSessionState) else {
+                        throw DictationRuntimeError.focusedElementUnavailable
+                    }
 
-        defer {
-            if restoreClipboard {
-                usleep(50_000)
-                previousSnapshot.restore(to: pasteboard)
+                    let keyV: CGKeyCode = 9
+                    guard isFocusedElement(target.element) else {
+                        throw DictationRuntimeError.unsafePasteFallback
+                    }
+                    let down = CGEvent(keyboardEventSource: source, virtualKey: keyV, keyDown: true)
+                    down?.flags = .maskCommand
+                    let up = CGEvent(keyboardEventSource: source, virtualKey: keyV, keyDown: false)
+                    up?.flags = .maskCommand
+
+                    down?.post(tap: .cghidEventTap)
+                    up?.post(tap: .cghidEventTap)
+                }
             }
         }
-
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-
-        guard let source = CGEventSource(stateID: .combinedSessionState) else {
-            throw DictationRuntimeError.focusedElementUnavailable
-        }
-
-        let keyV: CGKeyCode = 9
-        guard isFocusedElement(target.element) else {
-            throw DictationRuntimeError.unsafePasteFallback
-        }
-        let down = CGEvent(keyboardEventSource: source, virtualKey: keyV, keyDown: true)
-        down?.flags = .maskCommand
-        let up = CGEvent(keyboardEventSource: source, virtualKey: keyV, keyDown: false)
-        up?.flags = .maskCommand
-
-        down?.post(tap: .cghidEventTap)
-        up?.post(tap: .cghidEventTap)
-        return restoreClipboard
     }
 
     private func setSelectedRange(_ range: CFRange, for element: AXUIElement) {
@@ -452,7 +447,7 @@ internal struct StreamingTextInsertionService {
         allowFallbackPaste: Bool,
         onTargetUpdated: (LockedTextTarget) -> Void
     ) throws -> FinalInsertionMetrics {
-        let insertion: (path: String, clipboardRestored: Bool)
+        let insertion: (path: String, clipboardRestoreScheduled: Bool)
         if options.simulateKeypresses {
             do {
                 try simulateKeyboardInsertion(text, into: lockedTarget)
@@ -460,12 +455,12 @@ internal struct StreamingTextInsertionService {
             } catch {
                 guard mayAttemptPasteFallback(after: error) else { throw error }
                 if allowFallbackPaste {
-                    let clipboardRestored = try pasteIntoFallbackTarget(
+                    let clipboardRestoreScheduled = try pasteIntoFallbackTarget(
                         lockedTarget,
                         text: text,
                         restoreClipboard: options.restoreClipboardAfterPaste
                     )
-                    insertion = ("clipboardPaste", clipboardRestored)
+                    insertion = ("clipboardPaste", clipboardRestoreScheduled)
                 } else {
                     throw error
                 }
@@ -487,7 +482,7 @@ internal struct StreamingTextInsertionService {
         }
         return FinalInsertionMetrics(
             path: insertion.path,
-            clipboardRestored: insertion.clipboardRestored,
+            clipboardRestoreScheduled: insertion.clipboardRestoreScheduled,
             autoSent: autoSent
         )
     }
@@ -782,23 +777,5 @@ internal struct FinalTranscriptDeliveryService {
         publishDiagnostic(
             "Kein Textfeld gewählt. Das finale Transkript bleibt in der History verfügbar.")
         return .historyOnlyNoTarget
-    }
-}
-
-private struct PasteboardSnapshot {
-    let items: [NSPasteboardItem]
-
-    static func capture(from pasteboard: NSPasteboard) -> PasteboardSnapshot {
-        let copiedItems =
-            pasteboard.pasteboardItems?.compactMap { item in
-                item.copy() as? NSPasteboardItem
-            } ?? []
-        return PasteboardSnapshot(items: copiedItems)
-    }
-
-    func restore(to pasteboard: NSPasteboard) {
-        pasteboard.clearContents()
-        guard !items.isEmpty else { return }
-        pasteboard.writeObjects(items)
     }
 }

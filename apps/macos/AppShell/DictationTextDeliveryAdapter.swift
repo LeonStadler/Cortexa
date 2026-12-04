@@ -123,7 +123,7 @@ internal struct DictationTextDeliveryAdapter {
         in lockedTarget: LockedTextTarget,
         allowFallbackPaste: Bool,
         preservingPrefixLength: Int
-    ) throws -> (path: String, clipboardRestored: Bool) {
+    ) throws -> (path: String, clipboardRestoreScheduled: Bool) {
         try insertionService.replaceInsertedText(
             text,
             in: lockedTarget,
@@ -170,12 +170,12 @@ internal struct DictationTextDeliveryAdapter {
         }
         return FinalInsertionMetrics(
             path: insertion.path,
-            clipboardRestored: insertion.clipboardRestored,
+            clipboardRestoreScheduled: insertion.clipboardRestoreScheduled,
             autoSent: autoSent)
     }
 
     private func publishFinalDeliveryMetrics(_ metrics: FinalInsertionMetrics) {
         publishDebug(
-            "dictation.final_delivery path=\(metrics.path) clipboardRestored=\(metrics.clipboardRestored) autoSent=\(metrics.autoSent)")
+            "dictation.final_delivery path=\(metrics.path) clipboardRestoreScheduled=\(metrics.clipboardRestoreScheduled) autoSent=\(metrics.autoSent)")
     }
 }

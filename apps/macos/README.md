@@ -87,8 +87,8 @@ Operational notes:
 - If the focused text element briefly disappears during startup, the dictation runtime can recover by reusing the last known AX text target in the same frontmost app.
 - Dictation can start even when no text field is currently active; streaming waits and inserts once a target is focused, and the final transcript waits up to five seconds after stop before either inserting, copying to the clipboard, or falling back to history-only retention depending on the chosen delivery mode.
 - Recoverable streaming target errors no longer push the whole runtime into a broken state; the runtime keeps the current transcript buffered and resumes insertion when a writable text target becomes available again.
-- Final-delivery diagnostics now record whether the result was written via direct AX value-set, clipboard paste fallback, or simulated keyboard input, and whether clipboard restore plus auto-send actually ran.
-- Clipboard restoration now snapshots and restores the full pasteboard item list for clipboard-based delivery instead of only restoring a plain string value.
+- Final-delivery diagnostics now record whether the result was written via direct AX value-set, clipboard paste fallback, or simulated keyboard input, and whether clipboard restoration was scheduled and whether auto-send ran.
+- Clipboard-based delivery snapshots supported pasteboard formats and restores them asynchronously after 50 ms without blocking the main thread. Rapid pastes share one generation-aware restore, and a user clipboard change is left untouched.
 - AppShell refactors are guarded by a dedicated `AppShellSupport` SwiftPM target plus characterization and controller tests so permission flows, history retention, session entry, provider editing, settings search, and the extracted AppShell controllers can be validated without shipping behavior changes.
 - Runtime start now guards against duplicate starts while initialization is in-flight and performs a full reset on audio push failures, reducing stuck `Diktat läuft bereits` error loops.
 - Version metadata is injected into the generated Xcode project from the repo `VERSION` file.

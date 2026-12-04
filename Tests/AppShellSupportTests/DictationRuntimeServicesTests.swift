@@ -112,11 +112,11 @@ final class DictationRuntimeServicesTests: XCTestCase {
             insertFinalText: { _, _, _, _ in
                 insertCalls += 1
                 XCTFail("insertFinalText should not be called for clipboard-only delivery")
-                return FinalInsertionMetrics(path: "unused", clipboardRestored: false, autoSent: false)
+                return FinalInsertionMetrics(path: "unused", clipboardRestoreScheduled: false, autoSent: false)
             },
             replaceLiveText: { _, _, _, _ in
                 XCTFail("replaceLiveText should not be called for clipboard-only delivery")
-                return FinalInsertionMetrics(path: "unused", clipboardRestored: false, autoSent: false)
+                return FinalInsertionMetrics(path: "unused", clipboardRestoreScheduled: false, autoSent: false)
             },
             publishDiagnostic: { _ in },
             publishFinalDeliveryMetrics: { _ in },
@@ -161,7 +161,7 @@ final class DictationRuntimeServicesTests: XCTestCase {
             copyTranscriptToClipboard: { _ in },
             insertFinalText: { _, _, _, _ in
                 insertCalls += 1
-                return FinalInsertionMetrics(path: "simulatedKeypresses", clipboardRestored: false, autoSent: false)
+                return FinalInsertionMetrics(path: "simulatedKeypresses", clipboardRestoreScheduled: false, autoSent: false)
             },
             replaceLiveText: { text, receivedTarget, options, allowFallbackPaste in
                 replaceCalls += 1
@@ -169,7 +169,7 @@ final class DictationRuntimeServicesTests: XCTestCase {
                 XCTAssertEqual(receivedTarget.insertedLength, 14)
                 XCTAssertTrue(options.simulateKeypresses)
                 XCTAssertTrue(allowFallbackPaste)
-                return FinalInsertionMetrics(path: "axValueSet", clipboardRestored: false, autoSent: false)
+                return FinalInsertionMetrics(path: "axValueSet", clipboardRestoreScheduled: false, autoSent: false)
             },
             publishDiagnostic: { _ in },
             publishFinalDeliveryMetrics: { _ in },
@@ -207,12 +207,12 @@ final class DictationRuntimeServicesTests: XCTestCase {
                     insertFinalText: { _, _, _, _ in
                         insertCalls += 1
                         return FinalInsertionMetrics(
-                            path: "insert", clipboardRestored: false, autoSent: false)
+                            path: "insert", clipboardRestoreScheduled: false, autoSent: false)
                     },
                     replaceLiveText: { _, _, _, _ in
                         replaceCalls += 1
                         return FinalInsertionMetrics(
-                            path: "replace", clipboardRestored: false, autoSent: false)
+                            path: "replace", clipboardRestoreScheduled: false, autoSent: false)
                     },
                     publishDiagnostic: { _ in },
                     publishFinalDeliveryMetrics: { _ in },
@@ -251,7 +251,7 @@ final class DictationRuntimeServicesTests: XCTestCase {
             copyTranscriptToClipboard: { copiedText = $0 },
             insertFinalText: { _, _, _, _ in
                 XCTFail("A different focus target must not be used automatically.")
-                return FinalInsertionMetrics(path: "unused", clipboardRestored: false, autoSent: false)
+                return FinalInsertionMetrics(path: "unused", clipboardRestoreScheduled: false, autoSent: false)
             },
             replaceLiveText: { _, _, _, _ in
                 replaceCalls += 1
@@ -292,11 +292,11 @@ final class DictationRuntimeServicesTests: XCTestCase {
                 copyTranscriptToClipboard: { copiedText = $0 },
                 insertFinalText: { _, _, _, _ in
                     XCTFail("No insertion should be attempted without a target.")
-                    return FinalInsertionMetrics(path: "unused", clipboardRestored: false, autoSent: false)
+                    return FinalInsertionMetrics(path: "unused", clipboardRestoreScheduled: false, autoSent: false)
                 },
                 replaceLiveText: { _, _, _, _ in
                     XCTFail("No replacement should be attempted without a target.")
-                    return FinalInsertionMetrics(path: "unused", clipboardRestored: false, autoSent: false)
+                    return FinalInsertionMetrics(path: "unused", clipboardRestoreScheduled: false, autoSent: false)
                 },
                 publishDiagnostic: { _ in },
                 publishFinalDeliveryMetrics: { _ in },
@@ -334,11 +334,11 @@ final class DictationRuntimeServicesTests: XCTestCase {
             copyTranscriptToClipboard: { copiedText = $0 },
             insertFinalText: { _, _, _, _ in
                 XCTFail("No replacement focus target may be used.")
-                return FinalInsertionMetrics(path: "unused", clipboardRestored: false, autoSent: false)
+                return FinalInsertionMetrics(path: "unused", clipboardRestoreScheduled: false, autoSent: false)
             },
             replaceLiveText: { _, _, _, _ in
                 XCTFail("No replacement focus target may be used.")
-                return FinalInsertionMetrics(path: "unused", clipboardRestored: false, autoSent: false)
+                return FinalInsertionMetrics(path: "unused", clipboardRestoreScheduled: false, autoSent: false)
             },
             publishDiagnostic: { _ in },
             publishFinalDeliveryMetrics: { _ in },
