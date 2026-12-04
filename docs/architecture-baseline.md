@@ -56,6 +56,7 @@ Die offenen Issues #1–#28 und #37–#47 wurden am 2026-12-01 gegen den Archite
 
 ## ASR-Kurzbenchmark (2026-12-03)
 
+- **Offline-Smoke auf aktuellem Architekturbranch (2026-12-04, Commit `81fa864`):** Lokal mit macOS-TTS erzeugte englische Sprachdatei, 2,773 s, 16-kHz-Mono-PCM, SHA-256 `a36200a8e4751618e4f7fc633705536fcbedd6ee7897eb3e8a81d12ea7847f7d`. Der isolierte `FluidSpeechEngineSmokeTests.testBothManagedModelsTranscribeAndResetOffline` für Parakeet Redux bestand einschließlich Erwartungstext, Live-Partials, finaler Transkription und Reset/Folgestart: Prepare 10,638 s, erste Ausgabe 0,840 s, Live-Update-p95 0,572 s, warmer Partial-p95 0,503 s, XCTest-Prozess-Peak-RSS 1.362.214.912 Byte. Dies ist ein einzelner kurzer synthetischer Modelllauf, kein App-/Mikrofon- oder Performance-Regressionsnachweis. Der getrennte Phonon-2-Smoke erreichte die Transkription nicht: Das installierte Decoder-Compiled-Model-Artefakt enthält `analytics/coremldata.bin` nicht. Das lokale Modell wurde nicht verändert; dessen Offline-Abnahme bleibt offen.
 - Isolierter Offline-Smoke mit dem bestehenden `scripts/measure_asr_performance.sh` auf Mac16,12 (arm64, macOS 27.2.1, 25.769.803.776 Byte RAM), Commit `4bca6013edb0509ebcfaab43a7b786b2ddb76db6`. Beide lokal verwalteten FluidAudio-Modelle liefen gegen dieselbe 5,519-Sekunden-Datei mit synthetischer englischer Sprache (SHA-256 `2a57928e2dc0a4209a0a8ce46a0e73bf77451449c720f838c21feafc7b42ba72`); beide Offline-Smokes bestanden.
 - Gemessene Werte:
 
