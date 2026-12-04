@@ -36,8 +36,7 @@ final class JournalFinalTranscriptionServiceTests: XCTestCase {
         XCTAssertTrue(engine.didTranscribeFile)
         XCTAssertEqual(engine.transcribedURL, temporaryWAVURL)
         XCTAssertEqual(engine.transcribedConfiguration?.latencyProfile, .streaming)
-        XCTAssertEqual(engine.transcribedConfiguration?.beamSize, 1)
-        XCTAssertEqual(engine.transcribedConfiguration?.chunkMilliseconds, 280)
+        XCTAssertNil(engine.transcribedConfiguration?.whisperDecodingOptions)
         XCTAssertEqual(transcript.text, "journal result")
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: temporaryWAVURL.path)[.size] as? NSNumber, 56)
     }

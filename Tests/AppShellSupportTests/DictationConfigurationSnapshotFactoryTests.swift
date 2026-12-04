@@ -207,9 +207,9 @@ final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
         let configuration = try SnapshotASRConfigurationResolver().resolve(
             snapshot: snapshot,
             modelDescriptor: whisperModel)
-        XCTAssertEqual(configuration.threadCount, 6)
-        XCTAssertEqual(configuration.beamSize, 4)
-        XCTAssertEqual(configuration.chunkMilliseconds, 720)
+        XCTAssertEqual(configuration.whisperDecodingOptions?.threadCount, 6)
+        XCTAssertEqual(configuration.whisperDecodingOptions?.beamSize, 4)
+        XCTAssertEqual(configuration.whisperDecodingOptions?.chunkMilliseconds, 720)
     }
 
     func testV3WhisperSnapshotRetainsFlattenedDecoderTuningForReprocessing() throws {
@@ -236,9 +236,9 @@ final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
             snapshot: legacySnapshot,
             modelDescriptor: whisperModel)
 
-        XCTAssertEqual(configuration.threadCount, 5)
-        XCTAssertEqual(configuration.beamSize, 7)
-        XCTAssertEqual(configuration.chunkMilliseconds, 880)
+        XCTAssertEqual(configuration.whisperDecodingOptions?.threadCount, 5)
+        XCTAssertEqual(configuration.whisperDecodingOptions?.beamSize, 7)
+        XCTAssertEqual(configuration.whisperDecodingOptions?.chunkMilliseconds, 880)
     }
 
     func testV4WhisperSnapshotWithoutRuntimeOptionsIsRejected() throws {
@@ -321,9 +321,7 @@ final class DictationConfigurationSnapshotFactoryTests: XCTestCase {
             snapshot: snapshot,
             modelDescriptor: fluidModel)
 
-        XCTAssertEqual(configuration.threadCount, 0)
-        XCTAssertEqual(configuration.beamSize, 0)
-        XCTAssertEqual(configuration.chunkMilliseconds, 0)
+        XCTAssertNil(configuration.whisperDecodingOptions)
     }
 
     private func makeInput(

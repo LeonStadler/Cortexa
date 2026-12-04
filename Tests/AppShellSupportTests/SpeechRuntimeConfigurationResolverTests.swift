@@ -194,6 +194,7 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
         XCTAssertEqual(configuration.asrConfiguration.translationMode, .original)
         XCTAssertEqual(configuration.asrConfiguration.latencyProfile, .quality)
         XCTAssertNil(configuration.asrConfiguration.initialPrompt)
+        XCTAssertNil(configuration.asrConfiguration.whisperDecodingOptions)
     }
 
     func testEveryCatalogModelProjectsOnlyItsSupportedASROptions() {
@@ -259,7 +260,7 @@ final class SpeechRuntimeConfigurationResolverTests: XCTestCase {
 
         XCTAssertEqual(configuration.modelID, LocalVoiceModelCatalog.defaultModelID)
         XCTAssertEqual(configuration.latencyProfile, .streaming)
-        XCTAssertEqual(configuration.threadCount, 4)
+        XCTAssertEqual(configuration.whisperDecodingOptions?.threadCount, 4)
     }
 
     func testBootstrapPolicyPreparesOnlyWhisperCompatibleRuntimeFallbacks() {

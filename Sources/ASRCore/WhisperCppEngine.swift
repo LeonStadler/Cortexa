@@ -46,6 +46,7 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
     }
 
     public func prepare(modelAt path: URL, config: ASRConfig) async throws {
+        let effectiveConfiguration = resolvedConfiguration(config)
         await cancelStreamingAndWait()
         let generation = stateQueue.sync { () -> Int in
             sessionGeneration += 1
@@ -85,7 +86,7 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
         let installed = stateQueue.sync { () -> Bool in
             guard sessionGeneration == generation else { return false }
             self.modelPath = path
-            self.config = config
+            self.config = effectiveConfiguration
             self.resolvedCLIPath = cliPath
             return true
         }
@@ -205,7 +206,7 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             return (streamingSamples, config, modelPath, cliPath, sessionGeneration)
         }
 
-        let finalConfig = snapshot.1.finalizationConfiguration()
+        let finalConfig = finalTranscriptionConfiguration(for: snapshot.1)
         let final = try await transcribeAsync(
             samples: snapshot.0,
             config: finalConfig,
@@ -291,18 +292,28 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
     }
 
     public func finalTranscriptionConfiguration(for configuration: ASRConfig) -> ASRConfig {
-        configuration.finalizationConfiguration()
+        let currentOptions = configuration.whisperDecodingOptions
+            ?? WhisperDecodingOptions.defaults(for: configuration.latencyProfile)
+        return ASRConfig(
+            languageHint: configuration.languageHint,
+            initialPrompt: configuration.initialPrompt,
+            translationMode: configuration.translationMode,
+            modelID: configuration.modelID,
+            maximumRecordingDurationSeconds: configuration.maximumRecordingDurationSeconds,
+            latencyProfile: .quality,
+            whisperDecodingOptions: currentOptions.finalizationOptions(for: configuration.latencyProfile))
     }
 
     public func transcribeFile(
         url: URL,
         configuration: ASRConfig
     ) async throws -> FinalTranscript {
+        let effectiveConfiguration = resolvedConfiguration(configuration)
         let snapshot = stateQueue.sync { () -> (ASRConfig, URL, URL, Int)? in
-            guard let config, config.modelID == configuration.modelID,
+            guard let config, config.modelID == effectiveConfiguration.modelID,
                   let modelPath, let cliPath = resolvedCLIPath
             else { return nil }
-            return (configuration, modelPath, cliPath, sessionGeneration)
+            return (effectiveConfiguration, modelPath, cliPath, sessionGeneration)
         }
         guard let snapshot else {
             throw ASREngineError.modelNotLoaded
@@ -441,8 +452,10 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             try? FileManager.default.removeItem(at: tempDir)
         }
 
-        let threads = max(1, config.threadCount > 0 ? config.threadCount : ProcessInfo.processInfo.activeProcessorCount - 1)
-        let beam = max(1, config.beamSize)
+        let decodingOptions = config.whisperDecodingOptions
+            ?? WhisperDecodingOptions.defaults(for: config.latencyProfile)
+        let threads = max(1, decodingOptions.threadCount > 0 ? decodingOptions.threadCount : ProcessInfo.processInfo.activeProcessorCount - 1)
+        let beam = max(1, decodingOptions.beamSize)
 
         emitDebug("engine.transcribeWav model=\(modelPath.lastPathComponent) wav=\(wavURL.lastPathComponent) threads=\(threads) beam=\(beam) translation=\(config.translationMode.rawValue)")
 
@@ -482,8 +495,10 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
             try? FileManager.default.removeItem(at: tempDir)
         }
 
-        let threads = max(1, config.threadCount > 0 ? config.threadCount : ProcessInfo.processInfo.activeProcessorCount - 1)
-        let beam = max(1, config.beamSize)
+        let decodingOptions = config.whisperDecodingOptions
+            ?? WhisperDecodingOptions.defaults(for: config.latencyProfile)
+        let threads = max(1, decodingOptions.threadCount > 0 ? decodingOptions.threadCount : ProcessInfo.processInfo.activeProcessorCount - 1)
+        let beam = max(1, decodingOptions.beamSize)
 
         emitDebug("engine.transcribeWav model=\(modelPath.lastPathComponent) wav=\(wavURL.lastPathComponent) threads=\(threads) beam=\(beam) translation=\(config.translationMode.rawValue)")
 
@@ -517,8 +532,17 @@ public final class WhisperCppEngine: SpeechRecognitionEngine {
         guard let config else {
             return 16_000
         }
-        let chunkMilliseconds = max(160, config.chunkMilliseconds)
+        let chunkMilliseconds = max(
+            160,
+            (config.whisperDecodingOptions
+                ?? WhisperDecodingOptions.defaults(for: config.latencyProfile)).chunkMilliseconds)
         return max(16_000, Int((Double(chunkMilliseconds) / 1000.0) * 16_000.0))
+    }
+
+    private func resolvedConfiguration(_ config: ASRConfig) -> ASRConfig {
+        guard config.whisperDecodingOptions == nil else { return config }
+        return config.replacingWhisperDecodingOptions(
+            WhisperDecodingOptions.defaults(for: config.latencyProfile))
     }
 
     private func makeTempDirectory(prefix: String) throws -> URL {

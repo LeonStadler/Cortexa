@@ -182,8 +182,11 @@ struct SpeechEngineConfigurationCoordinator {
                 asrConfiguration: configurationResolution.asrConfiguration,
                 didPrepareEngine: true)
         }
+        let decoderSummary = configurationResolution.asrConfiguration.whisperDecodingOptions.map {
+            "threads=\($0.threadCount) beam=\($0.beamSize) chunkMs=\($0.chunkMilliseconds)"
+        } ?? "decoder=runtime-default"
         publishDebug(
-            "engine.configure.loaded model=\(resolvedModel.artifact.artifactURL.lastPathComponent) latency=\(configurationResolution.asrConfiguration.latencyProfile.rawValue) threads=\(configurationResolution.asrConfiguration.threadCount) beam=\(configurationResolution.asrConfiguration.beamSize) chunkMs=\(configurationResolution.asrConfiguration.chunkMilliseconds)")
+            "engine.configure.loaded model=\(resolvedModel.artifact.artifactURL.lastPathComponent) latency=\(configurationResolution.asrConfiguration.latencyProfile.rawValue) \(decoderSummary)")
         return SpeechEngineConfigurationResult(
             resolvedModel: resolvedModel,
             asrConfiguration: configurationResolution.asrConfiguration,

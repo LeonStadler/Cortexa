@@ -23,12 +23,17 @@ struct DictationConfigurationSnapshotInput {
 struct DictationConfigurationSnapshotFactory {
     func make(from input: DictationConfigurationSnapshotInput) -> DictationConfigurationSnapshot {
         let aiOptions = input.aiProcessing
-        let whisperDecodingOptions = input.voiceModel?.runtime == .whisperCpp
-            ? SnapshotWhisperDecodingOptions(
-                threadCount: input.asrConfig.threadCount,
-                beamSize: input.asrConfig.beamSize,
-                chunkMilliseconds: input.asrConfig.chunkMilliseconds)
-            : nil
+        let whisperDecodingOptions: SnapshotWhisperDecodingOptions?
+        if input.voiceModel?.runtime == .whisperCpp {
+            let options = input.asrConfig.whisperDecodingOptions
+                ?? WhisperDecodingOptions.defaults(for: input.asrConfig.latencyProfile)
+            whisperDecodingOptions = SnapshotWhisperDecodingOptions(
+                threadCount: options.threadCount,
+                beamSize: options.beamSize,
+                chunkMilliseconds: options.chunkMilliseconds)
+        } else {
+            whisperDecodingOptions = nil
+        }
         return DictationConfigurationSnapshot(
             snapshotSchemaVersion: 4,
             pipelineVersion: 1,

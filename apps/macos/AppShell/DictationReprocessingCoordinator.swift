@@ -412,18 +412,18 @@ struct SnapshotASRConfigurationResolver {
             whisperOptions = nil
         }
         let isLegacySnapshot = snapshot.snapshotSchemaVersion < 4
-        let threadCount = whisperOptions?.threadCount
-            ?? (isLegacySnapshot && modelDescriptor.runtime == .whisperCpp
-                ? snapshot.asrOptions.effectiveThreadCount
-                : 0)
-        let beamSize = whisperOptions?.beamSize
-            ?? (isLegacySnapshot && modelDescriptor.runtime == .whisperCpp
-                ? snapshot.asrOptions.effectiveBeamSize
-                : 0)
-        let chunkMilliseconds = whisperOptions?.chunkMilliseconds
-            ?? (isLegacySnapshot && modelDescriptor.runtime == .whisperCpp
-                ? snapshot.asrOptions.effectiveChunkMilliseconds
-                : 0)
+        let legacyOptions = isLegacySnapshot && modelDescriptor.runtime == .whisperCpp
+            ? WhisperDecodingOptions(
+                threadCount: snapshot.asrOptions.effectiveThreadCount,
+                beamSize: snapshot.asrOptions.effectiveBeamSize,
+                chunkMilliseconds: snapshot.asrOptions.effectiveChunkMilliseconds)
+            : nil
+        let runtimeOptions = whisperOptions.map {
+            WhisperDecodingOptions(
+                threadCount: $0.threadCount,
+                beamSize: $0.beamSize,
+                chunkMilliseconds: $0.chunkMilliseconds)
+        } ?? legacyOptions
         return ASRConfig(
             languageHint: snapshot.languageCode == "auto" ? nil : snapshot.languageCode,
             initialPrompt: snapshot.asrPrompt,
@@ -431,8 +431,6 @@ struct SnapshotASRConfigurationResolver {
             modelID: modelDescriptor.id,
             maximumRecordingDurationSeconds: snapshot.asrOptions.maximumRecordingDurationSeconds,
             latencyProfile: latency,
-            threadCount: threadCount,
-            beamSize: beamSize,
-            chunkMilliseconds: chunkMilliseconds)
+            whisperDecodingOptions: runtimeOptions)
     }
 }

@@ -45,9 +45,10 @@ struct SpeechRuntimeConfigurationResolver {
             translationMode: .original,
             modelID: modelID,
             latencyProfile: .streaming,
-            threadCount: threadCount,
-            beamSize: 1,
-            chunkMilliseconds: 280)
+            whisperDecodingOptions: WhisperDecodingOptions(
+                threadCount: threadCount,
+                beamSize: 1,
+                chunkMilliseconds: 280))
     }
 
     func resolve(
@@ -139,9 +140,10 @@ struct SpeechRuntimeConfigurationResolver {
             modelID: modelDescriptor.id,
             maximumRecordingDurationSeconds: modelDescriptor.maximumRecordingDurationSeconds,
             latencyProfile: latencyProfile,
-            threadCount: enginePreset.threadCount,
-            beamSize: enginePreset.beamSize,
-            chunkMilliseconds: enginePreset.chunkMilliseconds)
+            whisperDecodingOptions: WhisperDecodingOptions(
+                threadCount: enginePreset.threadCount,
+                beamSize: enginePreset.beamSize,
+                chunkMilliseconds: enginePreset.chunkMilliseconds))
         return asrConfiguration
     }
 
