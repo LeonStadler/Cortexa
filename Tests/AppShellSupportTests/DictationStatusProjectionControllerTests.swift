@@ -38,5 +38,49 @@ final class DictationStatusProjectionControllerTests: XCTestCase {
         XCTAssertEqual(controller.lastTranscript, "")
         XCTAssertFalse(controller.isSessionActive)
     }
+
+    func testDeletingLastHistoryEntryClearsItsCachedFinalTranscript() {
+        let controller = DictationStatusProjectionController()
+        let jobID = UUID()
+        controller.updateFinalTranscript("letztes Diktat", jobID: jobID)
+
+        controller.clearTranscriptIfDeletedHistoryMatches(
+            deletedJobIDs: [jobID],
+            remainingEntries: []
+        )
+
+        XCTAssertEqual(controller.lastTranscript, "")
+        XCTAssertNil(controller.lastTranscriptJobID)
+    }
+
+    func testDeletingLatestHistoryEntryProjectsRemainingLatestTranscript() {
+        let controller = DictationStatusProjectionController()
+        let latestJobID = UUID()
+        let remainingEntry = TranscriptHistoryEntry(text: "vorheriges Diktat", languageCode: "de", mode: "finalize")
+        controller.updateFinalTranscript("aktuelles Diktat", jobID: latestJobID)
+
+        controller.clearTranscriptIfDeletedHistoryMatches(
+            deletedJobIDs: [latestJobID],
+            remainingEntries: [remainingEntry]
+        )
+
+        XCTAssertEqual(controller.lastTranscript, "vorheriges Diktat")
+        XCTAssertEqual(controller.lastTranscriptJobID, remainingEntry.id)
+    }
+
+    func testDeletingCachedTranscriptDoesNotClearAnActiveSession() {
+        let controller = DictationStatusProjectionController()
+        let jobID = UUID()
+        controller.updateFinalTranscript("aktives Diktat", jobID: jobID)
+        controller.updateSessionActivity(true)
+
+        controller.clearTranscriptIfDeletedHistoryMatches(
+            deletedJobIDs: [jobID],
+            remainingEntries: []
+        )
+
+        XCTAssertEqual(controller.lastTranscript, "aktives Diktat")
+        XCTAssertTrue(controller.isSessionActive)
+    }
 }
 #endif

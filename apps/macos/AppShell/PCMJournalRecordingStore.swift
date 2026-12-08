@@ -7,7 +7,9 @@ final class PCMJournalRecordingStore: @unchecked Sendable {
 
     private let lock = NSLock()
     private let audioProcessingQueue: AudioProcessingQueue
-    private let appendBuffer = PCMJournalAppendBuffer(batchSampleCount: 16_000)
+    // Checkpoint at 250 ms intervals so the one-second capture budget has headroom
+    // for queued writes and checkpoint latency instead of filling before its first commit.
+    private let appendBuffer = PCMJournalAppendBuffer(batchSampleCount: 4_000)
     private var activeJobID: UUID?
     private var activeSessionID: UUID?
     private var writer: PCMJournalWriter?

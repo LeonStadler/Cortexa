@@ -69,6 +69,66 @@ final class PCMJournalRecordingStoreTests: XCTestCase {
         XCTAssertEqual(budget.outstandingSamples, 0)
     }
 
+    func testJournalCheckpointsKeepUpWithRealtimeCaptureUnderSubsecondCheckpointDelay() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcm-journal-realtime-budget-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let journalURL = root.appendingPathComponent("recording.pcm")
+        let budget = PCMJournalSampleBudget(maximumSamples: 16_000)
+        let capture = BudgetTestCapture()
+        let audioProcessingQueue = AudioProcessingQueue(
+            label: "pcm-journal-realtime-budget-process",
+            qos: .userInitiated)
+        let captureCoordinator = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: audioProcessingQueue,
+            maximumBufferedFrames: 32_000)
+        let store = PCMJournalRecordingStore(audioProcessingQueue: audioProcessingQueue)
+        let checkpointCounter = JournalCheckpointCounter()
+        let sessionID = UUID()
+        let overflow = expectation(description: "realtime journal stays within its one-second reservation")
+        overflow.isInverted = true
+
+        try store.start(
+            jobID: UUID(),
+            attemptID: UUID(),
+            sessionID: sessionID,
+            journalURL: journalURL,
+            checkpointHandler: { _ in
+                checkpointCounter.increment()
+                Thread.sleep(forTimeInterval: 0.09)
+            },
+            failureHandler: { _, _, _ in XCTFail("Unexpected audio journal failure") },
+            writerLease: nil)
+        try captureCoordinator.start(
+            sampleBudget: budget,
+            handleChunk: { chunk in
+                do {
+                    try store.append(sessionID: sessionID, samples: chunk.pcm16kMonoFloat, sampleBudget: budget)
+                } catch {
+                    XCTFail("Unexpected journal append failure: \(error)")
+                }
+            },
+            onOverflow: { overflow.fulfill() },
+            onInvalidChunk: { XCTFail("Unexpected invalid captured audio block") },
+            onInterruption: { _ in XCTFail("Unexpected capture interruption") })
+
+        for _ in 0..<50 {
+            capture.emit(makeChunk(sampleCount: 341))
+            try await Task.sleep(for: .milliseconds(21))
+        }
+
+        try await captureCoordinator.stopAndDrain()
+        try await store.finish()
+        await fulfillment(of: [overflow], timeout: 0.1)
+
+        XCTAssertEqual(budget.outstandingSamples, 0)
+        XCTAssertGreaterThan(checkpointCounter.count, 1)
+        XCTAssertEqual(try Data(contentsOf: journalURL).count, 50 * 341 * MemoryLayout<Float>.size)
+    }
+
     func testFinishFlushesBufferedAudioAndClearsFinishedSession() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("pcm-journal-recording-store-\(UUID().uuidString)", isDirectory: true)
@@ -143,6 +203,12 @@ private final class BudgetTestCapture: AudioCapture {
 private final class JournalCheckpointCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var value = 0
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
 
     func increment() -> Int {
         lock.lock()

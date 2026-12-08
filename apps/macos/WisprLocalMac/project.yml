@@ -21,6 +21,24 @@ targets:
     type: application
     platform: macOS
     deploymentTarget: '26.0'
+    preBuildScripts:
+      - name: Validate bundled Whisper runtime
+        basedOnDependencyAnalysis: false
+        script: |
+          ROOT_DIR="${SRCROOT}/../../.."
+          RUNTIME_DIR="${SRCROOT}/../AppShell/Resources/Runtime"
+          BUNDLED_CLI="${RUNTIME_DIR}/whisper-cli"
+          RUNTIME_MANIFEST="${RUNTIME_DIR}/runtime-manifest.json"
+          PREBUILT_CLI="${ROOT_DIR}/artifacts/whisper/whisper-cli"
+
+          if [ ! -x "${BUNDLED_CLI}" ] || [ ! -f "${RUNTIME_MANIFEST}" ]; then
+            if [ -x "${PREBUILT_CLI}" ]; then
+              "${ROOT_DIR}/scripts/prepare_runtime_bundle.sh"
+            else
+              echo "error: Whisper runtime is missing from ${RUNTIME_DIR}. Run ./scripts/build_whisper_xcframework.sh and ./scripts/prepare_runtime_bundle.sh before building Cortexa."
+              exit 1
+            fi
+          fi
     sources:
       - path: ../AppShell
       - path: ../AppShell/DictationJobOperationAdmission.swift

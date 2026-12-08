@@ -85,7 +85,7 @@ Anschließend `apps/macos/AppShell/Resources/Runtime` ins Xcode-Target einbinden
 
 Ohne Script geht es direkt in Xcode so:
 
-1. Runtime wie oben vorbereiten.
+1. Runtime wie oben vorbereiten. Xcode prüft jetzt vor dem Build, dass `whisper-cli` und das Runtime-Manifest im App-Bundle vorhanden sein werden; ein fehlendes Runtime-Artefakt stoppt den Build mit einer konkreten Anleitung, statt erst beim Diktat einen ASR-Fehler zu zeigen.
 2. `./scripts/generate_macos_xcodeproj.sh` ausführen, damit das Xcode-Projekt aktuell ist.
 3. `apps/macos/WisprLocalMac/WisprLocalMac.xcodeproj` in Xcode öffnen.
 4. Scheme `WisprLocalMac` auswählen und auf `Run` drücken.

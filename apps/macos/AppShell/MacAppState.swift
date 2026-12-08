@@ -548,6 +548,13 @@ final class MacAppState: ObservableObject {
         deletePersistentJob: { [jobs = dictationJobs] id in
             try jobs.deleteHistoryJob(id: id)
         },
+        historyDeletionApplied: { [weak self] deletedJobIDs, remainingEntries in
+            guard let self else { return }
+            self.dictationStatusProjectionController.clearTranscriptIfDeletedHistoryMatches(
+                deletedJobIDs: deletedJobIDs,
+                remainingEntries: remainingEntries
+            )
+        },
         appendDiagnostic: { [weak self] line in
             self?.appendDiagnostic(line)
         },
@@ -871,6 +878,10 @@ final class MacAppState: ObservableObject {
                     self?.dictationStatusProjectionController.updateLastTranscript(transcript)
                 },
                 handleFinalTranscript: { [weak self] event in
+                    self?.dictationStatusProjectionController.updateFinalTranscript(
+                        event.text,
+                        jobID: event.jobID
+                    )
                     self?.finalDictationEventCoordinator.handle(event)
                 },
                 handleSessionActivityChanged: { [weak self] isActive in

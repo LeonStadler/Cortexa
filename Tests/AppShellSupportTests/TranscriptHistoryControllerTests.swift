@@ -664,6 +664,39 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertTrue(audits.contains("history.clear"))
     }
 
+    func testRemovingHistoryEntryReportsDeletedIDAndRemainingEntries() {
+        let entry = TranscriptHistoryEntry(text: "remove", languageCode: "de", mode: "finalize")
+        let store = AppShellTestHistoryStore(loadResult: [])
+        let loader = TranscriptHistoryLoader(
+            historyStore: store,
+            loadPersistentHistory: { [] },
+            importLegacyHistory: { $0.count },
+            deletePersistentJob: { _ in },
+            retireLegacyHistory: {}
+        )
+        var observedDeletedIDs: Set<UUID> = []
+        var observedRemainingEntries: [TranscriptHistoryEntry] = []
+        let controller = TranscriptHistoryController(
+            historyLoader: loader,
+            historyStore: store,
+            clipboard: StubHistoryClipboard(),
+            initialTranscriptHistory: [entry],
+            currentHistoryRetentionPolicy: { .forever },
+            deletePersistentJob: { _ in },
+            historyDeletionApplied: { deletedIDs, remainingEntries in
+                observedDeletedIDs = deletedIDs
+                observedRemainingEntries = remainingEntries
+            },
+            appendDiagnostic: { _ in },
+            appendAudit: { _ in }
+        )
+
+        controller.removeHistoryEntry(entry.id)
+
+        XCTAssertEqual(observedDeletedIDs, [entry.id])
+        XCTAssertTrue(observedRemainingEntries.isEmpty)
+    }
+
     func testDeleteFailureRetainsHistoryEntryAndSuccessfulBatchRemovals() {
         let failedEntry = TranscriptHistoryEntry(text: "keep", languageCode: "de", mode: "finalize")
         let removedEntry = TranscriptHistoryEntry(text: "remove", languageCode: "de", mode: "finalize")
@@ -1048,6 +1081,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             initialTranscriptHistory: initialTranscriptHistory,
             currentHistoryRetentionPolicy: currentHistoryRetentionPolicy,
             deletePersistentJob: deletePersistentJob,
+            historyDeletionApplied: { _, _ in },
             appendDiagnostic: appendDiagnostic,
             appendAudit: appendAudit
         )

@@ -38,6 +38,7 @@ final class TranscriptHistoryController: ObservableObject {
     private let clipboard: HistoryClipboardWriting
     private let currentHistoryRetentionPolicy: () -> HistoryRetentionPolicy
     private let deletePersistentJob: (UUID) throws -> Void
+    private let historyDeletionApplied: @MainActor (Set<UUID>, [TranscriptHistoryEntry]) -> Void
     private let appendDiagnostic: @MainActor (String) -> Void
     private let appendAudit: (String) -> Void
     private var unconfirmedFinalEntries: [UUID: TranscriptHistoryEntry] = [:]
@@ -50,6 +51,7 @@ final class TranscriptHistoryController: ObservableObject {
         initialTranscriptHistory: [TranscriptHistoryEntry],
         currentHistoryRetentionPolicy: @escaping () -> HistoryRetentionPolicy,
         deletePersistentJob: @escaping (UUID) throws -> Void = { _ in },
+        historyDeletionApplied: @escaping @MainActor (Set<UUID>, [TranscriptHistoryEntry]) -> Void,
         appendDiagnostic: @escaping @MainActor (String) -> Void,
         appendAudit: @escaping (String) -> Void
     ) {
@@ -59,6 +61,7 @@ final class TranscriptHistoryController: ObservableObject {
         self.clipboard = clipboard
         self.currentHistoryRetentionPolicy = currentHistoryRetentionPolicy
         self.deletePersistentJob = deletePersistentJob
+        self.historyDeletionApplied = historyDeletionApplied
         self.appendDiagnostic = appendDiagnostic
         self.appendAudit = appendAudit
     }
@@ -89,6 +92,9 @@ final class TranscriptHistoryController: ObservableObject {
         )
         let visibleIDs = Set(transcriptHistory.map(\.id))
         unconfirmedFinalEntries = unconfirmedFinalEntries.filter { visibleIDs.contains($0.key) }
+        if !result.deletedEntryIDs.isEmpty {
+            historyDeletionApplied(result.deletedEntryIDs, transcriptHistory)
+        }
         result.diagnostics.forEach(appendDiagnostic)
     }
 
@@ -184,6 +190,7 @@ final class TranscriptHistoryController: ObservableObject {
         }
         unconfirmedFinalEntries.removeValue(forKey: target.id)
         transcriptHistory = entries.filter { $0.id != entryID }
+        historyDeletionApplied([entryID], transcriptHistory)
     }
 
     func clearHistory() {
@@ -193,10 +200,13 @@ final class TranscriptHistoryController: ObservableObject {
             Task { await clearHistory(requestedGeneration: requestedGeneration) }
             return
         }
-        let remaining = deletingPersistentJobs(for: transcriptHistory)
+        let previousEntries = transcriptHistory
+        let remaining = deletingPersistentJobs(for: previousEntries)
         transcriptHistory = remaining
         let remainingIDs = Set(remaining.map(\.id))
         unconfirmedFinalEntries = unconfirmedFinalEntries.filter { remainingIDs.contains($0.key) }
+        let deletedIDs = Set(previousEntries.map(\.id)).subtracting(remainingIDs)
+        historyDeletionApplied(deletedIDs, remaining)
         reportClearResult(remaining: remaining)
     }
 
@@ -215,6 +225,7 @@ final class TranscriptHistoryController: ObservableObject {
         )
         let visibleIDs = Set(transcriptHistory.map(\.id))
         unconfirmedFinalEntries = unconfirmedFinalEntries.filter { visibleIDs.contains($0.key) }
+        historyDeletionApplied(result.deletedEntryIDs, transcriptHistory)
         result.diagnostics.forEach(appendDiagnostic)
         reportClearResult(remaining: result.entries)
     }

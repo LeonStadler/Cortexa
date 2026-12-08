@@ -145,7 +145,18 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
         XCTAssertEqual(file.processingFormat.channelCount, 1)
         let duration = Double(file.length) / file.processingFormat.sampleRate
         XCTAssertGreaterThanOrEqual(duration, 1_800)
-        for modelID in ["fermion.phonon2", "moondream.parakeet-redux"] {
+        let availableModelIDs = ["fermion.phonon2", "moondream.parakeet-redux"]
+        let modelIDs: [String]
+        if let requestedModelID = ProcessInfo.processInfo.environment["CORTEXA_NATIVE_SMOKE_MODEL_ID"] {
+            guard availableModelIDs.contains(requestedModelID) else {
+                XCTFail("Unsupported CORTEXA_NATIVE_SMOKE_MODEL_ID: \(requestedModelID)")
+                return
+            }
+            modelIDs = [requestedModelID]
+        } else {
+            modelIDs = availableModelIDs
+        }
+        for modelID in modelIDs {
             let manifest = try NativeVoiceModelBundle.manifest(modelID: modelID)
             let root = try XCTUnwrap(ProcessInfo.processInfo.environment["CORTEXA_NATIVE_SMOKE_MODEL_ROOT"])
             let url = URL(fileURLWithPath: root).appendingPathComponent(manifest.bundleName)

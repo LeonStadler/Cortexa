@@ -8,6 +8,32 @@
 
 ## Fixes
 
+- 2026-12-09: Streaming-Diktate brechen nicht mehr beim ersten unbestätigten Audiojournal-Checkpoint ab.
+  - Dateien: `apps/macos/AppShell/PCMJournalRecordingStore.swift`, `Tests/AppShellSupportTests/PCMJournalRecordingStoreTests.swift`, `docs/architecture-baseline.md`, `docs/architecture-manual-acceptance.md`, `docs/architecture-review-and-roadmap.md`, `VERSION`, `changelog.md`.
+  - Funktionalität: Das Journal bestätigt Audio jetzt in 4.000-Sample-Batches (250 ms) statt erst nach 16.000 Samples. Das einsekündige Limit für unbestätigtes Audio bleibt bestehen, erhält aber Platz für laufende Datei- und SQLite-Checkpoints. Ein zeitlich getakteter Capture-/Journal-Test mit verzögerten Checkpoints reproduzierte zuvor den Abbruch und besteht jetzt. Patch-Version `0.49.3`.
+
+- 2026-12-08: „Letztes Diktat kopieren“ folgt jetzt der gelöschten Verlaufshistorie.
+  - Dateien: `apps/macos/AppShell/DictationStatusProjectionController.swift`, `apps/macos/AppShell/TranscriptHistoryController.swift`, `apps/macos/AppShell/MacAppState.swift`, `Tests/AppShellSupportTests/DictationStatusProjectionControllerTests.swift`, `Tests/AppShellSupportTests/TranscriptHistoryControllerTests.swift`, `VERSION`, `changelog.md`.
+  - Funktionalität: Nach dem Löschen eines Verlaufseintrags wird die Cache-Projektion auf den neuesten verbleibenden Eintrag aktualisiert. Ist der Verlauf leer, wird der zwischengespeicherte Text gelöscht und die Kopieraktion deaktiviert. Fehlgeschlagene Löschungen behalten ihren Eintrag. Geprüft mit 42 gezielten Tests, der vollständigen Suite und einem erfolgreichen macOS-App-Build. Patch-Version `0.49.2`.
+
+- 2026-12-07: Debug-Builds prüfen die Whisper-Runtime vor dem Kompilieren.
+  - Dateien: `apps/macos/WisprLocalMac/project.yml`, `README.md`, `Tests/FluidASRMacTests/FluidSpeechEngineSmokeTests.swift`, `docs/architecture-baseline.md`, `docs/architecture-review-and-roadmap.md`, `VERSION`, `changelog.md`.
+  - Funktionalität: Der Xcode-Pre-Build-Schritt stoppt Builds mit einer konkreten Anleitung, wenn `whisper-cli` oder das Runtime-Manifest fehlen; eine verfügbare vorbereitete Runtime wird eingebunden. Damit entsteht kein startbares Debug-Bundle mehr, das erst beim Diktat mit „Bundled runtime directory not found“ scheitert. Der 30-Minuten-FluidAudio-Smoke lässt sich für gezielte Einzelmodellläufe konfigurieren. Die Regression wurde mit einem absichtlich fehlenden Runtime-Artefakt und mit einem erfolgreichen arm64-Debug-Build einschließlich Runtime-Validierung geprüft. Patch-Version `0.49.1`.
+
+## Docs
+
+- 2026-12-09: Aktuelle SwiftPM-, Projektgenerator- und macOS-Release-Build-Nachweise in der Architektur-Baseline ergänzt.
+  - Dateien: `docs/architecture-baseline.md`, `changelog.md`.
+  - Funktionalität: Die aktuelle Baseline nennt den erneuten Vollsuite-Lauf mit 934 Fällen, die fünf übersprungenen optionalen ASR-Fixtures, den bestandenen Xcode-Projektcheck, den macOS-26-arm64-Release-Build, die Runtime-Bundle-Prüfung sowie die verifizierte DMG-Prüfsumme. Die verbleibende reale Installation und Mikrofon-/Ziel-App-Abnahme bleiben ausdrücklich offen. Dokumentationsänderung; keine Produktversionsänderung.
+
+- 2026-12-08: Manuelle Abnahmeschritte für den Architekturbranch und lokale Test-DMGs zusammengefasst.
+  - Dateien: `docs/architecture-manual-acceptance.md`, `docs/README.md`, `changelog.md`.
+  - Funktionalität: Die Anleitung führt durch Installation, Runtime-Start, Berechtigungen, Hotkey, lokales Mikrofon, Fokusbindung, Zustellung, Verlaufslöschung, Clipboard-Abgrenzung und Recovery. Sie nennt den aktuell geprüften Test-DMG samt Prüfsumme und hält die Rückmeldeschablone bereit. Dokumentationsänderung; keine Produktversionsänderung.
+
+- 2026-12-08: Erneute opt-in-Audiosmokes und offene Geräteabnahmen in der Architektur-Baseline dokumentiert.
+  - Dateien: `docs/architecture-baseline.md`, `docs/architecture-review-and-roadmap.md`, `changelog.md`.
+  - Funktionalität: Die aktuelle Baseline enthält Fixture-Herkunft, Messwerte und Grenzen für alle fünf bestandenen lokalen ASR-Smokes: Fluid Live/Finalize/Reset, 30-Minuten-Datei, Redux Deutsch, gebündelte Whisper-Runtime und NeMo/Parakeet TDT v3. Die weiterhin offenen realen Mikrofon-, App-, Berechtigungs-, Recovery- und Zielzustellungsabnahmen sind ausdrücklich markiert. Dokumentationsänderung; keine Produktversionsänderung.
+
 - 2026-10-29: Phonon-2 übernimmt bei expliziter Modellauswahl automatisch Englisch; Bedienungshilfen-Abfragen laufen serialisiert auf dem Main Thread.
   - Dateien: `apps/macos/AppShell/SpeechModelController.swift`, `apps/macos/AppShell/MacAppStateModelCapabilities.swift`, `apps/macos/AppShell/DictationRuntimeServices.swift`, `Tests/AppShellSupportTests/SpeechModelControllerTests.swift`, `changelog.md`.
   - Funktionalität: Die bewusste Auswahl von Phonon-2 stellt die erforderliche englische Diktatsprache direkt mit ein und bewahrt Modell-Overrides für die vorherige Sprache. Der Absturzbericht vom 29. Oktober zeigte `AXIsProcessTrustedWithOptions` beim Diktatstart auf einem Hintergrundthread; der Aufruf wird nun mit den Berechtigungsaktualisierungen auf dem Main Thread ausgeführt. Patch-Fix innerhalb des geplanten Feature-Releases `0.49.0`.
