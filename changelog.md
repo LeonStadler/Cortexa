@@ -22,6 +22,10 @@
 
 ## Docs
 
+- 2026-12-09: Manuelle Architekturabnahme um Modell-, Rechte-, Streaming- und Recovery-Prüfungen erweitert.
+  - Dateien: `docs/architecture-manual-acceptance.md`, `changelog.md`.
+  - Funktionalität: Die Anleitung führt jetzt durch First-Run und Modellwahl in einem separaten Testkonto, Rechte/Hotkey/Sleep-Wake, `Finalize Insert` und `Streaming Insert` mit mindestens zwei Minuten Laufzeit, mehrere Ziel-Apps, Verlauf/Löschung sowie Abbruch und Wiederaufnahme. Der frühere Audioüberlastungsfehler ist als explizites Abnahmekriterium aufgeführt. Dokumentationsänderung; keine Produktversionsänderung.
+
 - 2026-12-09: Den iOS-Shared-Core-Cross-Build mit dem aktuellen Architekturstand erneut geprüft.
   - Dateien: `docs/architecture-baseline.md`, `changelog.md`.
   - Funktionalität: Acht gemeinsame SwiftPM-Module wurden einzeln für `arm64-apple-ios17.0` gegen das installierte iPhoneOS-SDK gebaut. Die Baseline unterscheidet diesen Core-Nachweis weiterhin von einer vollständigen iOS-App, Keyboard-Extension, Archivierung oder Geräteabnahme.

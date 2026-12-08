@@ -37,23 +37,31 @@ hdiutil verify Cortexa-0.49.3.dmg
 - Prüfen, dass App und Einstellungen öffnen und kein Fehler zur gebündelten Runtime erscheint, insbesondere nicht `Bundled runtime directory not found`.
 - Bestehende Modelle und Einstellungen prüfen; sie sollen nach dem App-Austausch weiter vorhanden sein.
 
-### B. Berechtigungen und Hotkey
+### B. First-Run und Modellwahl
 
-- Mikrofon- und Bedienungshilfenstatus in Cortexa beziehungsweise macOS prüfen.
-- Einmal ein kurzes Diktat über den konfigurierten Hotkey starten und stoppen.
-- Falls macOS eine Berechtigung erneut verlangt: genau den angebotenen Ablauf verwenden und notieren, ob Cortexa in den Systemeinstellungen bereits aktiviert war oder erst neu aktiviert werden musste.
-- Sleep/Wake: mit beendeter Aufnahme den Mac kurz schlafen legen, aufwecken und prüfen, dass der Hotkey sowie ein neues Diktat funktionieren. Keine laufende Aufnahme für diesen Schritt verwenden.
+- Die bestehende Installation nicht zurücksetzen. Falls ein First-Run-Onboarding geprüft werden soll, dafür ein separates macOS-Testkonto verwenden; nicht den vorhandenen App-Support-Ordner oder Onboarding-Key löschen.
+- Im Testkonto Onboarding, Standardmodell-Download und optional Pro-Modell-Download prüfen. Downloadfortschritt und abschließenden Installationsstatus notieren. Bereits installierte Modelle im Hauptkonto nicht erneut laden.
+- Im Hauptkonto ein installiertes Modell auswählen und Cortexa neu starten. Auswahl und Modellstatus müssen konsistent bleiben.
 
-### C. Lokales Mikrofon und Zustellung
+### C. Berechtigungen, Hotkey und Sleep/Wake
+
+- Mikrofon- und Bedienungshilfenstatus in Cortexa beziehungsweise macOS prüfen; zusätzlich die Menüleisten-Auswahl für Sprache/Modus öffnen.
+- Ein kurzes Diktat über den konfigurierten Hotkey starten und stoppen.
+- Falls macOS eine Berechtigung erneut verlangt: dem explizit angebotenen Ablauf folgen und notieren, ob Cortexa bereits aktiviert war oder erst aktiviert werden musste. Den Accessibility-Eintrag nicht vorsorglich entfernen.
+- Mikrofon-/Accessibility-Entzug nur in einem separaten Testkonto ausführen. Erwartung: Cortexa zeigt den fehlenden Zugriff klar an und behauptet keine erfolgreiche Aufnahme oder Einfügung.
+- Mit beendeter Aufnahme den Mac kurz schlafen legen und aufwecken. Danach Hotkey und neues Diktat prüfen; keine laufende Aufnahme für diesen Schritt verwenden.
+
+### D. Lokales Mikrofon, Modelle und Zustellung
 
 - AI-Nachbearbeitung für diesen Test deaktivieren.
-- In TextEdit den Testsatz diktieren. Prüfen, ob TextEdit den erwarteten Text erhält, die Aufnahme sauber stoppt und kein zweiter Text eingefügt wird.
-- Mindestens 30 Sekunden sprechen. Die Menüleiste darf nicht „Audioverarbeitung ist überlastet“ melden; den Test bei Bedarf zusätzlich mit einem weiteren kurzen Diktat wiederholen.
-- Falls verfügbar, einen zweiten kurzen Durchlauf mit einem weiteren Ziel wie Notes oder VS Code ausführen.
+- In TextEdit je einen Durchlauf mit `Finalize Insert` und `Streaming Insert` machen. Pro Durchlauf mindestens 30 Sekunden sprechen; für den Langlauf zusätzlich mindestens zwei Minuten diktieren. Die Menüleiste darf nicht „Audioverarbeitung ist überlastet“ melden.
+- Den deutschen Testsatz verwenden. Wenn Englisch oder automatische Spracherkennung im Alltag genutzt werden, einen kurzen zweiten Durchlauf mit dieser Sprache/Option ergänzen.
+- `Streaming Insert` und `Finalize Insert` außerdem in Notes und VS Code prüfen; ein Browser-Textfeld ist ein zusätzlicher Zieltest.
+- Prüfen, ob die finale Ausgabe den gestreamten Text ersetzt/abschließt und keinen zweiten Text anhängt.
 - Fokuswechsel: Diktat in TextEdit beginnen, während der Aufnahme zu einem anderen Textfeld wechseln und stoppen. Cortexa darf nicht ungefragt in das neue Fokusfeld schreiben. Das Ergebnis muss in Verlauf/Vorschau verfügbar bleiben oder entsprechend der konfigurierten Zustelloption angeboten werden.
 - Wenn Clipboard-Zustellung aktiv ist, prüfen, ob der Text wie konfiguriert kopiert und ein zuvor vorhandener Clipboard-Inhalt wie vorgesehen wiederhergestellt wird.
 
-### D. Verlauf, Löschen und „Letztes Diktat kopieren“
+### E. Verlauf, Löschen und „Letztes Diktat kopieren“
 
 - Mit genau einem neuen Testdiktat prüfen, dass der Eintrag im Verlauf erscheint.
 - Den Testtext einmal über „Letztes Diktat kopieren“ kopieren und in ein temporäres Textfeld einfügen.
@@ -61,7 +69,7 @@ hdiutil verify Cortexa-0.49.3.dmg
 - Erwartung: Wenn dadurch der Verlauf leer ist, wird „Letztes Diktat kopieren“ deaktiviert. Wenn weitere Einträge verbleiben, bezieht sich die Aktion auf den neuesten verbleibenden Eintrag.
 - Bereits vor dem Löschen in die macOS-Zwischenablage kopierter Text darf dort weiterhin liegen. Das Löschen des Verlaufseintrags löscht nicht nachträglich die systemweite Zwischenablage.
 
-### E. Abbruch, Neustart und Wiederaufnahme
+### F. Abbruch, Neustart und Wiederaufnahme
 
 - Eine weitere kurze Aufnahme starten und den vorgesehenen Abbruchpfad verwenden. Prüfen, dass abgebrochene Eingabe nicht automatisch zugestellt wird und als wiederherstellbarer Job angeboten wird.
 - App regulär beenden, während ein gespeicherter Job auf Wiederaufnahme wartet. Cortexa neu öffnen und prüfen, dass der Job sichtbar bleibt.
@@ -76,9 +84,10 @@ Pro Schritt `Bestanden`, `Fehlgeschlagen` oder `Nicht ausführbar` eintragen. Fe
 Build/DMG-Version:
 macOS-Version und Mac-Modell:
 A. Installation und Start:
-B. Rechte und Hotkey:
-C. Lokales Mikrofon und Zustellung:
-D. Verlauf/Löschen/Kopieren:
-E. Abbruch/Neustart/Wiederaufnahme:
+B. First-Run/Modellwahl:
+C. Rechte/Hotkey/Sleep-Wake:
+D. Lokales Mikrofon/Modelle/Zustellung (Modus, Ziel-App, Dauer):
+E. Verlauf/Löschen/Kopieren:
+F. Abbruch/Neustart/Wiederaufnahme:
 Fehlertext oder weitere Beobachtungen:
 ```
