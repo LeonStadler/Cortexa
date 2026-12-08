@@ -22,6 +22,10 @@
 
 ## Docs
 
+- 2026-12-09: Den iOS-Shared-Core-Cross-Build mit dem aktuellen Architekturstand erneut geprüft.
+  - Dateien: `docs/architecture-baseline.md`, `changelog.md`.
+  - Funktionalität: Acht gemeinsame SwiftPM-Module wurden einzeln für `arm64-apple-ios17.0` gegen das installierte iPhoneOS-SDK gebaut. Die Baseline unterscheidet diesen Core-Nachweis weiterhin von einer vollständigen iOS-App, Keyboard-Extension, Archivierung oder Geräteabnahme.
+
 - 2026-12-09: Den Issue-Bestand des Architekturprogramms live aktualisiert.
   - Dateien: `docs/architecture-baseline.md`, `changelog.md`.
   - Funktionalität: Die Baseline unterscheidet den aktuellen GitHub-Status von der früheren Triage, vermerkt das inzwischen geschlossene Duplikat #19 und bestätigt, dass die Architektur- und Zukunfts-Issues #37–#47 weiter offen sind. Die nachgelagerten Features #16 und #24–#27 bleiben außerhalb des aktuellen Scopes.
