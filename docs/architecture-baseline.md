@@ -4,7 +4,7 @@ Stand: 2026-12-09. Diese Matrix ordnet den heutigen Funktionsumfang vorhandenen 
 
 ## Triage der bestehenden Issues
 
-Die offenen Issues #1–#28 und #37–#47 wurden am 2026-12-01 gegen den Architekturumfang abgeglichen. Die Architektur-Teilpakete bleiben offen, bis ihre eigenen Abnahmekriterien belegt sind. Geschlossene Issues #29–#36 bleiben als Historie erhalten. Kein Issue wird allein durch diese Zuordnung geschlossen.
+Der GitHub-Issue-Bestand wurde am 2026-12-09 erneut live geprüft: #1–#18, #20–#28 und #37–#47 sind offen; #19 ist als Duplikat von #30 geschlossen; #29–#36 sind ebenfalls geschlossen. Die Architektur-Teilpakete bleiben offen, bis ihre eigenen Abnahmekriterien belegt sind. Kein Issue wird allein durch diese Zuordnung geschlossen. #16 und #24–#27 bleiben außerhalb des aktuellen Architektur-Scopes.
 
 | Issues | Zuordnung im Architekturprogramm / Scope-Entscheidung |
 |---|---|

@@ -22,6 +22,10 @@
 
 ## Docs
 
+- 2026-12-09: Den Issue-Bestand des Architekturprogramms live aktualisiert.
+  - Dateien: `docs/architecture-baseline.md`, `changelog.md`.
+  - Funktionalität: Die Baseline unterscheidet den aktuellen GitHub-Status von der früheren Triage, vermerkt das inzwischen geschlossene Duplikat #19 und bestätigt, dass die Architektur- und Zukunfts-Issues #37–#47 weiter offen sind. Die nachgelagerten Features #16 und #24–#27 bleiben außerhalb des aktuellen Scopes.
+
 - 2026-12-09: Aktuelle SwiftPM-, Projektgenerator- und macOS-Release-Build-Nachweise in der Architektur-Baseline ergänzt.
   - Dateien: `docs/architecture-baseline.md`, `changelog.md`.
   - Funktionalität: Die aktuelle Baseline nennt den erneuten Vollsuite-Lauf mit 934 Fällen, die fünf übersprungenen optionalen ASR-Fixtures, den bestandenen Xcode-Projektcheck, den macOS-26-arm64-Release-Build, die Runtime-Bundle-Prüfung sowie die verifizierte DMG-Prüfsumme. Die verbleibende reale Installation und Mikrofon-/Ziel-App-Abnahme bleiben ausdrücklich offen. Dokumentationsänderung; keine Produktversionsänderung.
