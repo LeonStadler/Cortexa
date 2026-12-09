@@ -26,6 +26,10 @@
   - Dateien: `docs/architecture-baseline.md`, `changelog.md`.
   - Funktionalität: Das read-only gemountete Cortexa-0.49.3-Bundle transkribierte eine lokale synthetische Sprachdatei mit der gebündelten `whisper-cli` und dem bereits installierten `ggml-base.bin`. Der GPU-Standardlauf bestand außerhalb der Sandbox; der Sandbox-Lauf ohne Metal-Zugriff wird als Umgebungsbeschränkung dokumentiert. Die Prüfung umfasst keine App-UI oder reale Mikrofonzustellung.
 
+- 2026-12-09: Architektur-Issue-Audit mit aktuellen Bundle-, Cross-Build- und Geräteabnahmegrenzen nachgeführt.
+  - Dateien: `docs/architecture-baseline.md`, `docs/architecture-review-and-roadmap.md`, `changelog.md`.
+  - Funktionalität: Restumfang von #37–#46, erneute SwiftPM-Suite, iOS-17-Shared-Core-Cross-Builds, Release-App-/Runtime-Prüfung und weiterhin offene manuelle, hardwareabhängige sowie persönliche Migrations-Gates konsistent dokumentiert; Größenangaben der zwei großen AppShell-Dateien auf den aktuellen Stand gebracht.
+
 - 2026-12-09: Die synchrone Sessionzustandsmaschine und den asynchronen Lifecycle-Actor als bewusste Architekturgrenze festgehalten.
   - Dateien: `docs/architecture-review-and-roadmap.md`, `docs/architecture-baseline.md`, `changelog.md`.
   - Funktionalität: Die Roadmap unterscheidet jetzt explizit Actor-Ownership für asynchrone Lifecycle-Kommandos und Tasks von synchronen Audio-/ASR-Übergängen in `SessionCore.SynchronizedSessionState`. Damit ist der Verzicht auf Actor-Hops in zeitkritischen Callback-Pfaden als Performance- und Reihenfolgeentscheidung dokumentiert.
