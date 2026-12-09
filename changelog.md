@@ -22,6 +22,10 @@
 
 ## Docs
 
+- 2026-12-09: Die synchrone Sessionzustandsmaschine und den asynchronen Lifecycle-Actor als bewusste Architekturgrenze festgehalten.
+  - Dateien: `docs/architecture-review-and-roadmap.md`, `docs/architecture-baseline.md`, `changelog.md`.
+  - Funktionalität: Die Roadmap unterscheidet jetzt explizit Actor-Ownership für asynchrone Lifecycle-Kommandos und Tasks von synchronen Audio-/ASR-Übergängen in `SessionCore.SynchronizedSessionState`. Damit ist der Verzicht auf Actor-Hops in zeitkritischen Callback-Pfaden als Performance- und Reihenfolgeentscheidung dokumentiert.
+
 - 2026-12-09: Manuelle Architekturabnahme um Modell-, Rechte-, Streaming- und Recovery-Prüfungen erweitert.
   - Dateien: `docs/architecture-manual-acceptance.md`, `changelog.md`.
   - Funktionalität: Die Anleitung führt jetzt durch First-Run und Modellwahl in einem separaten Testkonto, Rechte/Hotkey/Sleep-Wake, `Finalize Insert` und `Streaming Insert` mit mindestens zwei Minuten Laufzeit, mehrere Ziel-Apps, Verlauf/Löschung sowie Abbruch und Wiederaufnahme. Der frühere Audioüberlastungsfehler ist als explizites Abnahmekriterium aufgeführt. Dokumentationsänderung; keine Produktversionsänderung.

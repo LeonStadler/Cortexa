@@ -462,6 +462,7 @@ Die folgenden Entscheidungen werden im bestehenden Dokument mit Entscheidung, Be
 | A11 | Swift-6-Concurrency schrittweise pro Modul aktivieren; `@unchecked Sendable` nur mit geprüftem Eigentums-/Lockvertrag | Beschlossen; Fremdbibliotheksgrenzen bleiben Prüfpunkt |
 | A12 | technische Legacy-Namen bleiben bei Bundle-ID, Keychain, App-Support und App-Group bis zu einer getesteten Migration erhalten | Beschlossen |
 | A13 | privater App-Feld-Kontext wird nicht in Job-Snapshots gespeichert; ein aufgelöstes Fallback-Modell steuert tatsächliche Laufzeitfähigkeiten und Pipeline-Modus | Beschlossen; #37/#39; Recovery verarbeitet ohne den flüchtigen Kontext |
+| A14 | asynchrone Lifecycle-Kommandos und Task-Ownership liegen im `DictationSessionLifecycleCoordinator`-Actor; synchrone Audio-/ASR-Ereignisse gehen ohne Actor-Hop über `SessionCore.SynchronizedSessionState` | Beschlossen und umgesetzt; ein Actor-Hop würde Callback-Reihenfolge und rechtzeitige Zustandsadmission unnötig verzögern |
 
 Bestätigte Plattformentscheidung vom 2026-10-29: macOS 26 ist die verbindliche Mindestversion. Das MacBook Air M4 mit 24 GB RAM des Nutzers ist ein Referenzgerät und keine Mindesthardware. Cortexa soll auch auf anderen unterstützten Macs funktionieren; Ressourcenanforderungen und Verfügbarkeit werden je Modell bewertet. Eine pauschale RAM-Untergrenze von 8 oder 24 GB wurde nicht festgelegt. Der aktuelle öffentliche arm64-Vertriebsweg bleibt bis zu einer eigenen Entscheidung maßgeblich.
 
