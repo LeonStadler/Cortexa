@@ -24,7 +24,7 @@
 
 - 2026-12-09: E2E-Transkription mit der Whisper-Runtime aus dem aktuellen DMG nachgewiesen.
   - Dateien: `docs/architecture-baseline.md`, `changelog.md`.
-  - Funktionalität: Das read-only gemountete Cortexa-0.49.3-Bundle transkribierte eine lokale synthetische Sprachdatei mit der gebündelten `whisper-cli` und dem bereits installierten `ggml-base.bin`. Der GPU-Standardlauf bestand außerhalb der Sandbox; der Sandbox-Lauf ohne Metal-Zugriff wird als Umgebungsbeschränkung dokumentiert. Die Prüfung umfasst keine App-UI oder reale Mikrofonzustellung.
+  - Funktionalität: Das read-only gemountete Cortexa-0.49.3-Bundle transkribierte eine lokale synthetische Sprachdatei mit der gebündelten `whisper-cli` und dem bereits installierten `ggml-base.bin`; auch `WhisperCppEngine.prepare` und `transcribeFile` bestanden mit der Release-Bundle-CLI. Der GPU-Standardlauf bestand außerhalb der Sandbox; der Sandbox-Lauf ohne Metal-Zugriff wird als Umgebungsbeschränkung dokumentiert. Die Prüfung umfasst keine App-UI oder reale Mikrofonzustellung.
 
 - 2026-12-09: Architektur-Issue-Audit mit aktuellen Bundle-, Cross-Build- und Geräteabnahmegrenzen nachgeführt.
   - Dateien: `docs/architecture-baseline.md`, `docs/architecture-review-and-roadmap.md`, `changelog.md`.
