@@ -303,9 +303,26 @@ private struct ManagedNemoRuntimeManifest: Decodable {
 
 enum AppUninstaller {
     static let helperArgument = "--cortexa-uninstall-helper"
+    @MainActor private static var requestGate = AppUninstallRequestGate()
+
+    @MainActor
+    static var isTerminationHandoffPending: Bool {
+        requestGate.isReserved
+    }
 
     @MainActor
     static func begin() throws {
+        guard requestGate.reserve() else { return }
+        do {
+            try startUninstallHelper()
+        } catch {
+            requestGate.reset()
+            throw error
+        }
+    }
+
+    @MainActor
+    private static func startUninstallHelper() throws {
         guard #available(macOS 13.0, *) else {
             throw AppUninstallerError.loginItemCleanupFailed("macOS 13 oder neuer wird benötigt.")
         }
@@ -354,6 +371,47 @@ enum AppUninstaller {
     }
 }
 
+struct AppUninstallRequestGate {
+    private(set) var isReserved = false
+
+    mutating func reserve() -> Bool {
+        guard !isReserved else { return false }
+        isReserved = true
+        return true
+    }
+
+    mutating func reset() {
+        isReserved = false
+    }
+}
+
+enum AppUninstallBundleMover {
+    enum Result: Equatable {
+        case movedToTrash
+        case alreadyMissing
+    }
+
+    static func moveToTrash(
+        bundleURL: URL,
+        fileManager: FileManager,
+        trashItem: (URL) throws -> Void
+    ) throws -> Result {
+        guard fileManager.fileExists(atPath: bundleURL.path) else {
+            return .alreadyMissing
+        }
+
+        do {
+            try trashItem(bundleURL)
+            return .movedToTrash
+        } catch {
+            guard !fileManager.fileExists(atPath: bundleURL.path) else {
+                throw error
+            }
+            return .alreadyMissing
+        }
+    }
+}
+
 enum AppUninstallHelperMode {
     static func runIfRequested(arguments: [String]) -> Bool {
         guard let helperIndex = arguments.firstIndex(of: AppUninstaller.helperArgument) else {
@@ -395,7 +453,8 @@ enum AppUninstallHelperMode {
         guard let bundleIdentifier = Bundle.main.bundleIdentifier else {
             showResult(
                 title: "Deinstallation fehlgeschlagen",
-                message: "Die Bundle-ID der App konnte nicht ermittelt werden."
+                message: "Die Bundle-ID der App konnte nicht ermittelt werden.",
+                style: .critical
             )
             return
         }
@@ -418,29 +477,47 @@ enum AppUninstallHelperMode {
                 showResult(
                     title: "Deinstallation nicht abgeschlossen",
                     message: failures.map { "\($0.step): \($0.message)" }.joined(separator: "\n")
-                        + "\n\nCortexas App-Daten können bereits gelöscht sein. Die App bleibt installiert, damit du die fehlgeschlagenen Schritte erneut versuchen kannst."
+                        + "\n\nCortexas App-Daten können bereits gelöscht sein. Die App bleibt installiert, damit du die fehlgeschlagenen Schritte erneut versuchen kannst.",
+                    style: .warning
                 )
                 return
             }
 
+            let bundleMove: AppUninstallBundleMover.Result
             do {
-                try fileManager.trashItem(at: paths.appBundleURL, resultingItemURL: nil)
+                bundleMove = try AppUninstallBundleMover.moveToTrash(
+                    bundleURL: paths.appBundleURL,
+                    fileManager: fileManager,
+                    trashItem: { try fileManager.trashItem(at: $0, resultingItemURL: nil) }
+                )
             } catch {
                 showResult(
                     title: "Daten gelöscht, App noch installiert",
-                    message: "Cortexas Daten wurden gelöscht, aber die App konnte nicht in den Papierkorb verschoben werden: \(error.localizedDescription)\n\nBitte verschiebe Cortexa.app manuell in den Papierkorb."
+                    message: "Cortexas Daten wurden gelöscht, aber die App konnte nicht in den Papierkorb verschoben werden: \(error.localizedDescription)\n\nBitte verschiebe Cortexa.app manuell in den Papierkorb.",
+                    style: .warning
                 )
                 return
             }
 
-            showResult(
-                title: "Cortexa wurde deinstalliert",
-                message: "Die App wurde in den Papierkorb verschoben. Leere den Papierkorb, um die App-Datei endgültig zu entfernen."
-            )
+            switch bundleMove {
+            case .movedToTrash:
+                showResult(
+                    title: "Cortexa wurde deinstalliert",
+                    message: "Die App wurde in den Papierkorb verschoben. Leere den Papierkorb, um die App-Datei endgültig zu entfernen.",
+                    style: .informational
+                )
+            case .alreadyMissing:
+                showResult(
+                    title: "Cortexa wurde bereits deinstalliert",
+                    message: "Die App-Datei war bereits aus ihrem ursprünglichen Ordner entfernt. Die Cortexa-Daten und lokalen Modelle wurden ebenfalls gelöscht.",
+                    style: .informational
+                )
+            }
         } catch {
             showResult(
                 title: "Deinstallation fehlgeschlagen",
-                message: error.localizedDescription
+                message: error.localizedDescription,
+                style: .critical
             )
         }
     }
@@ -482,11 +559,11 @@ enum AppUninstallHelperMode {
         }
     }
 
-    private static func showResult(title: String, message: String) {
+    private static func showResult(title: String, message: String, style: NSAlert.Style) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
-        alert.alertStyle = .warning
+        alert.alertStyle = style
         alert.addButton(withTitle: "OK")
         NSApplication.shared.setActivationPolicy(.accessory)
         NSApplication.shared.activate(ignoringOtherApps: true)

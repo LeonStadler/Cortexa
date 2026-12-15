@@ -86,8 +86,18 @@ final class VoiceModelSelectionCoordinator {
             language: suggestedLanguage,
             context: context)
         let isInstalled = isModelInstalled(model)
-        guard !conflicts.isEmpty || !isInstalled else {
-            applyModelSelection(model, suggestedLanguage)
+        let requiresResolution = !conflicts.isEmpty || !languages.contains(context.selectedLanguage)
+        if !requiresResolution {
+            guard isRevisionCurrent(voiceSelectionRevision(context: context)) else { return }
+            if isInstalled {
+                applyModelSelection(model, suggestedLanguage)
+            } else {
+                installModel(model) { [weak self] in
+                    guard let self,
+                          self.isRevisionCurrent(voiceSelectionRevision(context: context)) else { return }
+                    self.applyModelSelection(model, suggestedLanguage)
+                }
+            }
             return
         }
 

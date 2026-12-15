@@ -695,6 +695,11 @@ final class MacAppState: ObservableObject {
     private var dockPolicySettingsReopenWorkItem: DispatchWorkItem?
     var checkForUpdatesHandler: (() -> Void)?
     var openSettingsHandler: (() -> Void)?
+
+    func bindMicrophonePermissionCompletionHandler(_ handler: @escaping () -> Void) {
+        permissionCoordinator.onMicrophonePermissionStepCompleted = handler
+    }
+
     lazy var persistenceFacade = MacAppStatePersistenceFacade(
         loadSnippets: { [unowned self] in
             self.snippetController.loadSnippets()

@@ -8,6 +8,22 @@
 
 ## Fixes
 
+- 2026-12-10: Der Einrichtungsassistent zeigt keine zusätzliche Berechtigungs-Warnbox mehr.
+  - Dateien: `apps/macos/AppShell/Onboarding/OnboardingView.swift`, `docs/architecture-manual-acceptance.md`, `VERSION`, `changelog.md`.
+  - Funktionalität: Die Mikrofon- und Bedienungshilfen-Berechtigung bleibt in den vorhandenen Statuszeilen sichtbar. Redundante Warnbanner mit zusätzlichen Aktionen wurden aus dem Assistenten entfernt. Die separate Korrektur, die das Wizard-Fenster nach der Mikrofonfreigabe wieder nach vorne holt, bleibt erhalten. Patch-Version `0.49.7`.
+
+- 2026-12-10: Deinstallation beendet Cortexa nach bestätigter Helferübergabe und läuft sichtbar im Hintergrund weiter.
+  - Dateien: `apps/macos/AppShell/AppUninstaller.swift`, `apps/macos/AppShell/WisprLocalMacApp.swift`, `apps/macos/AppShell/MenuBarContentView.swift`, `Tests/AppShellSupportTests/AppUninstallerTests.swift`, `Tests/DocsContractTests/DocsContractTests.swift`, `docs/architecture-manual-acceptance.md`, `VERSION`, `changelog.md`.
+  - Funktionalität: Nach erfolgreichem Start und bestätigter Bereitschaft des separaten Deinstallationshelfers beendet sich die App ohne den normalen asynchronen Diktat-Lifecycle abzuwarten. Der Helfer wartet auf das Prozessende, entfernt die App-Daten samt Sprachmodellen und verschiebt anschließend das Bundle in den Papierkorb. Wiederholte Auslösung erzeugt keinen zweiten Helfer; ein bereits verschobenes Bundle wird als erledigt behandelt. Erfolg und Fehler erscheinen jeweils genau einmal im Ergebnisdialog. Das sichtbare Menüleisten-⌘Q ist jetzt als echte Tastenkombination registriert. Automatisierte Tests und der manuelle Retest sind getrennt dokumentiert. Patch-Version `0.49.6`.
+
+- 2026-12-10: Kompatible Modell-Downloads überspringen den Konfliktdialog; Mikrofonfreigabe bringt das Onboarding zurück nach vorne.
+  - Dateien: `apps/macos/AppShell/VoiceModelSelectionCoordinator.swift`, `Tests/AppShellSupportTests/VoiceModelSelectionCoordinatorTests.swift`, `apps/macos/AppShell/PermissionCoordinator.swift`, `apps/macos/AppShell/MacAppState.swift`, `apps/macos/AppShell/WisprLocalMacApp.swift`, `apps/macos/AppShell/SettingsViewGeneralSections.swift`, `docs/architecture-manual-acceptance.md`, `VERSION`, `changelog.md`.
+  - Funktionalität: Bereits installierte kompatible Modelle werden direkt gewählt; kompatible, noch nicht installierte Modelle werden ohne Konfliktdialog installiert. Der Dialog bleibt tatsächlichen Sprach- oder Fähigkeitskonflikten vorbehalten. Nach erteilter Mikrofonfreigabe wird ein noch offenes Onboarding-Fenster wieder aktiviert. Die NeMo-Runtime-Information ist den Sprachmodell-Einstellungen zugeordnet. Neue Regressionstests und die vollständige SwiftPM-Suite bestehen. Patch-Version `0.49.5`.
+
+- 2026-12-09: Deinstallation ist bei wiederholtem Start idempotent und prüft Modellfamilien vollständig.
+  - Dateien: `apps/macos/AppShell/AppUninstaller.swift`, `Tests/AppShellSupportTests/AppUninstallerTests.swift`, `docs/system-design.md`, `docs/architecture-manual-acceptance.md`, `VERSION`, `changelog.md`.
+  - Funktionalität: Mehrfaches Auslösen startet im selben Prozess keinen zweiten Deinstallationshelfer. Wurde das App-Bundle zwischenzeitlich bereits verschoben, wird der Lauf nach erfolgreichem Cleanup als abgeschlossen gemeldet, statt mit „Datei existiert nicht“ fehlzuschlagen. Tests prüfen alle Whisper-Katalogmodelle im gelöschten Cortexa-Speicher sowie Parakeet, Core-ML-Bundles und wiederholtes Verschieben. Patch-Version `0.49.4`.
+
 - 2026-12-09: Streaming-Diktate brechen nicht mehr beim ersten unbestätigten Audiojournal-Checkpoint ab.
   - Dateien: `apps/macos/AppShell/PCMJournalRecordingStore.swift`, `Tests/AppShellSupportTests/PCMJournalRecordingStoreTests.swift`, `docs/architecture-baseline.md`, `docs/architecture-manual-acceptance.md`, `docs/architecture-review-and-roadmap.md`, `VERSION`, `changelog.md`.
   - Funktionalität: Das Journal bestätigt Audio jetzt in 4.000-Sample-Batches (250 ms) statt erst nach 16.000 Samples. Das einsekündige Limit für unbestätigtes Audio bleibt bestehen, erhält aber Platz für laufende Datei- und SQLite-Checkpoints. Ein zeitlich getakteter Capture-/Journal-Test mit verzögerten Checkpoints reproduzierte zuvor den Abbruch und besteht jetzt. Patch-Version `0.49.3`.
@@ -21,6 +37,22 @@
   - Funktionalität: Der Xcode-Pre-Build-Schritt stoppt Builds mit einer konkreten Anleitung, wenn `whisper-cli` oder das Runtime-Manifest fehlen; eine verfügbare vorbereitete Runtime wird eingebunden. Damit entsteht kein startbares Debug-Bundle mehr, das erst beim Diktat mit „Bundled runtime directory not found“ scheitert. Der 30-Minuten-FluidAudio-Smoke lässt sich für gezielte Einzelmodellläufe konfigurieren. Die Regression wurde mit einem absichtlich fehlenden Runtime-Artefakt und mit einem erfolgreichen arm64-Debug-Build einschließlich Runtime-Validierung geprüft. Patch-Version `0.49.1`.
 
 ## Docs
+
+- 2026-12-10: Manuelle Cortexa-Abnahme um Nutzerbefunde und Erwartungsregeln ergänzt.
+  - Dateien: `docs/architecture-manual-acceptance.md`, `changelog.md`.
+  - Funktionalität: Recovery-Ergebnis, Audio-Aufbewahrung, Verhalten von „Letztes Diktat kopieren“, Clipboard-Fallback ohne Textziel und Aufnahmebindung beim Fokuswechsel werden als bestätigte Beobachtungen festgehalten. Der Begriff „Testkonto“ wird als separater lokaler macOS-Benutzer erklärt; Modellkonfliktdialog und erneutes Vorholen des Onboardings erhalten explizite Abnahmeschritte.
+
+- 2026-12-09: Nutzerabnahme des Test-DMGs und kurze Mikrofon-Smokes erfasst.
+  - Dateien: `docs/architecture-manual-acceptance.md`, `docs/architecture-baseline.md`, `changelog.md`.
+  - Funktionalität: Installations-, Onboarding-, Berechtigungs- und kurze Aufnahme-/Zustellungsnachweise für 0.49.3 dokumentiert. Abweichende Erkennungstexte und noch offene Langlauf-, Recovery- und Ziel-App-Prüfungen sind als unvollständige Abnahme festgehalten.
+
+- 2026-12-09: Manuelle Abnahmeanleitung deckt Beenden während laufender Aufnahme ab.
+  - Dateien: `docs/architecture-manual-acceptance.md`, `Tests/DocsContractTests/DocsContractTests.swift`, `changelog.md`.
+  - Funktionalität: Der Installations-Smoke prüft die drei `⌘Q`-Optionen `Fertigstellen & Beenden`, `Sichern & Beenden` und `Weiterarbeiten` sowie Recovery ohne automatische Zustellung. Ein Dokumentations-Vertragstest hält Überlastungs-, Beenden-, Recovery-, Zustell- und Ziel-App-Prüfungen dauerhaft in der Anleitung fest.
+
+- 2026-12-09: Wiederholte Whisper-Adapter-Performance auf synthetischem Audio dokumentiert.
+  - Dateien: `docs/architecture-baseline.md`, `changelog.md`.
+  - Funktionalität: Drei erfolgreiche Läufe von `WhisperCppEngine.prepare` und `transcribeFile` auf identischer Referenzhardware, mit festgehaltenen Audio-, Modell- und CLI-Hashes sowie dem klar begrenzten Messumfang.
 
 - 2026-12-09: E2E-Transkription mit der Whisper-Runtime aus dem aktuellen DMG nachgewiesen.
   - Dateien: `docs/architecture-baseline.md`, `changelog.md`.

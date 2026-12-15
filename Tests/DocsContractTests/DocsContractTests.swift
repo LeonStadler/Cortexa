@@ -19,6 +19,37 @@ final class DocsContractTests: XCTestCase {
         XCTAssertTrue(systemDesign.contains("live rewrite scope"))
     }
 
+    func testManualArchitectureAcceptanceCoversCriticalRuntimeGates() throws {
+        let guide = try readRepositoryFile("docs/architecture-manual-acceptance.md")
+        let requiredChecks = [
+            "Streaming Insert",
+            "Audioverarbeitung ist überlastet",
+            "Fertigstellen & Beenden",
+            "Sichern & Beenden",
+            "Weiterarbeiten",
+            "TextEdit",
+            "Notes",
+            "VS Code",
+            "Recovery sichtbar",
+            "Auto-Send",
+            "Letztes Diktat kopieren",
+        ]
+
+        for check in requiredChecks {
+            XCTAssertTrue(guide.localizedCaseInsensitiveContains(check), "Missing manual acceptance check: \(check)")
+        }
+    }
+
+    func testUninstallUsesImmediateHandoffAndRegistersQuitShortcut() throws {
+        let app = try readRepositoryFile("apps/macos/AppShell/WisprLocalMacApp.swift")
+        let menu = try readRepositoryFile("apps/macos/AppShell/MenuBarContentView.swift")
+        let uninstall = try readRepositoryFile("apps/macos/AppShell/AppUninstaller.swift")
+
+        XCTAssertTrue(app.contains("AppUninstaller.isTerminationHandoffPending"))
+        XCTAssertTrue(menu.contains(".keyboardShortcut(\"q\", modifiers: [.command])"))
+        XCTAssertTrue(uninstall.contains("static var isTerminationHandoffPending"))
+    }
+
     func testLicensingAndReadmeMatchDistributionAndUpdateBehavior() throws {
         let licensing = try readRepositoryFile("docs/licensing.md")
         let readme = try readRepositoryFile("README.md")

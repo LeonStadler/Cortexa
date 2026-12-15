@@ -74,6 +74,9 @@ private final class DictationTerminationDelegate: NSObject, NSApplicationDelegat
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !terminationAuthorized else { return .terminateNow }
+        if AppUninstaller.isTerminationHandoffPending {
+            return .terminateNow
+        }
         guard let appState else { return .terminateNow }
         guard appState.isSessionActive else {
             Task { @MainActor in
@@ -146,6 +149,9 @@ struct WisprLocalMacApp: App {
         appState.bindUpdater(updaterController)
         appState.bindOpenSettingsHandler {
             settingsWindowPresenter.show()
+        }
+        appState.bindMicrophonePermissionCompletionHandler {
+            onboardingWindowPresenter.showIfNeeded()
         }
         _updaterController = StateObject(wrappedValue: updaterController)
         _appState = StateObject(wrappedValue: appState)

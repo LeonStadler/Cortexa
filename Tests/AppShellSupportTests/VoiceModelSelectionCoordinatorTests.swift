@@ -8,11 +8,11 @@ final class VoiceModelSelectionCoordinatorTests: XCTestCase {
     private let catalog = LocalVoiceModelCatalog.availableModels(includeParakeet: true)
 
     func testModelSelectionPromptResponseIsDiscardedWhenRevisionChangesDuringPrompt() {
-        let selected = model("whisper.nano")
+        let selected = model("parakeet.multilingual")
         var revision: UInt64 = 1
         var appliedSelections: [(String, DictationLanguage)] = []
         let coordinator = makeCoordinator(
-            context: context(revision: revision),
+            context: context(revision: revision, streamingEnabled: true),
             revision: { revision },
             presentModelSelection: { request in
                 revision = 2
@@ -31,12 +31,12 @@ final class VoiceModelSelectionCoordinatorTests: XCTestCase {
     }
 
     func testModelSelectionPromptCancellationLeavesModelAndLanguageUntouched() {
-        let selected = model("whisper.nano")
+        let selected = model("parakeet.multilingual")
         var currentLanguage = DictationLanguage.auto
         var currentModelID = "whisper.standard"
         var autoResolveWasSaved = false
         let coordinator = makeCoordinator(
-            context: context(revision: 1),
+            context: context(revision: 1, streamingEnabled: true),
             presentModelSelection: { _ in .cancel },
             applyModelSelection: { model, language in
                 currentModelID = model.id
@@ -103,13 +103,13 @@ final class VoiceModelSelectionCoordinatorTests: XCTestCase {
     }
 
     func testModelSelectionInstallCompletionIsDiscardedWhenRevisionChanges() {
-        let selected = model("whisper.nano")
+        let selected = model("parakeet.multilingual")
         var revision: UInt64 = 1
         var installCompletion: (@MainActor () -> Void)?
         var appliedSelections: [(VoiceModelDescriptor, DictationLanguage)] = []
         var autoResolveWasSaved = false
         let coordinator = makeCoordinator(
-            context: context(revision: revision),
+            context: context(revision: revision, streamingEnabled: true),
             revision: { revision },
             presentModelSelection: { request in
                 .useSelectedModel(
@@ -128,6 +128,43 @@ final class VoiceModelSelectionCoordinatorTests: XCTestCase {
         installCompletion?()
 
         XCTAssertTrue(appliedSelections.isEmpty)
+        XCTAssertFalse(autoResolveWasSaved)
+    }
+
+    func testCompatibleUninstalledModelInstallsWithoutConflictPrompt() {
+        let selected = model("whisper.fast")
+        XCTAssertEqual(selected.installState, .downloadable)
+        XCTAssertTrue(VoiceModelCapabilityPolicy().supportedLanguages(for: selected).contains(.german))
+        var installCompletion: (@MainActor () -> Void)?
+        var promptCount = 0
+        var autoResolveWasSaved = false
+        var appliedSelection: (VoiceModelDescriptor, DictationLanguage)?
+        let coordinator = makeCoordinator(
+            context: context(revision: 8, selectedLanguage: .german),
+            revision: { 8 },
+            isInstalled: { _ in false },
+            presentModelSelection: { _ in
+                promptCount += 1
+                return .cancel
+            },
+            installModel: { model, completion in
+                XCTAssertEqual(model.id, selected.id)
+                installCompletion = completion
+            },
+            applyModelSelection: { model, language in appliedSelection = (model, language) },
+            saveAutoResolveChoice: { autoResolveWasSaved = $0 })
+
+        coordinator.requestModelSelection(selected)
+
+        XCTAssertEqual(promptCount, 0)
+        XCTAssertNotNil(installCompletion)
+        XCTAssertNil(appliedSelection)
+        XCTAssertFalse(autoResolveWasSaved)
+
+        installCompletion?()
+
+        XCTAssertEqual(appliedSelection?.0.id, selected.id)
+        XCTAssertEqual(appliedSelection?.1, .german)
         XCTAssertFalse(autoResolveWasSaved)
     }
 

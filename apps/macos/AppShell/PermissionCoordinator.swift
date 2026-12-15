@@ -12,6 +12,7 @@ final class PermissionCoordinator: ObservableObject {
     private let appendDiagnostic: (String) -> Void
     private let appendDebug: (String) -> Void
     private let isDebugModeEnabled: () -> Bool
+    var onMicrophonePermissionStepCompleted: (() -> Void)?
     private var permissionPollTask: Task<Void, Never>?
     private var stabilizationTask: Task<Void, Never>?
 
@@ -79,6 +80,7 @@ final class PermissionCoordinator: ObservableObject {
             switch status {
             case .authorized:
                 self.refreshPermissionStatesAfterUserFacingPermissionStep()
+                self.onMicrophonePermissionStepCompleted?()
             case .notDetermined:
                 let granted = await withCheckedContinuation {
                     (continuation: CheckedContinuation<Bool, Never>) in
@@ -91,6 +93,8 @@ final class PermissionCoordinator: ObservableObject {
                 self.refreshPermissionStatesAfterUserFacingPermissionStep()
                 if !granted {
                     self.appendDiagnostic("Mikrofonzugriff wurde nicht erteilt.")
+                } else {
+                    self.onMicrophonePermissionStepCompleted?()
                 }
             case .denied, .restricted:
                 self.openMicrophoneSettings()

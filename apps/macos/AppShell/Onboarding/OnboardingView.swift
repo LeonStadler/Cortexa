@@ -176,27 +176,6 @@ struct OnboardingView: View {
                 settingsAction: { appState.openAccessibilitySettings() }
             )
 
-            if appState.microphonePermissionStatus != .granted {
-                PermissionRecoveryBanner(
-                    title: text("Mikrofon erforderlich", "Microphone required"),
-                    message: text(
-                    "Ohne Mikrofonberechtigung kann Cortexa keine Sprache aufnehmen.",
-                    "Without microphone permission Cortexa cannot capture speech."
-                    ),
-                    actionTitle: text("Mikrofon erlauben", "Allow microphone"),
-                    action: { appState.requestMicrophoneAccessFromSettings() }
-                )
-            } else if appState.accessibilityPermissionStatus != .granted {
-                PermissionRecoveryBanner(
-                    title: text("Eingeschränkter Modus", "Limited mode"),
-                    message: text(
-                        "Ohne Bedienungshilfen bleiben Transkripte im Verlauf oder in der Zwischenablage.",
-                        "Without accessibility, transcripts stay in history or the clipboard."
-                    ),
-                    actionTitle: text("Bedienungshilfen öffnen", "Open Accessibility"),
-                    action: { appState.openAccessibilitySettings() }
-                )
-            }
         }
     }
 

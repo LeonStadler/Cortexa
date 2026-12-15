@@ -5,6 +5,53 @@ import XCTest
 @testable import AppShellSupport
 
 final class AppUninstallerTests: XCTestCase {
+    func testUninstallRequestGateIgnoresDuplicateStartsAndCanRetryAfterFailure() {
+        var gate = AppUninstallRequestGate()
+
+        XCTAssertFalse(gate.isReserved)
+        XCTAssertTrue(gate.reserve())
+        XCTAssertTrue(gate.isReserved)
+        XCTAssertFalse(gate.reserve())
+        gate.reset()
+        XCTAssertFalse(gate.isReserved)
+        XCTAssertTrue(gate.reserve())
+    }
+
+    func testBundleAlreadyMovedToTrashIsTreatedAsCompleted() throws {
+        let bundleURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            .appendingPathComponent("Cortexa.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundleURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: bundleURL.deletingLastPathComponent()) }
+
+        let result = try AppUninstallBundleMover.moveToTrash(
+            bundleURL: bundleURL,
+            fileManager: .default,
+            trashItem: { url in
+                try FileManager.default.removeItem(at: url)
+                throw CocoaError(.fileNoSuchFile)
+            }
+        )
+
+        XCTAssertEqual(result, .alreadyMissing)
+    }
+
+    func testMissingBundleDoesNotAttemptToMoveItAgain() throws {
+        let bundleURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            .appendingPathComponent("Cortexa.app", isDirectory: true)
+        var attemptedMove = false
+
+        let result = try AppUninstallBundleMover.moveToTrash(
+            bundleURL: bundleURL,
+            fileManager: .default,
+            trashItem: { _ in attemptedMove = true }
+        )
+
+        XCTAssertEqual(result, .alreadyMissing)
+        XCTAssertFalse(attemptedMove)
+    }
+
     func testCommandRunnerCapturesStandardOutputAndErrorOnFailure() throws {
         let result = try AppUninstallCommandRunner.run(
             executableURL: URL(fileURLWithPath: "/bin/sh"),
@@ -53,6 +100,17 @@ final class AppUninstallerTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let transcript = support.appendingPathComponent("transcript-history.json")
+        let whisperModelsDirectory = support
+            .appendingPathComponent("runtime", isDirectory: true)
+            .appendingPathComponent("models", isDirectory: true)
+        try FileManager.default.createDirectory(at: whisperModelsDirectory, withIntermediateDirectories: true)
+        let whisperModelURLs = LocalVoiceModelCatalog.availableModels()
+            .filter { $0.providerID == VoiceProviderID.whisperCpp.rawValue }
+            .compactMap(\.localFileName)
+            .map { whisperModelsDirectory.appendingPathComponent($0) }
+        for modelURL in whisperModelURLs {
+            try Data("model".utf8).write(to: modelURL)
+        }
         let appDebugLog = appCache.appendingPathComponent("debug.log")
         let parakeetModel = modelCache.appendingPathComponent("parakeet-tdt-0.6b-v3.q8_0.gguf")
         let parakeetProvenance = modelCache.appendingPathComponent(
@@ -125,6 +183,7 @@ final class AppUninstallerTests: XCTestCase {
 
         XCTAssertTrue(failures.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: support.path))
+        XCTAssertFalse(whisperModelURLs.contains { FileManager.default.fileExists(atPath: $0.path) })
         XCTAssertFalse(FileManager.default.fileExists(atPath: appCache.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: parakeetModel.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: parakeetProvenance.path))

@@ -696,6 +696,7 @@ struct MenuBarContentView: View {
                     shortcutText: appState.showMenuBarShortcutHints ? "Command + Q" : nil
                 )
             }
+            .keyboardShortcut("q", modifiers: [.command])
 
         }
         .padding(.vertical, 10)
