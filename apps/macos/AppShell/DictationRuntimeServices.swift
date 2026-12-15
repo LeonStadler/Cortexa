@@ -71,51 +71,17 @@ internal struct FocusedTextTargetService {
             let snapshot = try AXTextTargetResolver().snapshotFocusedTarget()
             return makeLockedTextTarget(from: snapshot)
         } catch let error as TextTargetError {
-            let frontmostBundleIdentifier = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
             switch error {
             case .accessibilityDenied:
-                AgentSessionDebugLog.append(
-                    hypothesisId: "H3",
-                    location: "DictationRuntime.captureFocusedTextTarget",
-                    message: "ax_api_disabled",
-                    data: [
-                        "frontmostBundle": frontmostBundleIdentifier ?? "nil"
-                    ]
-                )
                 throw DictationRuntimeError.accessibilityPermissionDenied
             case .unsupportedFocusedElement:
-                AgentSessionDebugLog.append(
-                    hypothesisId: "H4",
-                    location: "DictationRuntime.captureFocusedTextTarget",
-                    message: "validate_editable_failed",
-                    data: [
-                        "frontmostBundle": frontmostBundleIdentifier ?? "nil"
-                    ]
-                )
                 throw DictationRuntimeError.unsupportedTextTarget
             case .unableToReadValue, .focusedElementUnavailable:
-                AgentSessionDebugLog.append(
-                    hypothesisId: "H4",
-                    location: "DictationRuntime.captureFocusedTextTarget",
-                    message: "read_value_failed",
-                    data: [
-                        "frontmostBundle": frontmostBundleIdentifier ?? "nil"
-                    ]
-                )
                 throw DictationRuntimeError.focusedElementUnavailable
             case .unableToWriteValue, .unsafeClipboardFallback:
                 throw DictationRuntimeError.focusedElementUnavailable
             }
         } catch {
-            let frontmostBundleIdentifier = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-            AgentSessionDebugLog.append(
-                hypothesisId: "H3",
-                location: "DictationRuntime.captureFocusedTextTarget",
-                message: "ax_probe_failed",
-                data: [
-                    "frontmostBundle": frontmostBundleIdentifier ?? "nil"
-                ]
-            )
             throw DictationRuntimeError.accessibilityPermissionDenied
         }
     }

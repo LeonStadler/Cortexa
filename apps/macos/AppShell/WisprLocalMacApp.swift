@@ -158,7 +158,6 @@ struct WisprLocalMacApp: App {
         self.settingsWindowPresenter = settingsWindowPresenter
         self.onboardingWindowPresenter = onboardingWindowPresenter
         terminationDelegate.appState = appState
-        BundleSigningDiagnostics.logStartupIdentityIfDebug()
 
         if WisprSmokeLaunch.shouldOpenSettingsAfterLaunch {
             SmokeOpenSettingsLaunchObserver.start(appState: appState)

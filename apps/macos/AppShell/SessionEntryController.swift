@@ -142,18 +142,6 @@ final class SessionEntryController {
 
         guard ensureDictationCanStart() else { return }
 
-        AgentSessionDebugLog.append(
-            hypothesisId: "H5",
-            location: "MacAppState.toggleTranscriptionFromMenuBar",
-            message: "menu_bar_toggle_before_restore_guard",
-            data: [
-                "allowsDirectInsertion": "\(dictationCapabilityAllowsDirectInsertion())",
-                "capability": "\(currentDictationCapability())",
-                "lastExternalBundle": lastExternalApplication()?.bundleIdentifier ?? "nil",
-                "frontmostBundle": NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-                    ?? "nil",
-            ]
-        )
 
         guard dictationCapabilityAllowsDirectInsertion() else {
             requestRuntimeStart(options: options)
@@ -256,35 +244,12 @@ final class SessionEntryController {
                 }
                 return candidateApplication
             }()
-            AgentSessionDebugLog.append(
-                hypothesisId: "H1",
-                location: "MacAppState.restorePreviousApplicationAndStart",
-                message: "restore_begin",
-                data: [
-                    "source": source,
-                    "preferredBundle": preferredApplication?.bundleIdentifier ?? "nil",
-                    "lastExternalBundle": self.lastExternalApplication()?.bundleIdentifier ?? "nil",
-                    "candidateBundle": candidateApplication?.bundleIdentifier ?? "nil",
-                    "targetChosenBundle": targetApplication?.bundleIdentifier ?? "nil",
-                ]
-            )
             if let targetApplication, let bundleIdentifier = targetApplication.bundleIdentifier {
                 self.appendDiagnostic(
                     "Aktiviere die letzte App erneut, damit das Ziel-Textfeld fokussiert bleibt.")
                 self.activateApplication(targetApplication)
                 let waitOk = await self.waitForFrontmostApplicationOperation(
                     bundleIdentifier, 1_500_000_000)
-                AgentSessionDebugLog.append(
-                    hypothesisId: "H2",
-                    location: "MacAppState.restorePreviousApplicationAndStart",
-                    message: "after_activate_target_app",
-                    data: [
-                        "expectedBundle": bundleIdentifier,
-                        "waitOk": "\(waitOk)",
-                        "frontmostBundle": NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-                            ?? "nil",
-                    ]
-                )
                 guard waitOk else {
                     self.appendDiagnostic(
                         "Konnte die Ziel-App nicht zuverlässig fokussieren. Bitte erneut starten."
@@ -294,26 +259,8 @@ final class SessionEntryController {
                 }
             } else {
                 _ = await self.waitForMenuBarToCloseOperation()
-                AgentSessionDebugLog.append(
-                    hypothesisId: "H1",
-                    location: "MacAppState.restorePreviousApplicationAndStart",
-                    message: "no_target_app_short_delay_only",
-                    data: [
-                        "frontmostBundle": NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-                            ?? "nil"
-                    ]
-                )
             }
 
-            AgentSessionDebugLog.append(
-                hypothesisId: "H4",
-                location: "MacAppState.restorePreviousApplicationAndStart",
-                message: "about_to_start_dictation",
-                data: [
-                    "frontmostBundle": NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-                        ?? "nil"
-                ]
-            )
 
             guard !Task.isCancelled else { return }
             self.appendAudit("session.restore_start source=\(source)")
