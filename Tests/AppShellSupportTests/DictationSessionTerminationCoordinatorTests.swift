@@ -118,7 +118,7 @@ final class DictationSessionTerminationCoordinatorTests: XCTestCase {
                     return false
                 },
                 finishJournal: { _ in },
-                publishDiagnostic: { _ in }))
+                publishDiagnostic: { _ in }), commandState: DictationSessionOwner())
     }
 }
 

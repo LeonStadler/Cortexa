@@ -104,7 +104,7 @@ final class DictationSessionLifecycleTaskTests: XCTestCase {
             flushAudioJournal: {},
             cleanupSession: { _ in false },
             finishJournal: { _ in },
-            publishDiagnostic: { _ in }))
+            publishDiagnostic: { _ in }), commandState: DictationSessionOwner())
     }
 }
 #endif

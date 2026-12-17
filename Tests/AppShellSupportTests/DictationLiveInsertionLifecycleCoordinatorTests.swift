@@ -127,7 +127,7 @@ final class DictationLiveInsertionLifecycleCoordinatorTests: XCTestCase {
                 flushAudioJournal: {},
                 cleanupSession: { _ in false },
                 finishJournal: { _ in },
-                publishDiagnostic: { _ in }))
+                publishDiagnostic: { _ in }), commandState: DictationSessionOwner())
 
         let didCancel = await coordinator.cancel(sessionID: UUID())
         if let notification = taskHolder.task() {

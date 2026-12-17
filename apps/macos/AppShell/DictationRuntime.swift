@@ -584,7 +584,8 @@ final class DictationRuntime: @unchecked Sendable {
                     finishJournal: { [weak self] sessionID in
                         self?.finishJournalAndClearSession(sessionID: sessionID)
                     },
-                    publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) }))
+                    publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) }),
+                commandState: sessionState)
         }
     }
     private let sessionAbortCoordinatorStore =
@@ -1517,33 +1518,19 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func toggle(options: DictationStartOptions) async {
-        await sessionLifecycleCoordinator.toggle(options: options) { [sessionState] in
-            sessionState.toggleDecision()
-        }
+        await sessionLifecycleCoordinator.toggle(options: options)
     }
 
     func cancel() async {
-        await sessionLifecycleCoordinator.cancelCurrentSession { [sessionState] in
-            sessionState.cancelDecision()
-        }
+        await sessionLifecycleCoordinator.cancelCurrentSession()
     }
 
     func finishDictationAndPrepareForTermination() async {
-        await prepareForTermination { [sessionState] in
-            sessionState.finishBeforeTerminationDecision()
-        }
+        await sessionLifecycleCoordinator.finishBeforeTermination()
     }
 
     func saveDictationAndPrepareForTermination() async {
-        await prepareForTermination { [sessionState] in
-            sessionState.saveBeforeTerminationDecision()
-        }
-    }
-
-    private func prepareForTermination(resolveDecision: @escaping @Sendable () -> SessionTerminationDecision) async {
-        await sessionState.waitForAbortCompletion()
-        await sessionLifecycleCoordinator.prepareForTermination(resolveDecision: resolveDecision)
-        await sessionState.waitForAbortCompletion()
+        await sessionLifecycleCoordinator.saveBeforeTermination()
     }
 
     private func prepareAccessibilityPermission(

@@ -9,24 +9,26 @@ import XCTest
 final class DictationSessionLifecycleCommandTests: XCTestCase {
     func testQueuedToggleUsesSessionStateWhenActorAcceptsCommand() async {
         let probe = SessionLifecycleCommandProbe()
-        let coordinator = makeCoordinator(cancellationAdmission: true, probe: probe,
+        let state = DictationSessionOwner()
+        let coordinator = makeCoordinatorWithState(cancellationAdmission: true, probe: probe, commandState: state,
             startSession: { _ in probe.record(.startOperation) },
             stopActiveSession: { _ in probe.record(.stopOperation) })
-        let state = SynchronizedSessionState()
         let actorEntered = expectation(description: "first command occupies actor")
         let secondSubmitted = expectation(description: "second command submitted")
         let release = DispatchSemaphore(value: 0)
-        let first = Task {
-            await coordinator.toggle(options: Self.makeOptions()) {
+        probe.setRecordHook { event in
+            if event == .debug("dictation.cancel.begin") {
                 actorEntered.fulfill()
                 _ = release.wait(timeout: .now() + 5)
-                return .ignore
             }
+        }
+        let first = Task {
+            await coordinator.cancelCurrentSession(decision: .missingSessionID)
         }
         await fulfillment(of: [actorEntered], timeout: 2)
         let second = Task {
             secondSubmitted.fulfill()
-            await coordinator.toggle(options: Self.makeOptions()) { state.toggleDecision() }
+            await coordinator.toggle(options: Self.makeOptions())
         }
         await fulfillment(of: [secondSubmitted], timeout: 2)
         let sessionID = UUID()
@@ -40,24 +42,26 @@ final class DictationSessionLifecycleCommandTests: XCTestCase {
 
     func testQueuedQuitUsesSessionStateWhenActorAcceptsCommand() async {
         let probe = SessionLifecycleCommandProbe()
-        let coordinator = makeCoordinator(cancellationAdmission: true, probe: probe,
+        let state = DictationSessionOwner()
+        let coordinator = makeCoordinatorWithState(cancellationAdmission: true, probe: probe, commandState: state,
             startSession: { _ in probe.record(.startOperation) },
             stopActiveSession: { _ in probe.record(.stopOperation) })
-        let state = SynchronizedSessionState()
         let actorEntered = expectation(description: "first command occupies actor")
         let quitSubmitted = expectation(description: "quit command submitted")
         let release = DispatchSemaphore(value: 0)
-        let first = Task {
-            await coordinator.toggle(options: Self.makeOptions()) {
+        probe.setRecordHook { event in
+            if event == .debug("dictation.cancel.begin") {
                 actorEntered.fulfill()
                 _ = release.wait(timeout: .now() + 5)
-                return .ignore
             }
+        }
+        let first = Task {
+            await coordinator.cancelCurrentSession(decision: .missingSessionID)
         }
         await fulfillment(of: [actorEntered], timeout: 2)
         let quit = Task {
             quitSubmitted.fulfill()
-            await coordinator.prepareForTermination { state.saveBeforeTerminationDecision() }
+            await coordinator.saveBeforeTermination()
         }
         await fulfillment(of: [quitSubmitted], timeout: 2)
         let sessionID = UUID()
@@ -272,6 +276,17 @@ final class DictationSessionLifecycleCommandTests: XCTestCase {
         startSession: @escaping @Sendable (DictationStartOptions) async -> Void,
         stopActiveSession: @escaping @Sendable (UUID) async -> Void
     ) -> DictationSessionLifecycleCoordinator {
+        makeCoordinatorWithState(cancellationAdmission: cancellationAdmission, probe: probe,
+            commandState: DictationSessionOwner(), startSession: startSession, stopActiveSession: stopActiveSession)
+    }
+
+    private func makeCoordinatorWithState(
+        cancellationAdmission: Bool,
+        probe: SessionLifecycleCommandProbe,
+        commandState: DictationSessionOwner,
+        startSession: @escaping @Sendable (DictationStartOptions) async -> Void,
+        stopActiveSession: @escaping @Sendable (UUID) async -> Void
+    ) -> DictationSessionLifecycleCoordinator {
         DictationSessionLifecycleCoordinator(
             operations: DictationSessionLifecycleOperations(
                 cleanupIsActive: { false },
@@ -301,7 +316,7 @@ final class DictationSessionLifecycleCommandTests: XCTestCase {
                     return false
                 },
                 finishJournal: { _ in probe.record(.journalFinished) },
-                publishDiagnostic: { value in probe.record(.diagnostic(value)) }))
+                publishDiagnostic: { value in probe.record(.diagnostic(value)) }), commandState: commandState)
     }
 
     private static func makeOptions() -> DictationStartOptions {
@@ -384,6 +399,7 @@ private actor LifecycleCommandStartTaskGate {
 private final class SessionLifecycleCommandProbe: @unchecked Sendable {
     private let lock = NSLock()
     private var storedEvents: [SessionLifecycleCommandEvent] = []
+    private var recordHook: (@Sendable (SessionLifecycleCommandEvent) -> Void)?
     private let eventStream = AsyncStream<SessionLifecycleCommandEvent>.makeStream()
 
     var events: [SessionLifecycleCommandEvent] {
@@ -394,10 +410,18 @@ private final class SessionLifecycleCommandProbe: @unchecked Sendable {
 
     var stream: AsyncStream<SessionLifecycleCommandEvent> { eventStream.stream }
 
+    func setRecordHook(_ hook: @escaping @Sendable (SessionLifecycleCommandEvent) -> Void) {
+        lock.lock()
+        recordHook = hook
+        lock.unlock()
+    }
+
     func record(_ event: SessionLifecycleCommandEvent) {
         lock.lock()
         storedEvents.append(event)
+        let hook = recordHook
         lock.unlock()
+        hook?(event)
         eventStream.continuation.yield(event)
     }
 }

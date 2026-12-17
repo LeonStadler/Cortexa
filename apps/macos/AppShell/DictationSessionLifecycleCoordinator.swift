@@ -32,11 +32,14 @@ actor DictationSessionLifecycleCoordinator {
 
     private var startTasksBySessionID: [UUID: RegisteredStartTask] = [:]
     private let operations: DictationSessionLifecycleOperations
+    private let commandState: DictationSessionOwner
 
     init(
-        operations: DictationSessionLifecycleOperations
+        operations: DictationSessionLifecycleOperations,
+        commandState: DictationSessionOwner
     ) {
         self.operations = operations
+        self.commandState = commandState
     }
 
     func registerStartTask(
@@ -94,8 +97,16 @@ actor DictationSessionLifecycleCoordinator {
         await operations.waitForJournalFinish()
     }
 
-    func prepareForTermination(resolveDecision: @Sendable () -> SessionTerminationDecision) async {
-        await prepareForTermination(decision: resolveDecision())
+    func finishBeforeTermination() async {
+        await commandState.waitForAbortCompletion()
+        await prepareForTermination(decision: commandState.finishBeforeTerminationDecision())
+        await commandState.waitForAbortCompletion()
+    }
+
+    func saveBeforeTermination() async {
+        await commandState.waitForAbortCompletion()
+        await prepareForTermination(decision: commandState.saveBeforeTerminationDecision())
+        await commandState.waitForAbortCompletion()
     }
 
     func toggle(decision: SessionToggleDecision, options: DictationStartOptions) async {
@@ -118,9 +129,8 @@ actor DictationSessionLifecycleCoordinator {
         }
     }
 
-    /// Resolve commands only after the actor accepts them, not before waiting for it.
-    func toggle(options: DictationStartOptions, resolveDecision: @Sendable () -> SessionToggleDecision) async {
-        await toggle(decision: resolveDecision(), options: options)
+    func toggle(options: DictationStartOptions) async {
+        await toggle(decision: commandState.toggleDecision(), options: options)
     }
 
     func cancelCurrentSession(decision: SessionCancelDecision) async {
@@ -141,8 +151,8 @@ actor DictationSessionLifecycleCoordinator {
         }
     }
 
-    func cancelCurrentSession(resolveDecision: @Sendable () -> SessionCancelDecision) async {
-        await cancelCurrentSession(decision: resolveDecision())
+    func cancelCurrentSession() async {
+        await cancelCurrentSession(decision: commandState.cancelDecision())
     }
 
     private func removeStartTask(for sessionID: UUID, registrationID: UUID) {
