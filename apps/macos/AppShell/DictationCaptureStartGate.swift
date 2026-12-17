@@ -19,6 +19,8 @@ final class DictationCaptureStartGate: @unchecked Sendable {
     private struct Reservation {
         let token: Token
         var invalidated: Bool
+        var activationAttempted: Bool
+        var activationInFlight: Bool
         var waiters: [CheckedContinuation<Void, Never>]
     }
 
@@ -26,14 +28,34 @@ final class DictationCaptureStartGate: @unchecked Sendable {
     private var reservation: Reservation?
     private var invalidatedSessionID: UUID?
 
+    var pendingWaiterCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return reservation?.waiters.count ?? 0
+    }
+
     func begin(sessionID: UUID) -> Token? {
         lock.lock()
         defer { lock.unlock() }
         guard reservation == nil, invalidatedSessionID != sessionID else { return nil }
         invalidatedSessionID = nil
         let token = Token(sessionID: sessionID, generation: UUID())
-        reservation = Reservation(token: token, invalidated: false, waiters: [])
+        reservation = Reservation(
+            token: token, invalidated: false, activationAttempted: false, activationInFlight: false, waiters: [])
         return token
+    }
+
+    /// Marks the point before the adapter is invoked. The adapter must independently
+    /// honor session cancellation if it arrives before its own start call begins.
+    func beginActivation(_ token: Token) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var current = reservation, current.token == token,
+              !current.invalidated, !current.activationAttempted else { return false }
+        current.activationAttempted = true
+        current.activationInFlight = true
+        reservation = current
+        return true
     }
 
     func isValid(_ token: Token) -> Bool {
@@ -58,11 +80,13 @@ final class DictationCaptureStartGate: @unchecked Sendable {
     /// reservation stays held until the caller stops/drains capture and calls finishCleanup.
     func completeActivation(_ token: Token) -> ActivationDisposition {
         lock.lock()
-        guard let current = reservation, current.token == token else {
+        guard var current = reservation, current.token == token, current.activationInFlight else {
             lock.unlock()
             return .stale
         }
+        current.activationInFlight = false
         guard !current.invalidated else {
+            reservation = current
             lock.unlock()
             return .cleanupRequired
         }
@@ -76,13 +100,23 @@ final class DictationCaptureStartGate: @unchecked Sendable {
     @discardableResult
     func finishCleanup(_ token: Token) -> Bool {
         lock.lock()
-        guard let current = reservation, current.token == token else {
+        guard let current = reservation, current.token == token, !current.activationInFlight else {
             lock.unlock()
             return false
         }
         reservation = nil
         lock.unlock()
         current.waiters.forEach { $0.resume() }
+        return true
+    }
+
+    /// Records that a throwing adapter start has returned; cleanup may then finish.
+    func activationFailed(_ token: Token) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var current = reservation, current.token == token, current.activationInFlight else { return false }
+        current.activationInFlight = false
+        reservation = current
         return true
     }
 

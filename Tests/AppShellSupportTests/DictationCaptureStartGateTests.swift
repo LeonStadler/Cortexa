@@ -7,6 +7,7 @@ final class DictationCaptureStartGateTests: XCTestCase {
         let gate = DictationCaptureStartGate()
         let session = UUID()
         let token = try XCTUnwrap(gate.begin(sessionID: session))
+        XCTAssertTrue(gate.beginActivation(token))
         let activation = AsyncStream<Void>.makeStream()
         let cleanup = AsyncStream<Void>.makeStream()
         let activationReturned = expectation(description: "capture activation returned")
@@ -36,7 +37,9 @@ final class DictationCaptureStartGateTests: XCTestCase {
             await waitA.value
             completed.set()
         }
-        try await Task.sleep(for: .milliseconds(50))
+        let deadline = Date().addingTimeInterval(2)
+        while gate.pendingWaiterCount < 2 && Date() < deadline { await Task.yield() }
+        XCTAssertEqual(gate.pendingWaiterCount, 2)
         XCTAssertFalse(completed.value)
         activation.continuation.yield(())
         await fulfillment(of: [activationReturned], timeout: 2)
@@ -58,12 +61,47 @@ final class DictationCaptureStartGateTests: XCTestCase {
         let old = try XCTUnwrap(gate.begin(sessionID: oldSession))
         XCTAssertNil(gate.invalidate(sessionID: UUID()))
         XCTAssertTrue(gate.isValid(old))
+        XCTAssertTrue(gate.beginActivation(old))
         XCTAssertEqual(gate.completeActivation(old), .accepted)
         let current = try XCTUnwrap(gate.begin(sessionID: UUID()))
         XCTAssertEqual(gate.completeActivation(old), .stale)
         XCTAssertNil(gate.invalidate(sessionID: oldSession))
         XCTAssertTrue(gate.isValid(current))
+        XCTAssertTrue(gate.beginActivation(current))
         XCTAssertEqual(gate.completeActivation(current), .accepted)
+    }
+
+    func testInFlightStartCannotReleaseReservationBeforeReturning() throws {
+        let gate = DictationCaptureStartGate()
+        let session = UUID()
+        let token = try XCTUnwrap(gate.begin(sessionID: session))
+        XCTAssertTrue(gate.beginActivation(token))
+        XCTAssertEqual(gate.invalidate(sessionID: session), token)
+        XCTAssertFalse(gate.finishCleanup(token))
+        XCTAssertNil(gate.begin(sessionID: UUID()))
+        XCTAssertEqual(gate.completeActivation(token), .cleanupRequired)
+        XCTAssertTrue(gate.finishCleanup(token))
+        XCTAssertNotNil(gate.begin(sessionID: UUID()))
+    }
+
+    func testInvalidationBeforeAdapterStartPreventsActivation() throws {
+        let gate = DictationCaptureStartGate()
+        let session = UUID()
+        let token = try XCTUnwrap(gate.begin(sessionID: session))
+        XCTAssertEqual(gate.invalidate(sessionID: session), token)
+        XCTAssertFalse(gate.beginActivation(token))
+        XCTAssertTrue(gate.finishCleanup(token))
+        XCTAssertNil(gate.begin(sessionID: session))
+    }
+
+    func testFailedActivationMustReturnBeforeCleanup() throws {
+        let gate = DictationCaptureStartGate()
+        let token = try XCTUnwrap(gate.begin(sessionID: UUID()))
+        XCTAssertTrue(gate.beginActivation(token))
+        XCTAssertFalse(gate.finishCleanup(token))
+        XCTAssertTrue(gate.activationFailed(token))
+        XCTAssertFalse(gate.beginActivation(token))
+        XCTAssertTrue(gate.finishCleanup(token))
     }
 }
 
