@@ -864,7 +864,7 @@ final class DictationRuntime: @unchecked Sendable {
                     publishDebug: { [weak self] message in self?.publishDebug(message) },
                     stopAudioCapture: { [weak self] in
                         guard let self else { throw CancellationError() }
-                        try self.stopAudioCapture()
+                        try await self.stopAudioCaptureAndDrain()
                     },
                     waitForProcessingQueue: { [weak self] in await self?.waitForProcessingQueue() },
                     registerJournalFinish: { [weak self] sessionID in
@@ -972,7 +972,7 @@ final class DictationRuntime: @unchecked Sendable {
             },
             stopAudioCapture: { [weak self] in
                 guard let self else { throw CancellationError() }
-                try self.stopAudioCapture()
+                try await self.stopAudioCaptureAndDrain()
             },
             markInterrupted: { [weak self] sessionID in
                 guard let self else { throw CancellationError() }
@@ -1670,11 +1670,6 @@ final class DictationRuntime: @unchecked Sendable {
     private func startAudioCapture(sessionID: UUID) throws {
         try audioIngestionCoordinator.start(sessionID: sessionID)
         publishDebug("audio.capture.started sampleRate=16000 channels=1")
-    }
-
-    private func stopAudioCapture() throws {
-        try audioIngestionCoordinator.stop()
-        publishDebug("audio.capture.stopped")
     }
 
     private func stopAudioCaptureAndDrain() async throws {

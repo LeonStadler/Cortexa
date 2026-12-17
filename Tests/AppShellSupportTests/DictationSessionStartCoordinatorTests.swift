@@ -628,7 +628,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
     private func runStartTaskUntilCancellation(
         steps: LockedStartSteps,
         sessionIsCurrent: Bool,
-        stopAudioCapture: @escaping () throws -> Void,
+        stopAudioCapture: @escaping () async throws -> Void,
         markInterrupted: @escaping (UUID) throws -> Void,
         cleanupSession: @escaping (UUID) async -> Bool
     ) async {

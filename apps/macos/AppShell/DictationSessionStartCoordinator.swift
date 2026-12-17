@@ -27,7 +27,7 @@ struct DictationSessionStartTaskOperations {
     let publishRecordingStarted: (EffectiveDictationAttempt) -> Void
     let finishJournal: (UUID) -> Void
     let sessionIsCurrent: (UUID) -> Bool
-    let stopAudioCapture: () throws -> Void
+    let stopAudioCapture: () async throws -> Void
     let markInterrupted: (UUID) throws -> Void
     let cleanupSession: (UUID) async -> Bool
     let abortStart: (UUID, String) async -> Void
@@ -145,7 +145,7 @@ struct DictationSessionStartCoordinator {
         }
 
         do {
-            try taskOperations.stopAudioCapture()
+            try await taskOperations.stopAudioCapture()
         } catch {
             taskOperations.publishDiagnostic(
                 "Audioaufnahme konnte beim Abbruch nicht vollständig abgeschlossen werden: \(error.localizedDescription)")

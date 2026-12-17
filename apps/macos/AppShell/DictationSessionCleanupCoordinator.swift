@@ -3,7 +3,7 @@ import Foundation
 struct DictationSessionCleanupOperations {
     let claimCleanup: (UUID) -> Bool
     let publishDebug: (String) -> Void
-    let stopAudioCapture: () throws -> Void
+    let stopAudioCapture: () async throws -> Void
     let waitForProcessingQueue: () async -> Void
     let registerJournalFinish: (UUID) -> Void
     let resetSessionState: (UUID) -> UInt64?
@@ -34,7 +34,7 @@ struct DictationSessionCleanupCoordinator {
         guard operations.claimCleanup(sessionID) else { return false }
         operations.publishDebug("dictation.cleanup.begin")
         do {
-            try operations.stopAudioCapture()
+            try await operations.stopAudioCapture()
         } catch {
             operations.publishDiagnostic(
                 "Audioaufnahme konnte beim Aufräumen nicht vollständig abgeschlossen werden: \(error.localizedDescription)")
