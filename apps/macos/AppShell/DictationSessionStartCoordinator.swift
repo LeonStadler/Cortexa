@@ -47,6 +47,7 @@ struct DictationSessionStartCoordinator {
         try operations.prepareStreamingTranscription()
         try operations.ensureStartTaskActive(attempt.sessionID)
         await operations.prepareAudioCapture()
+        try operations.ensureStartTaskActive(attempt.sessionID)
         if attempt.options.muteMusicWhileDictating {
             operations.mutePlayback()
         }

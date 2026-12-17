@@ -293,8 +293,35 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(steps.snapshot(), [
             "begin-job", "ensure-active", "prepare-asr", "ensure-active", "prepare-capture",
-            "mute-playback", "start-capture", "ensure-active"
+            "ensure-active", "mute-playback", "start-capture", "ensure-active"
         ])
+    }
+
+    func testCancellationDuringCapturePreparationDoesNotStartCaptureOrMute() async {
+        let steps = LockedStartSteps()
+        let attempt = makeAttempt(
+            sessionID: UUID(), options: makeOptions(muteMusicWhileDictating: true), runtimeMode: .streaming)
+        let coordinator = DictationSessionStartCoordinator(
+            operations: DictationSessionStartOperations(
+                beginDurableJob: { _ in steps.append("begin-job") },
+                ensureStartTaskActive: { _ in
+                    if steps.snapshot().contains("prepare-capture") { throw CancellationError() }
+                    steps.append("ensure-active")
+                },
+                prepareStreamingTranscription: { steps.append("prepare-asr") },
+                prepareAudioCapture: { steps.append("prepare-capture") },
+                mutePlayback: { steps.append("mute-playback") },
+                startAudioCapture: { _ in steps.append("start-capture") }))
+
+        do {
+            try await coordinator.start(attempt: attempt)
+            XCTFail("A cancelled start must not open the microphone.")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        XCTAssertFalse(steps.snapshot().contains("mute-playback"))
+        XCTAssertFalse(steps.snapshot().contains("start-capture"))
     }
 
     func testStartStopsImmediatelyWhenStreamingPreparationIsCancelled() async {
@@ -442,6 +469,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
             "prepare-asr",
             "ensure-active",
             "prepare-capture",
+            "ensure-active",
             "mute-playback",
             "start-capture",
             "ensure-active",
