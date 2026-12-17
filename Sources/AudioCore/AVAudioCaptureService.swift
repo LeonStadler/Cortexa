@@ -155,6 +155,7 @@ public final class AVAudioCaptureService: AudioCapture {
     private var outputFormat: AVAudioFormat?
     private var bufferGate: CaptureBufferGate?
     private var isRunning = false
+    private var captureGeneration = CaptureActivationGeneration()
 
     public init() {}
 
@@ -177,9 +178,28 @@ public final class AVAudioCaptureService: AudioCapture {
     }
 
     public func start() throws {
+        _ = try startCapture(permit: nil)
+    }
+
+    /// Cancellation during system start is latched. Cancellation after activation
+    /// must be coordinated with the active session's stop path by the caller.
+    public func start(permit: AudioCaptureStartPermit, sessionID: UUID) throws {
+        var startedGeneration: UInt64?
+        try performCaptureActivation(
+            permit: permit,
+            sessionID: sessionID,
+            start: { startedGeneration = try startCapture(permit: permit) },
+            rollback: {
+                guard let startedGeneration else { throw AudioCaptureStartPermitError.activationNotOwned }
+                try stopCapture(expectedGeneration: startedGeneration)
+            })
+    }
+
+    private func startCapture(permit: AudioCaptureStartPermit?) throws -> UInt64 {
         stateLock.lock()
         defer { stateLock.unlock() }
         guard !isRunning else { throw AudioCaptureError.alreadyRunning }
+        if permit?.isCancelled == true { throw CancellationError() }
 
         let input = engine.inputNode
         let inputFormat = input.inputFormat(forBus: 0)
@@ -238,8 +258,10 @@ public final class AVAudioCaptureService: AudioCapture {
 
         engine.prepare()
         do {
+            if permit?.isCancelled == true { throw CancellationError() }
             try engine.start()
             isRunning = true
+            return captureGeneration.next()
         } catch {
             input.removeTap(onBus: 0)
             self.converter = nil
@@ -250,9 +272,14 @@ public final class AVAudioCaptureService: AudioCapture {
     }
 
     public func stop() throws {
+        try stopCapture(expectedGeneration: nil)
+    }
+
+    private func stopCapture(expectedGeneration: UInt64?) throws {
         stateLock.lock()
         defer { stateLock.unlock() }
         guard isRunning else { return }
+        guard captureGeneration.acceptsStop(expected: expectedGeneration) else { return }
 
         let gate = bufferGate
         gate?.closeAndWaitForSubmissions()
@@ -321,6 +348,13 @@ public final class AVAudioCaptureService: AudioCapture {
     public init() {}
     public func requestPermissions() async -> Bool { false }
     public func start() throws { throw AudioCaptureError.engineUnavailable }
+    public func start(permit: AudioCaptureStartPermit, sessionID: UUID) throws {
+        try performCaptureActivation(
+            permit: permit,
+            sessionID: sessionID,
+            start: { throw AudioCaptureError.engineUnavailable },
+            rollback: {})
+    }
     public func stop() throws {}
 }
 
