@@ -5,6 +5,8 @@ import Foundation
 public final class LiveAIResilienceCoordinator: @unchecked Sendable {
     private let lock = NSLock()
     private var cooldownUntil: Date?
+    private var transientFailuresSinceSuccess = 0
+    private var suspendedForSession = false
     private var lastFailureDiagnostic: (message: String, date: Date)?
 
     public init() {}
@@ -12,16 +14,40 @@ public final class LiveAIResilienceCoordinator: @unchecked Sendable {
     public func shouldAttemptLiveProcessing(at now: Date) -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        guard !suspendedForSession else { return false }
         guard let cooldownUntil else { return true }
         return cooldownUntil <= now
     }
 
-    public func recordLiveOutcome(_ outcome: AIProcessingOutcome, at now: Date) {
-        guard case .failedFallback(_, _, let reason) = outcome,
-              isTransientFailure(reason) else { return }
+    /// Returns true only when the transient retry budget is exhausted for this session.
+    @discardableResult
+    public func recordLiveOutcome(_ outcome: AIProcessingOutcome, at now: Date) -> Bool {
+        let isTransient: Bool
+        switch outcome {
+        case .retryableFallback: isTransient = true
+        case .httpFailure: isTransient = outcome.isRetryableHTTPFailure
+        case .failedFallback(_, _, let reason): isTransient = isTransientFailure(reason)
+        default: isTransient = false
+        }
         lock.lock()
         defer { lock.unlock() }
+        if outcome.requiresConfigurationChange {
+            suspendedForSession = true
+            return false
+        }
+        if case .processed = outcome {
+            transientFailuresSinceSuccess = 0
+            cooldownUntil = nil
+            return false
+        }
+        guard isTransient else { return false }
+        transientFailuresSinceSuccess += 1
+        if transientFailuresSinceSuccess >= 3 {
+            suspendedForSession = true
+            return true
+        }
         cooldownUntil = now.addingTimeInterval(8)
+        return false
     }
 
     public func shouldEmitLiveFailureDiagnostic(message: String, at now: Date) -> Bool {
@@ -40,6 +66,8 @@ public final class LiveAIResilienceCoordinator: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         cooldownUntil = nil
+        transientFailuresSinceSuccess = 0
+        suspendedForSession = false
         lastFailureDiagnostic = nil
     }
 
@@ -114,8 +142,14 @@ public final class DictationLiveTextUseCase: @unchecked Sendable {
         let outcome = await pipeline.process(text: request.text, input: input)
         guard isGenerationCurrent(request.generation) else { return fallback }
 
-        resilienceCoordinator.recordLiveOutcome(outcome, at: now())
+        let retriesExhausted = resilienceCoordinator.recordLiveOutcome(outcome, at: now())
         onOutcome(outcome)
+        if retriesExhausted {
+            onOutcome(.livePaused(text: request.text, reason: .repeatedTemporaryFailures))
+        }
+        if outcome.requiresConfigurationChange {
+            onOutcome(.livePaused(text: request.text, reason: .configurationRequired))
+        }
         return LiveTextProcessingResult(
             generation: request.generation,
             sequence: request.sequence,

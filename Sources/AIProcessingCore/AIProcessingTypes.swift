@@ -472,14 +472,40 @@ public struct AIProcessingRequest: Sendable {
     }
 }
 
+public enum AILivePauseReason: Sendable, Equatable {
+    case repeatedTemporaryFailures
+    case configurationRequired
+}
+
 public enum AIProcessingOutcome: Sendable, Equatable {
     case bypassed(text: String, reason: String)
     case processed(text: String, modelID: String)
     case failedFallback(text: String, modelID: String?, reason: String)
+    case retryableFallback(text: String, modelID: String?, reason: String)
+    case nonRetryableFallback(text: String, modelID: String?, reason: String)
+    case httpFailure(text: String, modelID: String?, status: Int)
+    case livePaused(text: String, reason: AILivePauseReason)
+
+    public var isRetryableHTTPFailure: Bool {
+        guard case .httpFailure(_, _, let status) = self else { return false }
+        return AIProcessingError.remoteHTTPStatus(status).isTransient
+    }
+
+    public var httpFailureRequiresConfigurationChange: Bool {
+        guard case .httpFailure(_, _, let status) = self else { return false }
+        return AIProcessingError.remoteHTTPStatus(status).requiresConfigurationChange
+    }
+
+    public var requiresConfigurationChange: Bool {
+        if case .nonRetryableFallback = self { return true }
+        return httpFailureRequiresConfigurationChange
+    }
 
     public var text: String {
         switch self {
-        case .bypassed(let text, _), .processed(let text, _), .failedFallback(let text, _, _):
+        case .bypassed(let text, _), .processed(let text, _), .failedFallback(let text, _, _),
+             .retryableFallback(let text, _, _), .nonRetryableFallback(let text, _, _),
+             .httpFailure(let text, _, _), .livePaused(let text, _):
             return text
         }
     }
@@ -490,8 +516,15 @@ public enum AIProcessingOutcome: Sendable, Equatable {
             return reason
         case .processed(_, let modelID):
             return "AI processing applied with model \(modelID)."
-        case .failedFallback(_, _, let reason):
+        case .failedFallback(_, _, let reason), .retryableFallback(_, _, let reason),
+             .nonRetryableFallback(_, _, let reason):
             return reason
+        case .httpFailure(_, _, let status):
+            return "AI processing failed (HTTP \(status)). Original text retained."
+        case .livePaused(_, .repeatedTemporaryFailures):
+            return "Live AI paused after three temporary failures; the original text remains available."
+        case .livePaused(_, .configurationRequired):
+            return "Live AI paused for this dictation; check the provider configuration before starting another."
         }
     }
 }

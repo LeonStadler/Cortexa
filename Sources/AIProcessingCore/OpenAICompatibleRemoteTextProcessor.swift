@@ -73,8 +73,8 @@ public struct OpenAICompatibleRemoteTextProcessor: AITextProcessingProviding {
         }
 
         guard (200 ..< 300).contains(httpResponse.statusCode) else {
-            let message = String(data: data, encoding: .utf8) ?? "HTTP \(httpResponse.statusCode)"
-            throw AIProcessingError.providerUnavailable("Remote AI provider request failed: \(message)")
+            // Provider error bodies can echo private prompts, transcripts, or credentials.
+            throw AIProcessingError.remoteHTTPStatus(httpResponse.statusCode)
         }
 
         let decoded = try JSONDecoder().decode(ChatCompletionsResponse.self, from: data)
@@ -111,8 +111,7 @@ public struct OpenAICompatibleRemoteTextProcessor: AITextProcessingProviding {
         }
 
         guard (200 ..< 300).contains(httpResponse.statusCode) else {
-            let message = String(data: data, encoding: .utf8) ?? "HTTP \(httpResponse.statusCode)"
-            throw AIProcessingError.providerUnavailable("Remote model catalog request failed: \(message)")
+            throw AIProcessingError.providerUnavailable("Remote model catalog request failed (HTTP \(httpResponse.statusCode)).")
         }
 
         let decoded = try JSONDecoder().decode(RemoteModelsResponse.self, from: data)

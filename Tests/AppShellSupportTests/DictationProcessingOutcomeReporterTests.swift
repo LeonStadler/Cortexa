@@ -32,17 +32,42 @@ final class DictationProcessingOutcomeReporterTests: XCTestCase {
             reason: "network timeout")
 
         reporter.report(outcome, stage: .live)
-        XCTAssertEqual(trace.messages, ["network timeout"])
+        XCTAssertEqual(trace.messages, ["AI processing failed. Original text retained."])
 
         now.set(Date(timeIntervalSince1970: 1_011))
         reporter.report(outcome, stage: .live)
-        XCTAssertEqual(trace.messages, ["network timeout"])
+        XCTAssertEqual(trace.messages, ["AI processing failed. Original text retained."])
 
         now.set(Date(timeIntervalSince1970: 1_012))
         reporter.report(outcome, stage: .live)
         reporter.report(outcome, stage: .final)
         reporter.report(outcome, stage: .final)
-        XCTAssertEqual(trace.messages, ["network timeout", "network timeout", "network timeout", "network timeout"])
+        XCTAssertEqual(trace.messages, Array(repeating: "AI processing failed. Original text retained.", count: 4))
+    }
+
+    func testProviderErrorDoesNotExposePrivateTextAndIndicatesRetry() {
+        let trace = ProcessingDiagnosticTrace()
+        let reporter = makeReporter(trace: trace, resilience: LiveAIResilienceCoordinator(), now: { Date() })
+        reporter.report(.failedFallback(text: "private transcript", modelID: nil,
+            reason: "provider echoed private transcript and secret"), stage: .final)
+        reporter.report(.retryableFallback(text: "private transcript", modelID: nil,
+            reason: "AI processing failed: Remote AI provider request failed (HTTP 429).. Keeping the original text."), stage: .final)
+        reporter.report(.httpFailure(text: "private transcript", modelID: nil, status: 429), stage: .final)
+        XCTAssertEqual(trace.messages, ["AI processing failed. Original text retained.",
+            "AI processing temporarily unavailable. Original text retained; retry is possible.",
+            "AI processing failed (HTTP 429). Original text retained."])
+    }
+
+    func testLivePauseDiagnosticsExplainReasonWithoutIncludingText() {
+        let trace = ProcessingDiagnosticTrace()
+        let reporter = makeReporter(trace: trace, resilience: LiveAIResilienceCoordinator(), now: { Date() })
+        reporter.report(.livePaused(text: "private transcript", reason: .repeatedTemporaryFailures), stage: .live)
+        reporter.report(.livePaused(text: "private transcript", reason: .configurationRequired), stage: .live)
+        XCTAssertEqual(trace.messages, [
+            "Live AI paused after three temporary failures; the original text remains available.",
+            "Live AI paused for this dictation; check the provider configuration before starting another.",
+        ])
+        XCTAssertFalse(trace.messages.joined().contains("private transcript"))
     }
 
     func testBypassedOutcomeDoesNotPublishDiagnostic() {
