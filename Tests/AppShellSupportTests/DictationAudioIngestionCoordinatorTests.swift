@@ -24,6 +24,8 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
         let audioProcessed = expectation(description: "capture samples are pushed to ASR")
         engine.onAudioPushed = {
             XCTAssertFalse(journal.appendedChunks.isEmpty, "Audio must be journaled before ASR ingestion.")
+            XCTAssertEqual(sessionState.handle(.partialSegment(sessionID: sessionID, text: "immediate partial")),
+                           .applied, "A synchronous ASR partial must not overtake the streaming transition.")
             audioProcessed.fulfill()
         }
 
@@ -50,6 +52,7 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
         XCTAssertEqual(journal.appendedChunks, [samples])
         XCTAssertEqual(engine.pushedSampleCount, samples.count)
         XCTAssertEqual(sessionState.snapshot().state, .transcribingStreaming)
+        XCTAssertEqual(sessionState.snapshot().uncommittedTail, "immediate partial")
     }
 
     func testJournalFailureStopsIngestionAndRequestsSessionAbort() async throws {
