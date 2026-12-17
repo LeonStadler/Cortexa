@@ -100,12 +100,9 @@ enum WhisperCLIExecutor {
             outputBase: outputBase
         )
 
-        let stderrPipe = Pipe()
-        let stdoutPipe = Pipe()
-        process.standardError = stderrPipe
-        process.standardOutput = stdoutPipe
-        let stderrReader = ProcessPipeReader(handle: stderrPipe.fileHandleForReading)
-        let stdoutReader = ProcessPipeReader(handle: stdoutPipe.fileHandleForReading)
+        // Transcripts are read from the JSON file. Never collect CLI output in diagnostics.
+        process.standardError = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
 
         let startedAt = Date()
         let terminationSemaphore = DispatchSemaphore(value: 0)
@@ -143,29 +140,13 @@ enum WhisperCLIExecutor {
         }
 
         let duration = String(format: "%.2f", Date().timeIntervalSince(startedAt))
-        let stdoutData = stdoutReader.readData()
-        let stderrData = stderrReader.readData()
         try cancellationControl?.throwIfCancelled()
-        let stdoutText = String(data: stdoutData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let stderrText = String(data: stderrData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-
         if process.terminationStatus != 0 {
-            debugLog?(
-                "whisper-cli.exit pid=\(process.processIdentifier) status=\(process.terminationStatus) duration=\(duration)s stderr=\(truncatedLogText(stderrText))"
-            )
-            let errorText = stderrText.isEmpty ? "Unknown whisper-cli error" : stderrText
+            debugLog?("whisper-cli.exit status=\(process.terminationStatus) duration=\(duration)s")
             throw NSError(
-                domain: "WhisperCLIExecutor",
-                code: Int(process.terminationStatus),
-                userInfo: [NSLocalizedDescriptionKey: "whisper-cli failed: \(errorText)"]
+                domain: "WhisperCLIExecutor", code: Int(process.terminationStatus),
+                userInfo: [NSLocalizedDescriptionKey: "whisper-cli failed (exit \(process.terminationStatus))"]
             )
-        }
-
-        if !stderrText.isEmpty {
-            debugLog?("whisper-cli.stderr pid=\(process.processIdentifier) text=\(truncatedLogText(stderrText))")
-        }
-        if !stdoutText.isEmpty {
-            debugLog?("whisper-cli.stdout pid=\(process.processIdentifier) text=\(truncatedLogText(stdoutText))")
         }
         debugLog?(
             "whisper-cli.exit pid=\(process.processIdentifier) status=0 duration=\(duration)s output=\(outputBase.lastPathComponent).json"
@@ -198,7 +179,7 @@ enum WhisperCLIExecutor {
         beamSize: Int,
         outputBase: URL,
         timeout: TimeInterval,
-        debugLog: ((String) -> Void)?
+        debugLog: (@Sendable (String) -> Void)?
     ) async throws -> URL {
         let cancellationControl = ASRProcessCancellationControl()
         return try await withTaskCancellationHandler {
@@ -281,55 +262,4 @@ enum WhisperCLIExecutor {
         let limited = String(collapsed.prefix(500))
         return limited.isEmpty ? nil : limited
     }
-
-    private static func truncatedLogText(_ text: String, maxLength: Int = 400) -> String {
-        guard text.count > maxLength else { return text }
-        return "\(text.prefix(maxLength))…"
-    }
 }
-
-#if os(macOS)
-private final class ProcessPipeReader: @unchecked Sendable {
-    private static let maximumCapturedBytes = 65_536
-    private let lock = NSLock()
-    private let completion = DispatchSemaphore(value: 0)
-    private let handle: FileHandle
-    private var data = Data()
-
-    init(handle: FileHandle) {
-        self.handle = handle
-        handle.readabilityHandler = { [weak self] readableHandle in
-            self?.consumeAvailableData(from: readableHandle)
-        }
-    }
-
-    func readData() -> Data {
-        completion.wait()
-        lock.lock()
-        defer { lock.unlock() }
-        return data
-    }
-
-    private func consumeAvailableData(from handle: FileHandle) {
-        let chunk = handle.availableData
-        lock.lock()
-        guard !chunk.isEmpty else {
-            self.handle.readabilityHandler = nil
-            lock.unlock()
-            completion.signal()
-            return
-        }
-
-        if chunk.count >= Self.maximumCapturedBytes {
-            data = Data(chunk.suffix(Self.maximumCapturedBytes))
-        } else {
-            let overflow = max(0, data.count + chunk.count - Self.maximumCapturedBytes)
-            if overflow > 0 {
-                data.removeFirst(overflow)
-            }
-            data.append(chunk)
-        }
-        lock.unlock()
-    }
-}
-#endif

@@ -121,7 +121,7 @@ final class WhisperCLIExecutorTests: XCTestCase {
         XCTAssertEqual(resolved, explicitCLI)
     }
 
-    func testRunAsyncDrainsLargeStandardOutputAndErrorWhileProcessRuns() async throws {
+    func testRunAsyncDiscardsLargeStandardOutputAndErrorWithoutBlocking() async throws {
         #if os(macOS)
         let fileManager = FileManager.default
         let root = fileManager.temporaryDirectory
