@@ -50,8 +50,9 @@ final class DiagnosticsController: ObservableObject {
         }
     }
 
-    func appendDiagnostic(_ line: String) {
-        let timestamp = ISO8601DateFormatter().string(from: Date())
+    func appendDiagnostic(_ value: String) {
+        let line = DiagnosticPrivacy.safeLine(value)
+        let timestamp = Date().ISO8601Format()
         diagnosticLines.append("[\(timestamp)] \(line)")
         if diagnosticLines.count > 200 {
             diagnosticLines = Array(diagnosticLines.suffix(200))
@@ -60,10 +61,11 @@ final class DiagnosticsController: ObservableObject {
         appendAudit("diag \(line)")
     }
 
-    func appendDebug(_ line: String) {
+    func appendDebug(_ value: String) {
+        let line = DiagnosticPrivacy.safeLine(value)
         guard debugModeEnabled else { return }
 
-        let timestamp = ISO8601DateFormatter().string(from: Date())
+        let timestamp = Date().ISO8601Format()
         let entry = "[\(timestamp)] \(line)"
         debugLines.append(entry)
         if debugLines.count > 400 {
@@ -74,7 +76,8 @@ final class DiagnosticsController: ObservableObject {
         appendAudit("debug \(line)")
     }
 
-    func appendAudit(_ line: String) {
+    func appendAudit(_ value: String) {
+        let line = DiagnosticPrivacy.safeLine(value)
         auditLogger.append(line)
     }
 
@@ -89,10 +92,10 @@ final class DiagnosticsController: ObservableObject {
 
         let report = [
             "Cortexa Diagnostics",
-            "Status: \(currentRecordingStatus())",
-            "Permissions: \(currentPermissionSummary())",
-            "Capability: \(currentCapabilitySummary())",
-            "Updater: \(currentUpdaterStatusText())",
+            "Status: \(DiagnosticPrivacy.safeLine(currentRecordingStatus()))",
+            "Permissions: \(DiagnosticPrivacy.safeLine(currentPermissionSummary()))",
+            "Capability: \(DiagnosticPrivacy.safeLine(currentCapabilitySummary()))",
+            "Updater: \(DiagnosticPrivacy.safeLine(currentUpdaterStatusText()))",
             "Technical logging: \(debugModeEnabled ? "enabled" : "disabled")",
             "",
             diagnosticsText,
@@ -104,9 +107,9 @@ final class DiagnosticsController: ObservableObject {
         do {
             try report.write(to: url, atomically: true, encoding: .utf8)
             appendDiagnostic("Diagnose exportiert")
-            appendAudit("diagnostics.export path=\(url.path)")
+            appendAudit("diagnostics.export")
         } catch {
-            appendDiagnostic("Diagnose-Export fehlgeschlagen: \(error.localizedDescription)")
+            appendDiagnostic("Diagnose-Export fehlgeschlagen")
         }
     }
 
@@ -119,12 +122,14 @@ final class DiagnosticsController: ObservableObject {
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
-        do {
-            try auditLogger.export(to: url)
-            appendDiagnostic("Audit-Log exportiert")
-            appendAudit("audit.export path=\(url.path)")
-        } catch {
-            appendDiagnostic("Audit-Export fehlgeschlagen: \(error.localizedDescription)")
+        Task {
+            do {
+                try await auditLogger.export(to: url)
+                appendDiagnostic("Audit-Log exportiert")
+                appendAudit("audit.export")
+            } catch {
+                appendDiagnostic("Audit-Export fehlgeschlagen")
+            }
         }
     }
 
@@ -147,13 +152,15 @@ final class DiagnosticsController: ObservableObject {
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
-        do {
-            try debugLogger.export(to: url)
-            appendDiagnostic("Diagnoseprotokoll exportiert")
-            appendAudit("diagnostic-log.export path=\(url.path)")
-        } catch {
-            appendDiagnostic(
-                "Diagnoseprotokoll-Export fehlgeschlagen: \(error.localizedDescription)")
+        Task {
+            do {
+                try await debugLogger.export(to: url)
+                appendDiagnostic("Diagnoseprotokoll exportiert")
+                appendAudit("diagnostic-log.export")
+            } catch {
+                appendDiagnostic(
+                    "Diagnoseprotokoll-Export fehlgeschlagen")
+            }
         }
     }
 

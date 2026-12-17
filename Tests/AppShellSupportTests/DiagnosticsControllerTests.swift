@@ -5,6 +5,39 @@ import XCTest
 
 @MainActor
 final class DiagnosticsControllerTests: XCTestCase {
+    func testSensitiveMarkedDiagnosticsDoNotReachVisibleTextOrExportedLogs() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let audit = AuditLogger(fileURL: root.appendingPathComponent("audit.log"))
+        let debug = AuditLogger(fileURL: root.appendingPathComponent("debug.log"))
+        let state = DiagnosticsControllerState(debugModeEnabled: true)
+        let controller = DiagnosticsController(auditLogger: audit, debugLogger: debug,
+            preferencesStore: MacAppPreferencesStore(userDefaults: state.userDefaults),
+            initialDebugModeEnabled: true, currentRecordingStatus: { state.recordingStatus },
+            currentPermissionSummary: { state.permissionSummary },
+            currentCapabilitySummary: { state.capabilitySummary },
+            currentUpdaterStatusText: { state.updaterStatusText })
+        let values = ["prompt=private-test-phrase", "authorization: Bearer test-secret",
+                      "context=private-context", "transcript=private-transcript"]
+        for value in values {
+            controller.appendDiagnostic(value)
+            controller.appendDebug(value)
+        }
+        let auditExport = root.appendingPathComponent("audit-export.log")
+        let debugExport = root.appendingPathComponent("debug-export.log")
+        try await audit.export(to: auditExport)
+        try await debug.export(to: debugExport)
+        let visible = controller.diagnosticsAndDebugCombinedForClipboard()
+        let exported = try String(contentsOf: auditExport, encoding: .utf8)
+            + String(contentsOf: debugExport, encoding: .utf8)
+        for fragment in ["private-test-phrase", "test-secret", "private-context", "private-transcript"] {
+            XCTAssertFalse(visible.contains(fragment))
+            XCTAssertFalse(exported.contains(fragment))
+        }
+        XCTAssertTrue(exported.contains("diagnostic.redacted"))
+    }
+
     func testAppendDiagnosticUpdatesVisibleTextAndAuditLog() {
         let auditLogger = AppShellTestAuditLogger()
         let debugLogger = AppShellTestAuditLogger()
