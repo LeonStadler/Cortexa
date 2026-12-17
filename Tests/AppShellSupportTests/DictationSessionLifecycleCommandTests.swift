@@ -7,6 +7,67 @@ import XCTest
 @testable import AppShellSupport
 
 final class DictationSessionLifecycleCommandTests: XCTestCase {
+    func testQueuedToggleUsesSessionStateWhenActorAcceptsCommand() async {
+        let probe = SessionLifecycleCommandProbe()
+        let coordinator = makeCoordinator(cancellationAdmission: true, probe: probe,
+            startSession: { _ in probe.record(.startOperation) },
+            stopActiveSession: { _ in probe.record(.stopOperation) })
+        let state = SynchronizedSessionState()
+        let actorEntered = expectation(description: "first command occupies actor")
+        let secondSubmitted = expectation(description: "second command submitted")
+        let release = DispatchSemaphore(value: 0)
+        let first = Task {
+            await coordinator.toggle(options: Self.makeOptions()) {
+                actorEntered.fulfill()
+                _ = release.wait(timeout: .now() + 5)
+                return .ignore
+            }
+        }
+        await fulfillment(of: [actorEntered], timeout: 2)
+        let second = Task {
+            secondSubmitted.fulfill()
+            await coordinator.toggle(options: Self.makeOptions()) { state.toggleDecision() }
+        }
+        await fulfillment(of: [secondSubmitted], timeout: 2)
+        let sessionID = UUID()
+        XCTAssertEqual(state.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert)), .applied)
+        release.signal()
+        await first.value
+        await second.value
+        XCTAssertTrue(probe.events.contains(.cancelAdmitted(sessionID)))
+        XCTAssertFalse(probe.events.contains(.startOperation))
+    }
+
+    func testQueuedQuitUsesSessionStateWhenActorAcceptsCommand() async {
+        let probe = SessionLifecycleCommandProbe()
+        let coordinator = makeCoordinator(cancellationAdmission: true, probe: probe,
+            startSession: { _ in probe.record(.startOperation) },
+            stopActiveSession: { _ in probe.record(.stopOperation) })
+        let state = SynchronizedSessionState()
+        let actorEntered = expectation(description: "first command occupies actor")
+        let quitSubmitted = expectation(description: "quit command submitted")
+        let release = DispatchSemaphore(value: 0)
+        let first = Task {
+            await coordinator.toggle(options: Self.makeOptions()) {
+                actorEntered.fulfill()
+                _ = release.wait(timeout: .now() + 5)
+                return .ignore
+            }
+        }
+        await fulfillment(of: [actorEntered], timeout: 2)
+        let quit = Task {
+            quitSubmitted.fulfill()
+            await coordinator.prepareForTermination { state.saveBeforeTerminationDecision() }
+        }
+        await fulfillment(of: [quitSubmitted], timeout: 2)
+        let sessionID = UUID()
+        XCTAssertEqual(state.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert)), .applied)
+        release.signal()
+        await first.value
+        await quit.value
+        XCTAssertTrue(probe.events.contains(.cancelAdmitted(sessionID)))
+    }
+
     func testToggleIgnoreHasNoEffects() async {
         let probe = SessionLifecycleCommandProbe()
         let coordinator = makeCoordinator(
@@ -15,7 +76,7 @@ final class DictationSessionLifecycleCommandTests: XCTestCase {
             startSession: { _ in probe.record(.startOperation) },
             stopActiveSession: { _ in probe.record(.stopOperation) })
 
-        await coordinator.toggle(decision: .ignore, options: makeOptions())
+        await coordinator.toggle(decision: .ignore, options: Self.makeOptions())
 
         XCTAssertTrue(probe.events.isEmpty)
     }
@@ -37,7 +98,7 @@ final class DictationSessionLifecycleCommandTests: XCTestCase {
         let toggleReturned = expectation(description: "Toggle returned after start")
 
         let command = Task {
-            await coordinator.toggle(decision: .start, options: makeOptions())
+            await coordinator.toggle(decision: .start, options: Self.makeOptions())
             probe.record(.toggleReturned)
             toggleReturned.fulfill()
         }
@@ -72,7 +133,7 @@ final class DictationSessionLifecycleCommandTests: XCTestCase {
             })
 
         let command = Task {
-            await coordinator.toggle(decision: .stop(sessionID: sessionID), options: makeOptions())
+            await coordinator.toggle(decision: .stop(sessionID: sessionID), options: Self.makeOptions())
             probe.record(.toggleReturned)
             commandReturned.fulfill()
         }
@@ -110,7 +171,7 @@ final class DictationSessionLifecycleCommandTests: XCTestCase {
 
         await coordinator.toggle(
             decision: .cancelStart(sessionID: sessionID),
-            options: makeOptions())
+            options: Self.makeOptions())
 
         XCTAssertEqual(probe.events, [
             .cancelAdmitted(sessionID),
@@ -243,7 +304,7 @@ final class DictationSessionLifecycleCommandTests: XCTestCase {
                 publishDiagnostic: { value in probe.record(.diagnostic(value)) }))
     }
 
-    private func makeOptions() -> DictationStartOptions {
+    private static func makeOptions() -> DictationStartOptions {
         DictationStartOptions(
             mode: .streaming,
             language: .german,

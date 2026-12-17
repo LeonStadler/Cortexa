@@ -8,6 +8,7 @@ public final class SynchronizedSessionState: @unchecked Sendable {
     private let lock = NSLock()
     private var machine = TranscriptionSessionStateMachine()
     private var abortAdmission: SessionAbortAdmissionToken?
+    private var abortWaiters: [CheckedContinuation<Void, Never>] = []
     private var stopFailureRecoverySessionID: UUID?
 
     public init() {}
@@ -110,10 +111,26 @@ public final class SynchronizedSessionState: @unchecked Sendable {
 
     @discardableResult
     public func releaseAbortAdmission(_ token: SessionAbortAdmissionToken) -> Bool {
-        locked {
-            guard abortAdmission == token else { return false }
+        let waiters: [CheckedContinuation<Void, Never>]? = locked {
+            guard abortAdmission == token else { return nil }
             abortAdmission = nil
-            return true
+            let pending = abortWaiters
+            abortWaiters.removeAll()
+            return pending
+        }
+        guard let waiters else { return false }
+        waiters.forEach { $0.resume() }
+        return true
+    }
+
+    public func waitForAbortCompletion() async {
+        await withCheckedContinuation { continuation in
+            let shouldWait = locked {
+                guard abortAdmission != nil else { return false }
+                abortWaiters.append(continuation)
+                return true
+            }
+            if !shouldWait { continuation.resume() }
         }
     }
 

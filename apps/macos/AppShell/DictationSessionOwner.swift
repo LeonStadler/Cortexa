@@ -121,6 +121,10 @@ final class DictationSessionOwner: @unchecked Sendable {
         synchronizedState.abortAdmissionIsCurrent(token)
     }
 
+    func waitForAbortCompletion() async {
+        await synchronizedState.waitForAbortCompletion()
+    }
+
     @discardableResult
     func releaseAbortAdmission(_ token: SessionAbortAdmissionToken) -> Bool {
         synchronizedState.releaseAbortAdmission(token)

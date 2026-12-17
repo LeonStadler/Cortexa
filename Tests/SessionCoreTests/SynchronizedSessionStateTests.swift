@@ -3,6 +3,17 @@ import XCTest
 @testable import SessionCore
 
 final class SynchronizedSessionStateTests: XCTestCase {
+    func testAbortCompletionWaitersResumeAfterReservationRelease() async throws {
+        let state = SynchronizedSessionState()
+        let sessionID = UUID()
+        XCTAssertEqual(state.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert)), .applied)
+        let token = try XCTUnwrap(state.reserveAbort(sessionID: sessionID, condition: .abortableSession))
+        let waiters = (0..<3).map { _ in Task { await state.waitForAbortCompletion() } }
+        XCTAssertTrue(state.releaseAbortAdmission(token))
+        for waiter in waiters { await waiter.value }
+        await state.waitForAbortCompletion()
+        XCTAssertFalse(state.hasAbortAdmission)
+    }
     func testHandleAndSnapshotExposeOneConsistentSessionState() {
         let state = SynchronizedSessionState()
         let sessionID = UUID()

@@ -94,6 +94,10 @@ actor DictationSessionLifecycleCoordinator {
         await operations.waitForJournalFinish()
     }
 
+    func prepareForTermination(resolveDecision: @Sendable () -> SessionTerminationDecision) async {
+        await prepareForTermination(decision: resolveDecision())
+    }
+
     func toggle(decision: SessionToggleDecision, options: DictationStartOptions) async {
         switch decision {
         case let .cancelStart(sessionID):
@@ -114,6 +118,11 @@ actor DictationSessionLifecycleCoordinator {
         }
     }
 
+    /// Resolve commands only after the actor accepts them, not before waiting for it.
+    func toggle(options: DictationStartOptions, resolveDecision: @Sendable () -> SessionToggleDecision) async {
+        await toggle(decision: resolveDecision(), options: options)
+    }
+
     func cancelCurrentSession(decision: SessionCancelDecision) async {
         switch decision {
         case .missingSessionID:
@@ -130,6 +139,10 @@ actor DictationSessionLifecycleCoordinator {
             operations.publishDiagnostic("Diktat wurde abgebrochen.")
             operations.publishDebug("dictation.cancel.completed")
         }
+    }
+
+    func cancelCurrentSession(resolveDecision: @Sendable () -> SessionCancelDecision) async {
+        await cancelCurrentSession(decision: resolveDecision())
     }
 
     private func removeStartTask(for sessionID: UUID, registrationID: UUID) {

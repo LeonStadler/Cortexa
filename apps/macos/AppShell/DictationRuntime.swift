@@ -1517,27 +1517,33 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func toggle(options: DictationStartOptions) async {
-        let decision = sessionState.toggleDecision()
-        await sessionLifecycleCoordinator.toggle(decision: decision, options: options)
+        await sessionLifecycleCoordinator.toggle(options: options) { [sessionState] in
+            sessionState.toggleDecision()
+        }
     }
 
     func cancel() async {
-        let decision = sessionState.cancelDecision()
-        await sessionLifecycleCoordinator.cancelCurrentSession(decision: decision)
+        await sessionLifecycleCoordinator.cancelCurrentSession { [sessionState] in
+            sessionState.cancelDecision()
+        }
     }
 
     func finishDictationAndPrepareForTermination() async {
-        let decision = sessionState.finishBeforeTerminationDecision()
-        await prepareForTermination(decision: decision)
+        await prepareForTermination { [sessionState] in
+            sessionState.finishBeforeTerminationDecision()
+        }
     }
 
     func saveDictationAndPrepareForTermination() async {
-        let decision = sessionState.saveBeforeTerminationDecision()
-        await prepareForTermination(decision: decision)
+        await prepareForTermination { [sessionState] in
+            sessionState.saveBeforeTerminationDecision()
+        }
     }
 
-    private func prepareForTermination(decision: SessionTerminationDecision) async {
-        await sessionLifecycleCoordinator.prepareForTermination(decision: decision)
+    private func prepareForTermination(resolveDecision: @escaping @Sendable () -> SessionTerminationDecision) async {
+        await sessionState.waitForAbortCompletion()
+        await sessionLifecycleCoordinator.prepareForTermination(resolveDecision: resolveDecision)
+        await sessionState.waitForAbortCompletion()
     }
 
     private func prepareAccessibilityPermission(
