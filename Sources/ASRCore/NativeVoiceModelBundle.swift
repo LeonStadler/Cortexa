@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 public struct NativeVoiceModelFile: Codable, Sendable {
@@ -27,8 +26,7 @@ public struct NativeVoiceModelBundle: Codable, Sendable {
         try validateStructure(at: directory)
         for file in files {
             let url = directory.appendingPathComponent(file.path)
-            let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            let checksum = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            let checksum = try FileSHA256.hex(at: url)
             guard checksum == file.sha256 else {
                 throw VoiceModelInstallerError.runtimeInstallFailed("Model checksum mismatch: \(file.path)")
             }

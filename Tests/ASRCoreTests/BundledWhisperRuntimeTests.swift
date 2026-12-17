@@ -123,6 +123,51 @@ final class BundledWhisperRuntimeTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: runtime.cliURL), Data("new-cli".utf8))
     }
 
+    func testFailedRuntimeCopyPreservesExistingCLI() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("runtime_copy_failure_\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("source/Runtime", isDirectory: true)
+        let models = source.appendingPathComponent("models", isDirectory: true)
+        let destination = root.appendingPathComponent("destination/Runtime", isDirectory: true)
+        try fm.createDirectory(at: models, withIntermediateDirectories: true)
+        try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+        try Data("new-cli".utf8).write(to: source.appendingPathComponent("whisper-cli"))
+        try Data("old-cli".utf8).write(to: destination.appendingPathComponent("whisper-cli"))
+        try Data([1]).write(to: models.appendingPathComponent("ggml-base.bin"))
+
+        XCTAssertThrowsError(try BundledWhisperRuntimeInstaller.installRuntime(
+            from: source, destinationRuntimeDirectory: destination,
+            appName: "WisprLocalTest", fileManager: FailingRuntimeCopyFileManager()))
+        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("whisper-cli")),
+                       Data("old-cli".utf8))
+    }
+
+    func testRuntimeComparisonDetectsDifferenceBeyondFirstBlock() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("runtime-large-compare-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("source/Runtime", isDirectory: true)
+        let destination = root.appendingPathComponent("destination/Runtime", isDirectory: true)
+        let sourceModels = source.appendingPathComponent("models", isDirectory: true)
+        let destinationModels = destination.appendingPathComponent("models", isDirectory: true)
+        try fm.createDirectory(at: sourceModels, withIntermediateDirectories: true)
+        try fm.createDirectory(at: destinationModels, withIntermediateDirectories: true)
+        try Data("cli".utf8).write(to: source.appendingPathComponent("whisper-cli"))
+        let sourceModel = sourceModels.appendingPathComponent("ggml-base.bin")
+        let destinationModel = destinationModels.appendingPathComponent("ggml-base.bin")
+        var newBytes = Data(repeating: 1, count: 1_048_600)
+        newBytes[newBytes.count - 1] = 2
+        try newBytes.write(to: sourceModel)
+        try Data(repeating: 1, count: newBytes.count).write(to: destinationModel)
+        let date = Date(timeIntervalSinceReferenceDate: 123_456)
+        try fm.setAttributes([.modificationDate: date], ofItemAtPath: sourceModel.path)
+        try fm.setAttributes([.modificationDate: date], ofItemAtPath: destinationModel.path)
+        _ = try BundledWhisperRuntimeInstaller.installRuntime(
+            from: source, destinationRuntimeDirectory: destination, appName: "WisprLocalTest")
+        XCTAssertEqual(try Data(contentsOf: destinationModel), newBytes)
+    }
+
     func testInstallRuntimeFallsBackToAvailableModelWhenBaseModelMissing() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("runtime_fallback_test_\(UUID().uuidString)")
@@ -453,6 +498,12 @@ final class BundledWhisperRuntimeTests: XCTestCase {
     private func sha256Hex(of data: Data) -> String {
         let digest = SHA256.hash(data: data)
         return digest.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+private final class FailingRuntimeCopyFileManager: FileManager, @unchecked Sendable {
+    override func copyItem(at srcURL: URL, to dstURL: URL) throws {
+        throw CocoaError(.fileWriteOutOfSpace)
     }
 }
 #endif

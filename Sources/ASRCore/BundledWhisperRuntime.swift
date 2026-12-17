@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 public struct InstalledWhisperRuntime: Sendable, Equatable {
@@ -146,7 +145,8 @@ public enum BundledWhisperRuntimeInstaller {
         let stderr = String(data: stderrData, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard process.terminationStatus == 0 else {
-            let reason = stderr.isEmpty ? "No error output was produced." : stderr
+            let reason = stderr.contains("@rpath/libwhisper.1.dylib")
+                ? "Missing @rpath/libwhisper.1.dylib" : "CLI startup check failed."
             throw BundledWhisperRuntimeError.cliLaunchProbeFailed(
                 cliURL,
                 process.terminationStatus,
@@ -319,16 +319,33 @@ public enum BundledWhisperRuntimeInstaller {
                 }
             }
 
-            try fileManager.removeItem(at: destination)
         }
-
-        try fileManager.copyItem(at: source, to: destination)
+        // Stage beside the destination so a failed copy cannot destroy the working runtime.
+        let staged = destination.deletingLastPathComponent()
+            .appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).staged")
+        defer { try? fileManager.removeItem(at: staged) }
+        try fileManager.copyItem(at: source, to: staged)
+        if fileManager.fileExists(atPath: destination.path) {
+            _ = try fileManager.replaceItemAt(destination, withItemAt: staged)
+        } else {
+            try fileManager.moveItem(at: staged, to: destination)
+        }
     }
 
     private static func filesHaveEqualContent(_ source: URL, _ destination: URL) throws -> Bool {
-        let sourceData = try Data(contentsOf: source, options: .mappedIfSafe)
-        let destinationData = try Data(contentsOf: destination, options: .mappedIfSafe)
-        return sourceData == destinationData
+        let sourceHandle = try FileHandle(forReadingFrom: source)
+        defer { try? sourceHandle.close() }
+        let destinationHandle = try FileHandle(forReadingFrom: destination)
+        defer { try? destinationHandle.close() }
+        while true {
+            let result = try autoreleasepool { () throws -> (matches: Bool, finished: Bool) in
+                let sourceChunk = try sourceHandle.read(upToCount: 1_048_576) ?? Data()
+                let destinationChunk = try destinationHandle.read(upToCount: 1_048_576) ?? Data()
+                return (sourceChunk == destinationChunk, sourceChunk.isEmpty)
+            }
+            guard result.matches else { return false }
+            if result.finished { return true }
+        }
     }
 
     private static func fallbackRuntimeDirectory(resourceSubdirectory: String) -> URL? {
@@ -489,16 +506,10 @@ public enum BundledWhisperRuntimeInstaller {
         artifactName: String,
         artifactURL: URL
     ) throws {
-        let data = try Data(contentsOf: fileURL)
-        let actualChecksum = sha256Hex(of: data)
+        let actualChecksum = try FileSHA256.hex(at: fileURL)
         guard actualChecksum.caseInsensitiveCompare(expectedSHA256) == .orderedSame else {
             throw BundledWhisperRuntimeError.manifestChecksumMismatch(artifactName, artifactURL)
         }
-    }
-
-    private static func sha256Hex(of data: Data) -> String {
-        let digest = SHA256.hash(data: data)
-        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     private static func pruneStaleRuntimeAssets(
