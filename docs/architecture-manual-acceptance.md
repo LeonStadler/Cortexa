@@ -121,7 +121,7 @@ Damit sind Installation, Erststart/Berechtigungen und kurze reale Mikrofon-/Zust
 - Beim Wechsel vom zuerst fokussierten Textfeld zu einem anderen Feld während derselben Aufnahme blieb Cortexa am Startfeld. Das ist die vorgesehene Bindung pro Aufnahme und verhindert, dass ein laufendes Diktat unerwartet in ein neues Feld springt. Ob der beobachtete ChatGPT/TextEdit-Fall dazu gehört, hängt davon ab, welches Feld beim Start fokussiert war.
 - Beim Download eines kompatiblen, noch nicht installierten Modells erschien entgegen der erwarteten Regel der Konfliktdialog. Das ist ein bestätigter Fehler und wird in Version 0.49.5 korrigiert.
 - Für den Deinstallationslauf ist in der Rückmeldung keine App-Version angegeben. Wiederholte Deinstallationsstarts und das Rennen beim Verschieben desselben Bundles wurden für Version 0.49.4 korrigiert; die vollständige manuelle Wiederholung auf dem aktuellen DMG steht noch aus.
-- Das Zurückfallen des Onboarding-Fensters hinter den Finder nach der Mikrofonfreigabe wird in Version 0.49.5 durch erneutes Vorholen des noch offenen Onboardings behandelt; der manuelle Retest steht aus.
+- Das Zurückfallen des Onboarding-Fensters hinter den Finder nach der Mikrofonfreigabe muss erneut praktisch geprüft werden. Der aktuelle Stand holt das Fenster nach der Freigabe nicht automatisch nach vorne; das normale Fensterverhalten soll erhalten bleiben.
 
 ## Deinstaller-Retest mit Version 0.49.4 (2026-12-10)
 
