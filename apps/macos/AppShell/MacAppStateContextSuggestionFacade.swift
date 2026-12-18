@@ -196,13 +196,16 @@ enum MacAppStateContextSuggestionFacade {
     }
 
     static func contextWindow(in text: String, cursorLocation: Int, maxLength: Int) -> String? {
-        guard !text.isEmpty else { return nil }
-        let safeCursor = min(max(0, cursorLocation), text.count)
+        guard !text.isEmpty, maxLength > 0 else { return nil }
+        guard cursorLocation >= 0, cursorLocation <= text.utf16.count else { return nil }
+        let utf16Cursor = text.utf16.index(text.utf16.startIndex, offsetBy: cursorLocation)
+        guard let cursor = String.Index(utf16Cursor, within: text) else { return nil }
+        let safeCursor = text.distance(from: text.startIndex, to: cursor)
         let beforeLength = maxLength / 2
         let afterLength = maxLength - beforeLength
 
         let startOffset = max(0, safeCursor - beforeLength)
-        let endOffset = min(text.count, safeCursor + afterLength)
+        let endOffset = safeCursor + min(afterLength, text.count - safeCursor)
 
         let startIndex = text.index(text.startIndex, offsetBy: startOffset)
         let endIndex = text.index(text.startIndex, offsetBy: endOffset)

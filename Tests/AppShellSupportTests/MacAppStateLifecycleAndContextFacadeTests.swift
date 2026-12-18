@@ -5,6 +5,26 @@ import XCTest
 
 @MainActor
 final class MacAppStateLifecycleAndContextFacadeTests: XCTestCase {
+    func testContextWindowUsesUTF16CursorAndRejectsInvalidOffsets() {
+        let text = "ab😀cdef"
+        XCTAssertEqual(MacAppStateContextSuggestionFacade.contextWindow(
+            in: text, cursorLocation: 4, maxLength: 4), "b😀cd")
+        XCTAssertNil(MacAppStateContextSuggestionFacade.contextWindow(
+            in: text, cursorLocation: 3, maxLength: 4))
+        XCTAssertNil(MacAppStateContextSuggestionFacade.contextWindow(
+            in: text, cursorLocation: 100, maxLength: 4))
+        XCTAssertNil(MacAppStateContextSuggestionFacade.contextWindow(
+            in: text, cursorLocation: -1, maxLength: 4))
+        XCTAssertNil(MacAppStateContextSuggestionFacade.contextWindow(
+            in: text, cursorLocation: 4, maxLength: 0))
+        XCTAssertNil(MacAppStateContextSuggestionFacade.contextWindow(
+            in: "ae\u{301}bc", cursorLocation: 2, maxLength: 4))
+        XCTAssertEqual(MacAppStateContextSuggestionFacade.contextWindow(
+            in: "ae\u{301}bc", cursorLocation: 3, maxLength: Int.max), "ae\u{301}bc")
+        XCTAssertEqual(MacAppStateContextSuggestionFacade.contextWindow(
+            in: "abcdefgh", cursorLocation: 4, maxLength: 4), "cdef")
+    }
+
     func testUpdaterStateSnapshotReflectsConfiguredUpdater() {
         let configuration = MacAppConfiguration(
             sparkleFeedURL: URL(string: "https://example.com/appcast.xml"),
