@@ -18,7 +18,7 @@ struct SQLiteJobSchemaMigrator {
             guard sqlite3_step(statement) == SQLITE_ROW else { throw databaseError("read schema version") }
             return Int(sqlite3_column_int(statement, 0))
         }()
-        guard version <= 9 else {
+        guard version <= 10 else {
             throw JobPersistenceError.invalidData("Database schema version \(version) is newer than this app supports.")
         }
         try verifyDatabaseIntegrity()
@@ -26,7 +26,7 @@ struct SQLiteJobSchemaMigrator {
         try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
         try verifyForeignKeyIntegrity()
 
-        if version > 0 && version < 9 {
+        if version > 0 && version < 10 {
             let directory = schemaBackupStore.schemaMigrationBackupDirectory()
             let backupURL = directory.appendingPathComponent("schema-v\(version)-\(UUID().uuidString).sqlite")
             let pendingBackupURL = backupURL.appendingPathExtension("pending")
@@ -185,6 +185,7 @@ struct SQLiteJobSchemaMigrator {
                 """, operation: "migrate jobs v8")
             version = 8
         }
+
         if version == 8 {
             try execute("""
                 BEGIN IMMEDIATE;
@@ -199,9 +200,35 @@ struct SQLiteJobSchemaMigrator {
                     SELECT 1 FROM result_revisions WHERE id = jobs.active_result_revision_id
                         AND job_id = jobs.id AND is_active = 1
                 );
+                CREATE INDEX IF NOT EXISTS jobs_history_order_idx ON jobs(created_at DESC, id);
+                CREATE INDEX IF NOT EXISTS attempts_latest_idx ON attempts(job_id, updated_at DESC, created_at DESC, id);
                 PRAGMA user_version = 9;
                 COMMIT;
                 """, operation: "migrate jobs v9")
+            version = 9
+        }
+
+        if version == 9 {
+            try execute("""
+                BEGIN IMMEDIATE;
+                UPDATE jobs SET first_completed_at = MAX(
+                    CAST(strftime('%s', 'now') AS REAL), created_at, updated_at,
+                    COALESCE(first_completed_at, 0),
+                    COALESCE((SELECT MAX(created_at) FROM result_revisions WHERE job_id = jobs.id), 0)
+                ) WHERE state = 'completed' AND EXISTS (
+                    SELECT 1 FROM result_revisions WHERE id = jobs.active_result_revision_id
+                        AND job_id = jobs.id AND is_active = 1
+                );
+                UPDATE jobs SET first_completed_at = NULL WHERE state != 'completed' OR NOT EXISTS (
+                    SELECT 1 FROM result_revisions WHERE id = jobs.active_result_revision_id
+                        AND job_id = jobs.id AND is_active = 1
+                );
+                DROP INDEX IF EXISTS jobs_history_order_idx;
+                CREATE INDEX jobs_history_order_idx ON jobs(created_at DESC, id);
+                CREATE INDEX IF NOT EXISTS attempts_latest_idx ON attempts(job_id, updated_at DESC, created_at DESC, id);
+                PRAGMA user_version = 10;
+                COMMIT;
+                """, operation: "migrate jobs v10")
         }
     }
 

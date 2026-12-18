@@ -4,6 +4,48 @@ import XCTest
 @testable import JobPersistence
 
 final class JobPersistenceTests: XCTestCase {
+    func testV9MigrationProtectsCompletedAudioWithoutChangingHistory() throws {
+        let url = try temporaryDatabaseURL()
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        let missing = makeJob()
+        let future = makeJob()
+        let futureDate = Date().addingTimeInterval(86_400)
+        let revisionDate = Date(timeIntervalSince1970: 1_700_000_010)
+        do {
+            let repository = try SQLiteDictationJobRepository(databaseURL: url)
+            try repository.createJobAndAttempt(job: job, attempt: attempt)
+            _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
+                transcript: "partial", createdAt: revisionDate.addingTimeInterval(-1))
+            _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
+                transcript: "final", createdAt: revisionDate)
+            try repository.createJobAndAttempt(job: missing, attempt: makeAttempt(jobID: missing.id))
+            let futureAttempt = makeAttempt(jobID: future.id)
+            try repository.createJobAndAttempt(job: future, attempt: futureAttempt)
+            _ = try repository.appendResultRevision(jobID: future.id, attemptID: futureAttempt.id,
+                transcript: "future", createdAt: futureDate)
+        }
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        XCTAssertEqual(sqlite3_exec(database, "UPDATE jobs SET state = 'completed', first_completed_at = 1700000010; PRAGMA user_version = 9;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+        let audio = url.deletingLastPathComponent().appendingPathComponent("\(job.id.uuidString).f32")
+        try Data([0, 0, 0, 0]).write(to: audio)
+        let before = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        do {
+            let migrated = try SQLiteDictationJobRepository(databaseURL: url)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(migrated.completedAt(jobID: job.id)), before)
+            XCTAssertEqual(try migrated.listActiveHistoryResults().first(where: { $0.jobID == job.id })?.createdAt,
+                revisionDate)
+        }
+        let reopened = try SQLiteDictationJobRepository(databaseURL: url)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(reopened.completedAt(jobID: job.id)), before)
+        XCTAssertNil(try reopened.completedAt(jobID: missing.id))
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(reopened.completedAt(jobID: future.id)), futureDate)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audio.path))
+    }
+
     func testSchemaV8RetentionBackfillDoesNotExpirePartialResultsEarly() throws {
         let url = try temporaryDatabaseURL()
         let job = makeJob()
@@ -114,7 +156,7 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(retriedAttempt.configuration, attempt.configuration)
         XCTAssertEqual(retriedAttempt.checkpointOffset, attempt.checkpointOffset)
         XCTAssertEqual(retriedAttempt.state, .succeeded)
-        XCTAssertEqual(try databaseSchemaVersion(at: url), 9)
+        XCTAssertEqual(try databaseSchemaVersion(at: url), 10)
     }
 
     func testPendingDeliveryRevisionCanBeFinalizedIdempotentlyButNotConflicting() throws {
@@ -444,7 +486,7 @@ final class JobPersistenceTests: XCTestCase {
         let repository = try SQLiteDictationJobRepository(databaseURL: url)
         XCTAssertEqual(try repository.job(id: job.id), job)
         XCTAssertEqual(try repository.attempt(id: attempt.id), attempt)
-        XCTAssertEqual(try databaseSchemaVersion(at: url), 9)
+        XCTAssertEqual(try databaseSchemaVersion(at: url), 10)
 
         let backupDirectory = url.deletingLastPathComponent().appendingPathComponent("sqlite-schema-backups")
         let backupArtifacts = try FileManager.default.contentsOfDirectory(
