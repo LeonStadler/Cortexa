@@ -560,6 +560,7 @@ public struct LegacyTranscriptRecord: Equatable, Sendable {
 public enum JobPersistenceError: Error, Equatable, Sendable {
     case database(code: Int32, message: String, operation: String)
     case notFound(entity: String, id: UUID)
+    case jobIsDeleting(id: UUID)
     case idempotencyConflict(entity: String, id: UUID)
     case transactionRollbackFailed(originalError: String, rollbackError: String)
     case invalidData(String)
@@ -570,6 +571,8 @@ extension JobPersistenceError: LocalizedError {
         switch self {
         case let .database(code, message, operation):
             return "Datenbankfehler bei \(operation) (\(code)): \(message)"
+        case let .jobIsDeleting(id):
+            return "Diktat \(id.uuidString) wird bereits gelöscht."
         case let .notFound(entity, id):
             return "\(entity) \(id.uuidString) wurde nicht gefunden."
         case let .idempotencyConflict(entity, id):

@@ -5,6 +5,38 @@ import XCTest
 @testable import AppShellSupport
 
 final class SQLiteDictationJobDeletionRecoveryTests: XCTestCase {
+    func testLateReprocessingFailureCannotUndoDeletion() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let repository = try SQLiteDictationJobRepository(databaseURL: url)
+        let id = UUID(), attemptID = UUID(), now = Date()
+        try repository.createJobAndAttempt(
+            job: DictationJob(id: id, createdAt: now, updatedAt: now, state: .processing, activeResultRevisionID: nil),
+            attempt: DictationProcessingAttempt(id: attemptID, jobID: id, pipeline: .reprocess, state: .running,
+                configuration: makeConfigurationSnapshot(), createdAt: now, updatedAt: now,
+                checkpointStage: nil, checkpointOffset: 0, failureMessage: nil))
+        let artifacts = AudioJournalArtifactStore(directoryURL: root.appendingPathComponent("audio"))
+        try artifacts.ensureDirectory()
+        let journal = artifacts.audioJournalURL(jobID: id)
+        try Data([0, 0, 0, 0]).write(to: journal)
+        let provider = SQLiteDictationJobRepositoryProvider(databaseURL: url)
+        let maintenance = SQLiteDictationJobMaintenanceStore(repositoryProvider: provider,
+            audioArtifacts: artifacts, historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root))
+        let store = DurableDictationJobCoordinator(repositoryProvider: provider, maintenanceStore: maintenance,
+            audioJournalArtifactStore: artifacts, audioProcessingQueue: AudioProcessingQueue(label: "test.delete", qos: .userInitiated))
+        let original = try repository.job(id: id)
+        try repository.beginJobDeletion(id: id, updatedAt: now)
+        XCTAssertThrowsError(try store.recordReprocessingFailure(job: original, attemptID: attemptID,
+            wasCancelled: false, failureMessage: "late", updatedAt: now)) {
+            XCTAssertEqual($0 as? JobPersistenceError, .jobIsDeleting(id: id))
+        }
+        XCTAssertEqual(try repository.job(id: id).state, .deleting)
+        XCTAssertEqual(try maintenance.cleanupPendingJobDeletions(), [id])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: journal.path))
+    }
+
     func testProcessDeathDuringDeletionIsRecoveredIdempotently() throws {
         for boundary in ["after-marker", "after-audio-removal"] {
             let root = FileManager.default.temporaryDirectory

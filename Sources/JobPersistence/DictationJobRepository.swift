@@ -636,14 +636,20 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         try withLock {
             try execute("BEGIN IMMEDIATE", operation: "begin job and attempt transition")
             do {
-                let job = try prepare("UPDATE jobs SET state = ?, updated_at = MAX(updated_at, ?) WHERE id = ?")
+                let job = try prepare("UPDATE jobs SET state = ?, updated_at = MAX(updated_at, ?) WHERE id = ? AND state != 'deleting'")
                 defer { sqlite3_finalize(job) }
                 try bind(jobState.rawValue, at: 1, to: job, operation: "transition job state")
                 sqlite3_bind_double(job, 2, updatedAt.timeIntervalSince1970)
                 try bind(jobID.uuidString, at: 3, to: job, operation: "transition job id")
                 try stepDone(job, operation: "transition job")
                 guard sqlite3_changes(database) == 1 else {
-                    throw JobPersistenceError.notFound(entity: "job", id: jobID)
+                    let existing = try prepare("SELECT state FROM jobs WHERE id = ?")
+                    defer { sqlite3_finalize(existing) }
+                    try bind(jobID.uuidString, at: 1, to: existing, operation: "check transition job")
+                    let result = sqlite3_step(existing)
+                    if result == SQLITE_DONE { throw JobPersistenceError.notFound(entity: "job", id: jobID) }
+                    guard result == SQLITE_ROW else { throw databaseError("check transition job") }
+                    throw JobPersistenceError.jobIsDeleting(id: jobID)
                 }
                 let attempt = try prepare("""
                     UPDATE attempts SET state = ?, updated_at = MAX(updated_at, ?),

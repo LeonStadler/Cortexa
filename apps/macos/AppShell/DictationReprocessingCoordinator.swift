@@ -247,12 +247,16 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                 } ?? processed.outcome)
         } catch {
             let wasCancelled = error is CancellationError || Task.isCancelled
-            try jobStore.recordReprocessingFailure(
-                job: job,
-                attemptID: attempt.id,
-                wasCancelled: wasCancelled,
-                failureMessage: error.localizedDescription,
-                updatedAt: Date())
+            do {
+                try jobStore.recordReprocessingFailure(
+                    job: job,
+                    attemptID: attempt.id,
+                    wasCancelled: wasCancelled,
+                    failureMessage: error.localizedDescription,
+                    updatedAt: Date())
+            } catch JobPersistenceError.jobIsDeleting {
+                throw CancellationError()
+            }
             if wasCancelled { throw CancellationError() }
             throw error
         }
