@@ -497,7 +497,7 @@ private final class StopAfterBeginningReprocessing: DictationReprocessingJobStor
     struct Interrupted: Error {}
     let store: DurableDictationJobCoordinator
     init(store: DurableDictationJobCoordinator) { self.store = store }
-    func loadReprocessingSnapshot(jobID: UUID) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?) {
+    func loadReprocessingSnapshot(jobID: UUID) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?, boundResult: DictationResultRevision?) {
         try store.loadReprocessingSnapshot(jobID: jobID)
     }
     func beginReprocessingAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws {

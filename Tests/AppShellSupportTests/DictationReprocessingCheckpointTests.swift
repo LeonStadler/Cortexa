@@ -4,10 +4,152 @@ import AudioCore
 import DictationOrchestrationCore
 import Foundation
 import JobPersistence
+import SQLite3
 import XCTest
 @testable import AppShellSupport
 
 final class DictationReprocessingCheckpointTests: XCTestCase {
+    func testResumeUsesBoundRevisionAfterSelectionChangesEvenWithAudio() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+        let repository = try SQLiteDictationJobRepository(databaseURL: url)
+        let id = UUID()
+        let date = Date()
+        let first = DictationProcessingAttempt(id: UUID(), jobID: id, pipeline: .finalize, state: .succeeded,
+            configuration: makeSnapshot(), createdAt: date, updatedAt: date,
+            checkpointStage: nil, checkpointOffset: 0, failureMessage: nil)
+        try repository.createJobAndAttempt(job: DictationJob(id: id, createdAt: date, updatedAt: date,
+            state: .processing, activeResultRevisionID: nil), attempt: first)
+        _ = try repository.appendResultRevision(jobID: id, attemptID: first.id, transcript: "first", createdAt: date)
+        let encoded = try JSONEncoder().encode(makeSnapshot())
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        fields["languageCode"] = "en"
+        fields["modelID"] = "different-model"
+        let secondConfiguration = try JSONDecoder().decode(DictationConfigurationSnapshot.self,
+            from: JSONSerialization.data(withJSONObject: fields))
+        let second = DictationProcessingAttempt(id: UUID(), jobID: id, pipeline: .reprocess, state: .running,
+            configuration: secondConfiguration, createdAt: date.addingTimeInterval(10),
+            updatedAt: date.addingTimeInterval(10), checkpointStage: nil, checkpointOffset: 0, failureMessage: nil)
+        try repository.beginAttempt(second, updatedAt: date.addingTimeInterval(10))
+        _ = try repository.appendResultRevision(jobID: id, attemptID: second.id, transcript: "second", createdAt: date.addingTimeInterval(10))
+        let provider = SQLiteDictationJobRepositoryProvider(databaseURL: url)
+        let artifacts = AudioJournalArtifactStore(directoryURL: audioDirectory)
+        let maintenance = SQLiteDictationJobMaintenanceStore(repositoryProvider: provider, audioArtifacts: artifacts,
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root))
+        let store = DurableDictationJobCoordinator(repositoryProvider: provider, maintenanceStore: maintenance,
+            audioJournalArtifactStore: artifacts, audioProcessingQueue: AudioProcessingQueue(label: "test.provenance", qos: .userInitiated))
+        let snapshot = try store.loadReprocessingSnapshot(jobID: id)
+        XCTAssertEqual(snapshot.sourceAttempt.id, second.id)
+        let revisions = try repository.resultRevisions(jobID: id)
+        let original = try XCTUnwrap(revisions.first(where: { $0.transcript == "first" }))
+        let replacement = try XCTUnwrap(revisions.first(where: { $0.transcript == "second" }))
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &database), SQLITE_OK)
+        let handle = try XCTUnwrap(database)
+        defer { sqlite3_close(handle) }
+        var bound = DictationProcessingAttempt(id: UUID(), jobID: id, pipeline: .reprocess, state: .running,
+            configuration: first.configuration, createdAt: date.addingTimeInterval(20),
+            updatedAt: date.addingTimeInterval(20), checkpointStage: DictationProcessingCheckpointStage.text.rawValue,
+            checkpointOffset: 16000, failureMessage: nil)
+        bound.sourceResultRevisionID = original.id
+        try repository.beginAttempt(bound, updatedAt: bound.updatedAt)
+        try repository.transitionJobAndAttempt(jobID: id, attemptID: bound.id, jobState: .interrupted,
+            attemptState: .interrupted, checkpointStage: nil, failureMessage: nil, updatedAt: bound.updatedAt)
+        XCTAssertEqual(sqlite3_exec(handle, "BEGIN; UPDATE result_revisions SET is_active = 0 WHERE job_id = '\(id.uuidString)'; UPDATE result_revisions SET is_active = 1 WHERE id = '\(replacement.id.uuidString)'; UPDATE jobs SET active_result_revision_id = '\(replacement.id.uuidString)' WHERE id = '\(id.uuidString)'; COMMIT;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(try store.loadReprocessingSnapshot(jobID: id).activeResult?.id, replacement.id)
+        let audioURL = artifacts.audioJournalURL(jobID: id)
+        try [Float](repeating: 0.01, count: 16000).withUnsafeBytes { try Data($0).write(to: audioURL) }
+        let coordinator = DictationReprocessingCoordinator(jobStore: store, audioArtifacts: artifacts,
+            speechModelArtifactLocator: SpeechModelArtifactLocator(), finalTextProcessing: FinalTextPipeline(),
+            aiServiceProvider: { AIProcessingService() }, publishFinalTranscript: { _ in },
+            publishDiagnostic: { _ in }, publishProcessingOutcome: { _ in },
+            injectedOperation: nil, audioTranscriptionOperation: { _, _ in
+                XCTFail("Bound text must take precedence over audio")
+                return FinalTranscript(text: "unexpected", segments: [], language: nil)
+            })
+        let task = try XCTUnwrap(coordinator.start(jobID: id))
+        try await coordinator.waitForCompletion(of: task)
+        let attempts = try repository.listAttempts(jobID: id)
+        let resumed = try XCTUnwrap(attempts.first(where: { $0.id != bound.id && $0.sourceResultRevisionID == bound.sourceResultRevisionID }))
+        XCTAssertEqual(resumed.configuration, first.configuration)
+        XCTAssertEqual(try repository.resultRevisions(jobID: id).first(where: { $0.attemptID == resumed.id })?.transcript, "first")
+    }
+
+    func testResumeRejectsMissingBoundRevisionEvenWithAudio() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+        let repository = try SQLiteDictationJobRepository(databaseURL: url)
+        let id = UUID()
+        let date = Date()
+        let first = DictationProcessingAttempt(id: UUID(), jobID: id, pipeline: .finalize, state: .succeeded,
+            configuration: makeSnapshot(), createdAt: date, updatedAt: date,
+            checkpointStage: nil, checkpointOffset: 0, failureMessage: nil)
+        try repository.createJobAndAttempt(job: DictationJob(id: id, createdAt: date, updatedAt: date,
+            state: .processing, activeResultRevisionID: nil), attempt: first)
+        _ = try repository.appendResultRevision(jobID: id, attemptID: first.id, transcript: "first", createdAt: date)
+        let encoded = try JSONEncoder().encode(makeSnapshot())
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        fields["languageCode"] = "en"
+        fields["modelID"] = "different-model"
+        let secondConfiguration = try JSONDecoder().decode(DictationConfigurationSnapshot.self,
+            from: JSONSerialization.data(withJSONObject: fields))
+        let second = DictationProcessingAttempt(id: UUID(), jobID: id, pipeline: .reprocess, state: .running,
+            configuration: secondConfiguration, createdAt: date.addingTimeInterval(10),
+            updatedAt: date.addingTimeInterval(10), checkpointStage: nil, checkpointOffset: 0, failureMessage: nil)
+        try repository.beginAttempt(second, updatedAt: date.addingTimeInterval(10))
+        _ = try repository.appendResultRevision(jobID: id, attemptID: second.id, transcript: "second", createdAt: date.addingTimeInterval(10))
+        let provider = SQLiteDictationJobRepositoryProvider(databaseURL: url)
+        let artifacts = AudioJournalArtifactStore(directoryURL: audioDirectory)
+        let maintenance = SQLiteDictationJobMaintenanceStore(repositoryProvider: provider, audioArtifacts: artifacts,
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root))
+        let store = DurableDictationJobCoordinator(repositoryProvider: provider, maintenanceStore: maintenance,
+            audioJournalArtifactStore: artifacts, audioProcessingQueue: AudioProcessingQueue(label: "test.provenance", qos: .userInitiated))
+        let snapshot = try store.loadReprocessingSnapshot(jobID: id)
+        XCTAssertEqual(snapshot.sourceAttempt.id, second.id)
+        let revisions = try repository.resultRevisions(jobID: id)
+        let original = try XCTUnwrap(revisions.first(where: { $0.transcript == "first" }))
+        let replacement = try XCTUnwrap(revisions.first(where: { $0.transcript == "second" }))
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &database), SQLITE_OK)
+        let handle = try XCTUnwrap(database)
+        defer { sqlite3_close(handle) }
+        var bound = DictationProcessingAttempt(id: UUID(), jobID: id, pipeline: .reprocess, state: .running,
+            configuration: first.configuration, createdAt: date.addingTimeInterval(20),
+            updatedAt: date.addingTimeInterval(20), checkpointStage: DictationProcessingCheckpointStage.text.rawValue,
+            checkpointOffset: 16000, failureMessage: nil)
+        bound.sourceResultRevisionID = original.id
+        try repository.beginAttempt(bound, updatedAt: bound.updatedAt)
+        try repository.transitionJobAndAttempt(jobID: id, attemptID: bound.id, jobState: .interrupted,
+            attemptState: .interrupted, checkpointStage: nil, failureMessage: nil, updatedAt: bound.updatedAt)
+        XCTAssertEqual(sqlite3_exec(handle, "BEGIN; UPDATE result_revisions SET is_active = 0 WHERE job_id = '\(id.uuidString)'; UPDATE result_revisions SET is_active = 1 WHERE id = '\(replacement.id.uuidString)'; UPDATE jobs SET active_result_revision_id = '\(replacement.id.uuidString)' WHERE id = '\(id.uuidString)'; COMMIT;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(try store.loadReprocessingSnapshot(jobID: id).activeResult?.id, replacement.id)
+        let audioURL = artifacts.audioJournalURL(jobID: id)
+        try [Float](repeating: 0.01, count: 16000).withUnsafeBytes { try Data($0).write(to: audioURL) }
+        let coordinator = DictationReprocessingCoordinator(jobStore: store, audioArtifacts: artifacts,
+            speechModelArtifactLocator: SpeechModelArtifactLocator(), finalTextProcessing: FinalTextPipeline(),
+            aiServiceProvider: { AIProcessingService() }, publishFinalTranscript: { _ in },
+            publishDiagnostic: { _ in }, publishProcessingOutcome: { _ in },
+            injectedOperation: nil, audioTranscriptionOperation: { _, _ in
+                XCTFail("Bound text must take precedence over audio")
+                return FinalTranscript(text: "unexpected", segments: [], language: nil)
+            })
+        XCTAssertEqual(sqlite3_exec(handle, "DELETE FROM result_revisions WHERE id = '\(try XCTUnwrap(bound.sourceResultRevisionID).uuidString)'", nil, nil, nil), SQLITE_OK)
+        let task = try XCTUnwrap(coordinator.start(jobID: id))
+        do {
+            try await coordinator.waitForCompletion(of: task)
+            XCTFail("Missing bound source must fail")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Quellrevision"))
+        }
+        XCTAssertEqual(try repository.listAttempts(jobID: id).count, 3)
+    }
+
     func testRecoveryProjectionDisablesAudioReprocessingWhenSavedModelArtifactIsMissing() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("recovery-missing-asr-artifact-\(UUID().uuidString)", isDirectory: true)

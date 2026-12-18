@@ -100,7 +100,7 @@ extension AudioJournalArtifactAccessing {
 protocol DictationReprocessingJobStoring: AudioRetentionApplying {
     func loadReprocessingSnapshot(
         jobID: UUID
-    ) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?)
+    ) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?, boundResult: DictationResultRevision?)
     func beginReprocessingAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws
     func saveReprocessingASRCheckpoint(
         attemptID: UUID,

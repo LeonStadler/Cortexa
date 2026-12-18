@@ -123,10 +123,19 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         }
 
         let activeTranscript = snapshot.activeResult
+        let boundResult: DictationResultRevision?
+        if sourceAttempt.sourceResultRevisionID != nil {
+            guard let result = snapshot.boundResult else {
+                throw JobPersistenceError.invalidData("Die gebundene Quellrevision wurde gelöscht.")
+            }
+            boundResult = result
+        } else {
+            boundResult = nil
+        }
         let savedASRTranscript = sourceAttempt.checkpointStage == DictationProcessingCheckpointStage.asrComplete.rawValue
             ? sourceAttempt.asrTranscript
             : nil
-        let canResumeTextProcessing = savedASRTranscript?.isEmpty == false
+        let canResumeTextProcessing = boundResult != nil || savedASRTranscript?.isEmpty == false
         let audioJournalReadLease = canResumeTextProcessing
             ? nil
             : try audioArtifacts.acquireAudioJournalReadLease(jobID: jobID)
@@ -143,12 +152,16 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         if !hasConfirmedAudio { audioJournalReadLease?.release() }
         let source: DictationReprocessingSource
         do {
-            source = try DictationReprocessingSourcePolicy().select(
-                savedASRTranscript: savedASRTranscript,
-                hasConfirmedAudio: hasConfirmedAudio,
-                hasCompatibleASRConfiguration: sourceAttempt.configuration.hasCompleteReprocessingOptions,
-                activeResultTranscript: activeTranscript?.transcript,
-                pipelineVersion: sourceAttempt.configuration.pipelineVersion)
+            if let boundResult {
+                source = .activeResult(transcript: boundResult.transcript)
+            } else {
+                source = try DictationReprocessingSourcePolicy().select(
+                    savedASRTranscript: savedASRTranscript,
+                    hasConfirmedAudio: hasConfirmedAudio,
+                    hasCompatibleASRConfiguration: sourceAttempt.configuration.hasCompleteReprocessingOptions,
+                    activeResultTranscript: activeTranscript?.transcript,
+                    pipelineVersion: sourceAttempt.configuration.pipelineVersion)
+            }
         } catch DictationReprocessingSourceSelectionError.confirmedAudioHasNoCompatibleASRConfiguration {
             throw JobPersistenceError.invalidData(
                 "Audio kann für dieses ältere Diktat nicht erneut transkribiert werden, weil die ursprünglichen Audio- und ASR-Einstellungen fehlen.")
@@ -170,6 +183,9 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             checkpointOffset: sourceAttempt.checkpointOffset,
             failureMessage: nil)
         var checkpointedAttempt = attempt
+        if case .activeResult = source {
+            checkpointedAttempt.sourceResultRevisionID = boundResult?.id ?? activeTranscript?.id
+        }
         if case .savedASRCheckpoint(let transcript) = source {
             checkpointedAttempt.asrTranscript = transcript
             checkpointedAttempt.recognizedLanguageCode = sourceAttempt.recognizedLanguageCode

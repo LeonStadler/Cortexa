@@ -131,7 +131,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
 
     func loadReprocessingSnapshot(
         jobID: UUID
-    ) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?) {
+    ) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?, boundResult: DictationResultRevision?) {
         let repository = try openRepository()
         let job = try repository.job(id: jobID)
         guard job.state != .deleting else {
@@ -142,8 +142,10 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         guard let sourceAttempt = attempts.max(by: { $0.updatedAt < $1.updatedAt }) else {
             throw JobPersistenceError.invalidData("Für dieses Diktat gibt es keinen Verarbeitungssnapshot.")
         }
-        let activeResult = try repository.resultRevisions(jobID: jobID).first(where: \.isActive)
-        return (job, sourceAttempt, activeResult)
+        let revisions = try repository.resultRevisions(jobID: jobID)
+        let activeResult = revisions.first(where: \.isActive)
+        let boundResult = revisions.first { $0.id == sourceAttempt.sourceResultRevisionID }
+        return (job, sourceAttempt, activeResult, boundResult)
     }
 
     func beginReprocessingAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws {
