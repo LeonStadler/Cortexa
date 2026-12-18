@@ -4,7 +4,39 @@ import Foundation
 import XCTest
 @testable import ASRCore
 
+#if os(macOS)
+private final class RuntimeTestTemporaryFileManager: FileManager, @unchecked Sendable {
+    let root: URL
+    init(root: URL) { self.root = root; super.init() }
+    override var temporaryDirectory: URL { root }
+}
+#endif
+
 final class BundledWhisperRuntimeTests: XCTestCase {
+    #if os(macOS)
+    func testDirectRuntimeInstallationRespectsExclusiveWorkspace() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: root) }
+        let scoped = RuntimeTestTemporaryFileManager(root: root)
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        let destination = root.appendingPathComponent("destination", isDirectory: true)
+        let attempted = try VoiceModelDownloadWorkspace.withExclusiveLease(fileManager: scoped) {
+            XCTAssertThrowsError(try BundledWhisperRuntimeInstaller.installRuntime(
+                from: source, destinationRuntimeDirectory: destination,
+                appName: "WisprLocalTest", preserveAdditionalModels: false, syncModels: true,
+                suppressedBundledModelFileNames: [], fileManager: scoped)) { error in
+                    guard case VoiceModelInstallerError.runtimeInstallFailed = error else {
+                        return XCTFail("Expected workspace contention, got \(error)")
+                    }
+                }
+            return true
+        }
+        XCTAssertEqual(attempted, true)
+        XCTAssertFalse(fileManager.fileExists(atPath: destination.path))
+    }
+    #endif
     #if os(macOS)
     func testValidateRuntimeCLIRejectsLaunchFailure() throws {
         let fm = FileManager.default

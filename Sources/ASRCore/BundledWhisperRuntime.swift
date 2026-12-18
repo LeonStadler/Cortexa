@@ -212,6 +212,8 @@ public enum BundledWhisperRuntimeInstaller {
             .suppressedFileNames(),
         fileManager: FileManager = .default
     ) throws -> InstalledWhisperRuntime {
+        let workspaceLease = try VoiceModelDownloadWorkspace.sharedLease(fileManager: fileManager)
+        defer { withExtendedLifetime(workspaceLease) {} }
         let sourceCLI = sourceRuntimeDirectory.appendingPathComponent(cliName)
         let sourceModels = sourceRuntimeDirectory.appendingPathComponent(modelsSubdirectory, isDirectory: true)
 
@@ -250,6 +252,8 @@ public enum BundledWhisperRuntimeInstaller {
         )
 
         let destinationRoot = try destinationRuntimeDirectory ?? defaultInstallDirectory(appName: appName, fileManager: fileManager)
+        let targetLease = try VoiceModelDownloadWorkspace.targetLease(for: destinationRoot, fileManager: fileManager)
+        defer { withExtendedLifetime(targetLease) {} }
         let destinationModels = destinationRoot.appendingPathComponent(modelsSubdirectory, isDirectory: true)
         let destinationCLI = destinationRoot.appendingPathComponent(cliName)
         let destinationManifest = destinationRoot.appendingPathComponent(manifestFileName)

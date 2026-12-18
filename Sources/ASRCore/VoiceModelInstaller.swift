@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import os
 #if canImport(Darwin)
 import Darwin
 #endif
@@ -36,19 +37,123 @@ public enum VoiceModelInstallerError: Error, LocalizedError {
     }
 }
 
+private final class ActiveVoiceModelDownloads: @unchecked Sendable {
+    let lock = NSLock()
+    var paths: Set<String> = []
+    var leases: [String: Int32] = [:]
+}
+
 enum VoiceModelDownloadWorkspace {
+    private static let active = ActiveVoiceModelDownloads()
     static let temporaryDirectoryPrefix = "cortexa-voice-model-download-"
     static let legacyTemporaryDirectoryPrefix = "voice-model-download-"
     static let partialFilePrefix = ".cortexa-model-download-"
     static let partialFileSuffix = ".partial"
 
+    // Keep the lock file in the user's temporary directory. Never unlink it: other
+    // processes may still hold the inode, and unlinking would split the lock domain.
+    private static func acquireLease(fileManager: FileManager, exclusive: Bool) throws -> Int32? {
+        #if canImport(Darwin)
+        let url = fileManager.temporaryDirectory.appendingPathComponent("cortexa-voice-model-workspace.lock")
+        let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let operation = (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB
+        guard flock(fd, operation) == 0 else {
+            let failure = errno
+            close(fd)
+            if failure == EWOULDBLOCK || failure == EAGAIN { return nil }
+            throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)
+        }
+        return fd
+        #else
+        throw VoiceModelInstallerError.runtimeInstallFailed("Workspace locking is unavailable on this platform.")
+        #endif
+    }
+
+    private static func releaseLease(_ fd: Int32) {
+        #if canImport(Darwin)
+        _ = flock(fd, LOCK_UN)
+        _ = close(fd)
+        #endif
+    }
+
+    static func withExclusiveLease<T>(fileManager: FileManager, operation: () throws -> T) throws -> T? {
+        guard let lease = try acquireLease(fileManager: fileManager, exclusive: true) else { return nil }
+        defer { releaseLease(lease) }
+        return try operation()
+    }
+
+    /// Holds the workspace open across suspension points until installation and cleanup finish.
+    final class SharedLease: @unchecked Sendable {
+        private let descriptor: Int32
+
+        fileprivate init(descriptor: Int32) {
+            self.descriptor = descriptor
+        }
+
+        deinit {
+            VoiceModelDownloadWorkspace.releaseLease(descriptor)
+        }
+    }
+
+    static func sharedLease(fileManager: FileManager) throws -> SharedLease {
+        guard let descriptor = try acquireLease(fileManager: fileManager, exclusive: false) else {
+            throw VoiceModelInstallerError.runtimeInstallFailed("The model download workspace is being cleaned. Please try again.")
+        }
+        return SharedLease(descriptor: descriptor)
+    }
+
+    /// Locks a canonical destination across processes. Lock files must remain in place.
+    static func targetLease(for destination: URL, fileManager: FileManager) throws -> SharedLease {
+        #if canImport(Darwin)
+        let path = destination.standardizedFileURL.resolvingSymlinksInPath().path
+        let digest = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
+        let lockURL = fileManager.temporaryDirectory.appendingPathComponent("cortexa-model-target-" + digest + ".lock")
+        let descriptor = open(lockURL.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            let failure = errno
+            close(descriptor)
+            if failure == EWOULDBLOCK || failure == EAGAIN {
+                throw VoiceModelInstallerError.runtimeInstallFailed("Installation already in progress: \(destination.lastPathComponent)")
+            }
+            throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)
+        }
+        return SharedLease(descriptor: descriptor)
+        #else
+        throw VoiceModelInstallerError.runtimeInstallFailed("Workspace locking is unavailable on this platform.")
+        #endif
+    }
+
     static func makeTemporaryDirectory(fileManager: FileManager) throws -> URL {
+        guard let lease = try acquireLease(fileManager: fileManager, exclusive: false) else {
+            throw VoiceModelInstallerError.runtimeInstallFailed("The model download workspace is being cleaned. Please try again.")
+        }
+        var registered = false
+        defer { if !registered { releaseLease(lease) } }
+        active.lock.lock()
+        defer { active.lock.unlock() }
         let directory = fileManager.temporaryDirectory.appendingPathComponent(
             temporaryDirectoryPrefix + UUID().uuidString,
             isDirectory: true
         )
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        active.paths.insert(directory.standardizedFileURL.path)
+        active.leases[directory.standardizedFileURL.path] = lease
+        registered = true
         return directory
+    }
+
+    static func removeTemporaryDirectory(_ directory: URL, fileManager: FileManager) throws {
+        active.lock.lock()
+        defer { active.lock.unlock() }
+        defer {
+            active.paths.remove(directory.standardizedFileURL.path)
+            if let lease = active.leases.removeValue(forKey: directory.standardizedFileURL.path) {
+                releaseLease(lease)
+            }
+        }
+        try fileManager.removeItem(at: directory)
     }
 
     static func removeInterruptedArtifacts(
@@ -56,12 +161,16 @@ enum VoiceModelDownloadWorkspace {
         temporaryDirectoryURL: URL,
         fileManager: FileManager
     ) throws {
+        guard let lease = try acquireLease(fileManager: fileManager, exclusive: true) else { return }
+        defer { releaseLease(lease) }
+        active.lock.lock()
+        defer { active.lock.unlock() }
         let temporaryDirectoryEntries = try fileManager.contentsOfDirectory(
             at: temporaryDirectoryURL,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         )
-        for entry in temporaryDirectoryEntries where isInterruptedTemporaryDirectory(
+        for entry in temporaryDirectoryEntries where !active.paths.contains(entry.standardizedFileURL.path) && isInterruptedTemporaryDirectory(
             entry,
             fileManager: fileManager
         ) {
@@ -74,7 +183,7 @@ enum VoiceModelDownloadWorkspace {
             includingPropertiesForKeys: nil,
             options: []
         )
-        for entry in modelEntries where isPartialModelFile(entry) {
+        for entry in modelEntries where !active.paths.contains(entry.standardizedFileURL.path) && isPartialModelFile(entry) {
             try fileManager.removeItem(at: entry)
         }
     }
@@ -85,10 +194,25 @@ enum VoiceModelDownloadWorkspace {
         in modelsDirectoryURL: URL,
         fileManager: FileManager
     ) throws {
+        guard let lease = try acquireLease(fileManager: fileManager, exclusive: false) else {
+            throw VoiceModelInstallerError.runtimeInstallFailed("The model download workspace is being cleaned. Please try again.")
+        }
+        defer { releaseLease(lease) }
         let targetURL = modelsDirectoryURL.appendingPathComponent(localFileName)
         let stagingURL = modelsDirectoryURL.appendingPathComponent(
-            partialFilePrefix + localFileName + partialFileSuffix
+            partialFilePrefix + localFileName + "." + UUID().uuidString + partialFileSuffix
         )
+        active.lock.lock()
+        guard active.paths.insert(targetURL.standardizedFileURL.path).inserted else {
+            active.lock.unlock()
+            throw VoiceModelInstallerError.runtimeInstallFailed("Installation already in progress: \(localFileName)")
+        }
+        active.lock.unlock()
+        defer {
+            active.lock.lock()
+            active.paths.remove(targetURL.standardizedFileURL.path)
+            active.lock.unlock()
+        }
         if fileManager.fileExists(atPath: stagingURL.path) {
             try fileManager.removeItem(at: stagingURL)
         }
@@ -131,11 +255,30 @@ enum VoiceModelDownloadWorkspace {
         let name = url.lastPathComponent
         return name.hasPrefix(partialFilePrefix) && name.hasSuffix(partialFileSuffix)
     }
+
+    static func isPartialModelFile(_ name: String, for modelFileName: String) -> Bool {
+        let prefix = partialFilePrefix + modelFileName
+        guard name.hasPrefix(prefix), name.hasSuffix(partialFileSuffix) else { return false }
+        let suffix = name.dropFirst(prefix.count).dropLast(partialFileSuffix.count)
+        if suffix.isEmpty { return true }
+        guard suffix.first == "." else { return false }
+        return UUID(uuidString: String(suffix.dropFirst())) != nil
+    }
 }
 
 public actor VoiceModelInstaller {
     private let fileManager: FileManager
     private let suppressionStore: VoiceModelSuppressionStore
+
+    public nonisolated static func isManagedPartialDownload(_ name: String, modelFileName: String) -> Bool {
+        VoiceModelDownloadWorkspace.isPartialModelFile(name, for: modelFileName)
+    }
+
+    public nonisolated static func withExclusiveDownloadWorkspace<T>(
+        fileManager: FileManager, operation: () throws -> T
+    ) throws -> T? {
+        try VoiceModelDownloadWorkspace.withExclusiveLease(fileManager: fileManager, operation: operation)
+    }
 
     public init(
         fileManager: FileManager = .default,
@@ -146,22 +289,30 @@ public actor VoiceModelInstaller {
     }
 
     public func nemoRuntimeStatus() async -> NemoSpeechRuntimeStatus {
-        let runtimeFileManager = fileManager
-        return await Task.detached(priority: .utility) {
-            NemoSpeechRuntimeManager.cachedStatus(fileManager: runtimeFileManager)
-        }.value
+        NemoSpeechRuntimeManager.cachedStatus(fileManager: fileManager)
     }
 
     public func installNemoRuntime(
         progressHandler: (@Sendable (VoiceModelInstallProgress) -> Void)? = nil
     ) async throws -> URL {
+        let workspaceLease = try VoiceModelDownloadWorkspace.sharedLease(fileManager: fileManager)
+        defer { withExtendedLifetime(workspaceLease) {} }
         defer { NemoSpeechRuntimeManager.invalidateStatusCache() }
-        return try await NemoSpeechRuntimeManager.install(fileManager: fileManager, progressHandler: progressHandler)
+        return try await NemoSpeechRuntimeManager.install(isolation: self, fileManager: fileManager, progressHandler: progressHandler)
     }
 
     public func cleanupUnusedNemoRuntime() throws {
         defer { NemoSpeechRuntimeManager.invalidateStatusCache() }
-        try NemoSpeechRuntimeManager.removeManagedRuntimeIfUnused(fileManager: fileManager)
+        try withModelCleanupWorkspace {
+            try NemoSpeechRuntimeManager.removeManagedRuntimeIfUnused(fileManager: fileManager)
+        }
+    }
+
+    private func withModelCleanupWorkspace<T>(_ operation: () throws -> T) throws -> T {
+        guard let result = try VoiceModelDownloadWorkspace.withExclusiveLease(fileManager: fileManager, operation: operation) else {
+            throw VoiceModelInstallerError.runtimeCleanupFailed("A model installation is in progress. Please retry after it finishes.")
+        }
+        return result
     }
 
     public func installedRuntime(appName: String = "WisprLocal") throws -> InstalledWhisperRuntime {
@@ -194,8 +345,23 @@ public actor VoiceModelInstaller {
         progressHandler: (@Sendable (VoiceModelInstallProgress) -> Void)? = nil
     ) async throws -> InstalledWhisperRuntime {
         if descriptor.providerID == VoiceProviderID.nvidiaParakeet.rawValue {
-            return try await installParakeet(descriptor, progressHandler: progressHandler)
+            let hadRuntime = NemoSpeechRuntimeManager.status(fileManager: fileManager).isAvailable
+            do {
+                return try await installParakeetWithWorkspace(descriptor, progressHandler: progressHandler)
+            } catch {
+                if !hadRuntime {
+                    do {
+                        try cleanupUnusedNemoRuntime()
+                    } catch let cleanupError {
+                        throw VoiceModelInstallerError.runtimeInstallFailed(
+                            "Model installation failed (\(error.localizedDescription)); runtime cleanup could not finish (\(cleanupError.localizedDescription)).")
+                    }
+                }
+                throw error
+            }
         }
+        let workspaceLease = try VoiceModelDownloadWorkspace.sharedLease(fileManager: fileManager)
+        defer { withExtendedLifetime(workspaceLease) {} }
         guard descriptor.providerID == VoiceProviderID.whisperCpp.rawValue else {
             throw VoiceModelInstallerError.unsupportedProvider(descriptor.providerID)
         }
@@ -209,18 +375,21 @@ public actor VoiceModelInstaller {
             throw VoiceModelInstallerError.missingDownloadURL(descriptor.id)
         }
 
-        suppressionStore.clearSuppression(for: localFileName)
-
         progressHandler?(
             VoiceModelInstallProgress(phase: .preparing, fractionCompleted: 0)
         )
 
         let runtime = try installedRuntime(appName: appName)
-        if runtime.availableModelFileNames.contains(localFileName) {
+        let targetLease = try VoiceModelDownloadWorkspace.targetLease(
+            for: runtime.modelsDirectoryURL.appendingPathComponent(localFileName), fileManager: fileManager)
+        defer { withExtendedLifetime(targetLease) {} }
+        suppressionStore.clearSuppression(for: localFileName)
+        let currentRuntime = try installedRuntime(appName: appName)
+        if currentRuntime.availableModelFileNames.contains(localFileName) {
             progressHandler?(
                 VoiceModelInstallProgress(phase: .finalizing, fractionCompleted: 1)
             )
-            return runtime
+            return currentRuntime
         }
 
         let downloadURL = URL(
@@ -230,7 +399,7 @@ public actor VoiceModelInstaller {
         let tempDirectory = try VoiceModelDownloadWorkspace.makeTemporaryDirectory(
             fileManager: fileManager
         )
-        defer { try? fileManager.removeItem(at: tempDirectory) }
+        defer { try? VoiceModelDownloadWorkspace.removeTemporaryDirectory(tempDirectory, fileManager: fileManager) }
 
         let destinationURL = tempDirectory.appendingPathComponent(localFileName)
         let downloadClient = VoiceModelDownloadClient(fileManager: fileManager)
@@ -290,18 +459,35 @@ public actor VoiceModelInstaller {
         guard descriptor.providerID == VoiceProviderID.nvidiaParakeet.rawValue,
             let localFileName = descriptor.localFileName
         else { throw VoiceModelInstallerError.unsupportedProvider(descriptor.providerID) }
-        NemoRuntimeAccess.lock.lock(); defer { NemoRuntimeAccess.lock.unlock() }
-        let target = try parakeetModelsDirectory().appendingPathComponent(localFileName)
-        try VoiceModelArtifactProvenanceStore.remove(
-            for: target,
-            isDirectory: false,
-            fileManager: fileManager)
-        if fileManager.fileExists(atPath: target.path) { try fileManager.removeItem(at: target) }
-        do {
-            try NemoSpeechRuntimeManager.removeManagedRuntimeIfUnused(fileManager: fileManager)
-        } catch {
-            throw VoiceModelInstallerError.runtimeCleanupFailed(error.localizedDescription)
+        try withModelCleanupWorkspace {
+            NemoRuntimeAccess.lock.lock(); defer { NemoRuntimeAccess.lock.unlock() }
+            let target = try parakeetModelsDirectory().appendingPathComponent(localFileName)
+            try VoiceModelArtifactProvenanceStore.remove(
+                for: target,
+                isDirectory: false,
+                fileManager: fileManager)
+            if fileManager.fileExists(atPath: target.path) { try fileManager.removeItem(at: target) }
+            do {
+                try NemoSpeechRuntimeManager.removeManagedRuntimeIfUnused(fileManager: fileManager)
+            } catch {
+                throw VoiceModelInstallerError.runtimeCleanupFailed(error.localizedDescription)
+            }
         }
+    }
+
+    private func installParakeetWithWorkspace(
+        _ descriptor: VoiceModelDescriptor,
+        progressHandler: (@Sendable (VoiceModelInstallProgress) -> Void)?
+    ) async throws -> InstalledWhisperRuntime {
+        let lease = try VoiceModelDownloadWorkspace.sharedLease(fileManager: fileManager)
+        defer { withExtendedLifetime(lease) {} }
+        guard let fileName = descriptor.localFileName else {
+            throw VoiceModelInstallerError.missingLocalFileName(descriptor.id)
+        }
+        let targetLease = try VoiceModelDownloadWorkspace.targetLease(
+            for: parakeetModelsDirectory().appendingPathComponent(fileName), fileManager: fileManager)
+        defer { withExtendedLifetime(targetLease) {} }
+        return try await installParakeet(descriptor, progressHandler: progressHandler)
     }
 
     private func installParakeet(
@@ -318,7 +504,7 @@ public actor VoiceModelInstaller {
         let hadCompatibleRuntime = NemoSpeechRuntimeManager.status(fileManager: fileManager).isAvailable
         if !hadCompatibleRuntime {
             progressHandler?(VoiceModelInstallProgress(phase: .installingRuntime, fractionCompleted: 0))
-            _ = try await NemoSpeechRuntimeManager.install(fileManager: fileManager, progressHandler: progressHandler)
+            _ = try await NemoSpeechRuntimeManager.install(isolation: self, fileManager: fileManager, progressHandler: progressHandler)
         }
         progressHandler?(VoiceModelInstallProgress(phase: .preparing, fractionCompleted: 0))
         let modelDirectory = try parakeetModelsDirectory()
@@ -329,46 +515,33 @@ public actor VoiceModelInstaller {
         let sourceURL = URL(
             string: "https://huggingface.co/\(LocalVoiceModelCatalog.parakeetModelRepository)/resolve/\(LocalVoiceModelCatalog.parakeetModelRevision)/\(localFileName)")!
         let temporaryDirectory = try VoiceModelDownloadWorkspace.makeTemporaryDirectory(fileManager: fileManager)
-        defer { try? fileManager.removeItem(at: temporaryDirectory) }
+        defer { try? VoiceModelDownloadWorkspace.removeTemporaryDirectory(temporaryDirectory, fileManager: fileManager) }
         let downloadedURL = temporaryDirectory.appendingPathComponent(localFileName)
         let downloadClient = VoiceModelDownloadClient(fileManager: fileManager)
-        do {
-            try await downloadClient.download(from: sourceURL, to: downloadedURL, expectedDownloadBytes: descriptor.expectedDownloadBytes) { progress in
-                progressHandler?(progress)
-            }
-            try Task.checkCancellation()
-            let header = try Data(contentsOf: downloadedURL, options: .mappedIfSafe).prefix(4)
-            guard header.elementsEqual([0x47, 0x47, 0x55, 0x46]) else {
-                throw VoiceModelInstallerError.downloadFailed(descriptor.id)
-            }
-            try VoiceModelDownloadWorkspace.installDownloadedModel(
-                from: downloadedURL,
-                named: localFileName,
-                in: modelDirectory,
-                fileManager: fileManager
-            )
-            try VoiceModelArtifactProvenanceStore.write(
-                VoiceModelArtifactProvenance(
-                    modelID: descriptor.id,
-                    runtimeID: descriptor.runtimeID ?? "nemo-speech",
-                    repository: LocalVoiceModelCatalog.parakeetModelRepository,
-                    revision: LocalVoiceModelCatalog.parakeetModelRevision,
-                    runtimeVersion: NemoSpeechRuntimeManager.version),
-                for: modelDirectory.appendingPathComponent(localFileName),
-                isDirectory: false,
-                fileManager: fileManager)
-        } catch {
-            if !hadCompatibleRuntime, try installedParakeetModelFileNames().isEmpty {
-                do {
-                    try NemoSpeechRuntimeManager.removeManagedRuntimeIfUnused(fileManager: fileManager)
-                } catch let cleanupError {
-                    throw VoiceModelInstallerError.runtimeInstallFailed(
-                        "Model download failed (\(error.localizedDescription)); newly installed runtime cleanup also failed (\(cleanupError.localizedDescription))."
-                    )
-                }
-            }
-            throw error
+        try await downloadClient.download(from: sourceURL, to: downloadedURL, expectedDownloadBytes: descriptor.expectedDownloadBytes) { progress in
+            progressHandler?(progress)
         }
+        try Task.checkCancellation()
+        let header = try Data(contentsOf: downloadedURL, options: .mappedIfSafe).prefix(4)
+        guard header.elementsEqual([0x47, 0x47, 0x55, 0x46]) else {
+            throw VoiceModelInstallerError.downloadFailed(descriptor.id)
+        }
+        try VoiceModelDownloadWorkspace.installDownloadedModel(
+            from: downloadedURL,
+            named: localFileName,
+            in: modelDirectory,
+            fileManager: fileManager
+        )
+        try VoiceModelArtifactProvenanceStore.write(
+            VoiceModelArtifactProvenance(
+                modelID: descriptor.id,
+                runtimeID: descriptor.runtimeID ?? "nemo-speech",
+                repository: LocalVoiceModelCatalog.parakeetModelRepository,
+                revision: LocalVoiceModelCatalog.parakeetModelRevision,
+                runtimeVersion: NemoSpeechRuntimeManager.version),
+            for: modelDirectory.appendingPathComponent(localFileName),
+            isDirectory: false,
+            fileManager: fileManager)
         progressHandler?(VoiceModelInstallProgress(phase: .finalizing, fractionCompleted: 1))
         return try installedRuntime()
     }
@@ -409,34 +582,36 @@ public actor VoiceModelInstaller {
             throw VoiceModelInstallerError.removalWouldLeaveNoDefaultModel
         }
 
-        let targetURL = runtime.modelsDirectoryURL.appendingPathComponent(localFileName)
-        try VoiceModelArtifactProvenanceStore.remove(
-            for: targetURL,
-            isDirectory: false,
-            fileManager: fileManager)
-        if fileManager.fileExists(atPath: targetURL.path) {
-            try fileManager.removeItem(at: targetURL)
+        return try withModelCleanupWorkspace {
+            let targetURL = runtime.modelsDirectoryURL.appendingPathComponent(localFileName)
+            try VoiceModelArtifactProvenanceStore.remove(
+                for: targetURL,
+                isDirectory: false,
+                fileManager: fileManager)
+            if fileManager.fileExists(atPath: targetURL.path) {
+                try fileManager.removeItem(at: targetURL)
+            }
+
+            if descriptor.installState != .bundled && descriptor.installState != .requiredFirstRun {
+                suppressionStore.suppress(localFileName)
+            }
+
+            let remaining = try fileManager.contentsOfDirectory(
+                at: runtime.modelsDirectoryURL, includingPropertiesForKeys: nil
+            )
+            .filter { $0.pathExtension.lowercased() == "bin" }
+            .map(\.lastPathComponent)
+            .sorted()
+
+            return InstalledWhisperRuntime(
+                rootDirectoryURL: runtime.rootDirectoryURL,
+                cliURL: runtime.cliURL,
+                modelsDirectoryURL: runtime.modelsDirectoryURL,
+                availableModelFileNames: remaining,
+                defaultModelFileName: runtime.defaultModelFileName,
+                manifest: runtime.manifest
+            )
         }
-
-        if descriptor.installState != .bundled && descriptor.installState != .requiredFirstRun {
-            suppressionStore.suppress(localFileName)
-        }
-
-        let remaining = try fileManager.contentsOfDirectory(
-            at: runtime.modelsDirectoryURL, includingPropertiesForKeys: nil
-        )
-        .filter { $0.pathExtension.lowercased() == "bin" }
-        .map(\.lastPathComponent)
-        .sorted()
-
-        return InstalledWhisperRuntime(
-            rootDirectoryURL: runtime.rootDirectoryURL,
-            cliURL: runtime.cliURL,
-            modelsDirectoryURL: runtime.modelsDirectoryURL,
-            availableModelFileNames: remaining,
-            defaultModelFileName: runtime.defaultModelFileName,
-            manifest: runtime.manifest
-        )
     }
 }
 
@@ -456,21 +631,20 @@ enum NemoSpeechRuntimeManager {
     static let version = "0.1.0"
     static let expectedSHA256 = "f1dff4f9dd9c96214f8cb78b982812459132df8a4ad1a42409fd94de4a366244"
     static let archiveURL = URL(string: "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.1.0/nemo-speech-0.1.0-macos-aarch64-metal.tar.gz")!
-    private static let statusCacheLock = NSLock()
+    private struct StatusCache: Sendable {
+        var value: CachedStatus?
+        var generation: UInt64 = 0
+    }
+
+    private static let cache = OSAllocatedUnfairLock(initialState: StatusCache())
     private struct CachedStatus {
         let status: NemoSpeechRuntimeStatus
         let checkedAt: Date
         let executableFingerprint: String?
     }
 
-    private static var cachedStatusValue: CachedStatus?
-    private static var statusCacheGeneration: UInt64 = 0
-
     static func cachedStatus(fileManager: FileManager) -> NemoSpeechRuntimeStatus {
-        statusCacheLock.lock()
-        let cached = cachedStatusValue
-        let generation = statusCacheGeneration
-        statusCacheLock.unlock()
+        let (cached, generation) = cache.withLock { ($0.value, $0.generation) }
         if let cached,
            Date().timeIntervalSince(cached.checkedAt) < 30,
            cached.status.cliURL.map({ cli in
@@ -486,19 +660,17 @@ enum NemoSpeechRuntimeManager {
             executableFingerprint: current.cliURL.flatMap {
                 executableFingerprint($0, fileManager: fileManager)
             })
-        statusCacheLock.lock()
-        if statusCacheGeneration == generation {
-            cachedStatusValue = updated
+        cache.withLock { state in
+            if state.generation == generation { state.value = updated }
         }
-        statusCacheLock.unlock()
         return current
     }
 
     static func invalidateStatusCache() {
-        statusCacheLock.lock()
-        defer { statusCacheLock.unlock() }
-        statusCacheGeneration &+= 1
-        cachedStatusValue = nil
+        cache.withLock { state in
+            state.generation &+= 1
+            state.value = nil
+        }
     }
 
     private static func executableFingerprint(
@@ -553,15 +725,20 @@ enum NemoSpeechRuntimeManager {
         #endif
     }
 
-    static func install(fileManager: FileManager, progressHandler: (@Sendable (VoiceModelInstallProgress) -> Void)?) async throws -> URL {
+    static func install(isolation: isolated VoiceModelInstaller, fileManager: FileManager, progressHandler: (@Sendable (VoiceModelInstallProgress) -> Void)?) async throws -> URL {
         #if os(macOS)
+        let workspaceLease = try VoiceModelDownloadWorkspace.sharedLease(fileManager: fileManager)
+        defer { withExtendedLifetime(workspaceLease) {} }
+        let targetLease = try VoiceModelDownloadWorkspace.targetLease(
+            for: managedDirectory(fileManager: fileManager), fileManager: fileManager)
+        defer { withExtendedLifetime(targetLease) {} }
         if let cli = status(fileManager: fileManager).cliURL { return cli }
         guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 14, isAppleSilicon else {
             throw VoiceModelInstallerError.runtimeInstallFailed("No validated NeMo-Speech release is available for this platform.")
         }
         progressHandler?(VoiceModelInstallProgress(phase: .installingRuntime, fractionCompleted: 0.05))
         let downloadDirectory = try VoiceModelDownloadWorkspace.makeTemporaryDirectory(fileManager: fileManager)
-        defer { try? fileManager.removeItem(at: downloadDirectory) }
+        defer { try? VoiceModelDownloadWorkspace.removeTemporaryDirectory(downloadDirectory, fileManager: fileManager) }
         let archive = downloadDirectory.appendingPathComponent("nemo-speech.tar.gz")
         let client = VoiceModelDownloadClient(fileManager: fileManager)
         try await client.download(from: archiveURL, to: archive, expectedDownloadBytes: nil) { progress in
@@ -569,8 +746,7 @@ enum NemoSpeechRuntimeManager {
         }
         try Task.checkCancellation()
         progressHandler?(VoiceModelInstallProgress(phase: .verifyingRuntime, fractionCompleted: 0.72))
-        let archiveData = try Data(contentsOf: archive, options: .mappedIfSafe)
-        guard archiveMatchesChecksum(archiveData, expectedSHA256: expectedSHA256) else {
+        guard try FileSHA256.hex(at: archive) == expectedSHA256 else {
             throw VoiceModelInstallerError.runtimeInstallFailed("NeMo-Speech archive SHA-256 mismatch.")
         }
         let listing = try run("/usr/bin/tar", ["-tzf", archive.path])
@@ -831,8 +1007,12 @@ extension VoiceModelInstaller {
         guard LocalVoiceModelCatalog.nativeModelsAvailable else {
             throw VoiceModelInstallerError.runtimeInstallFailed("Native voice models require an Apple Silicon Mac running macOS 15 or later.")
         }
+        let workspaceLease = try VoiceModelDownloadWorkspace.sharedLease(fileManager: fileManager)
+        defer { withExtendedLifetime(workspaceLease) {} }
         let manifest = try NativeVoiceModelBundle.manifest(modelID: descriptor.id)
         let destination = try Self.nativeModelURL(modelID: descriptor.id)
+        let targetLease = try VoiceModelDownloadWorkspace.targetLease(for: destination, fileManager: fileManager)
+        defer { withExtendedLifetime(targetLease) {} }
         let parent = destination.deletingLastPathComponent()
         try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
         let staging = parent.appendingPathComponent(".install-" + UUID().uuidString, isDirectory: true)
@@ -876,9 +1056,11 @@ extension VoiceModelInstaller {
     }
 
     public func removeNativeModel(_ descriptor: VoiceModelDescriptor) throws {
-        let destination = try Self.nativeModelURL(modelID: descriptor.id)
-        if fileManager.fileExists(atPath: destination.path) {
-            try fileManager.removeItem(at: destination)
+        try withModelCleanupWorkspace {
+            let destination = try Self.nativeModelURL(modelID: descriptor.id)
+            if fileManager.fileExists(atPath: destination.path) {
+                try fileManager.removeItem(at: destination)
+            }
         }
     }
 }
