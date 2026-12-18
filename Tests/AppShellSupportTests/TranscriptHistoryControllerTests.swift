@@ -501,6 +501,43 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         XCTAssertTrue(controller.transcriptHistory.contains(where: { $0.id == newEntry.id }))
     }
 
+    func testSearchDuringClearStillReportsCommittedDeletions() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("history-search-clear-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let jobs = makeJobPersistenceAdapter(for: DictationRuntime(storageRootDirectory: root))
+        let entry = TranscriptHistoryEntry(text: "delete me", languageCode: "de", mode: "finalize")
+        _ = try jobs.importLegacyHistoryEntries([entry])
+        let loadGate = BlockingHistoryOperation()
+        let deleteGate = BlockingHistoryOperation()
+        var observedDeletedIDs = Set<UUID>()
+        let controller = makeController(
+            initialTranscriptHistory: [entry],
+            loaderDeletePersistentJob: { id in
+                deleteGate.waitUntilReleased()
+                try jobs.deleteHistoryJob(id: id)
+            },
+            loadPersistentHistory: {
+                loadGate.waitUntilReleased()
+                return try jobs.loadCompletedHistoryEntries()
+            },
+            historyDeletionApplied: { ids, _ in observedDeletedIDs.formUnion(ids) })
+        let load = Task { await controller.loadHistory() }
+        await loadGate.waitUntilStarted()
+        controller.clearHistory()
+        loadGate.release()
+        await load.value
+        await deleteGate.waitUntilStarted()
+        controller.searchHistory("delete")
+        deleteGate.release()
+        for _ in 0..<100 where !observedDeletedIDs.contains(entry.id) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(observedDeletedIDs.contains(entry.id))
+        XCTAssertNil(controller.latestHistoryEntry)
+        XCTAssertFalse(try jobs.loadCompletedHistoryEntries().contains { $0.id == entry.id })
+    }
+
     func testConcurrentHistoryLoadsSerializeLegacyImport() async {
         let legacy = TranscriptHistoryEntry(text: "legacy", languageCode: "de", mode: "finalize")
         let probe = HistoryLoadConcurrencyProbe()
@@ -549,6 +586,40 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             diagnostics.contains("Finales Transkript ohne Ziel nur in der History gespeichert.")
         )
         XCTAssertEqual(audits.last, "transcript.final language=de mode=streaming chars=10")
+    }
+
+    func testFinalTranscriptWhileSearchingStillReportsDeliveryAndAudit() {
+        var diagnostics: [String] = []
+        var audits: [String] = []
+        let controller = makeController(
+            browser: EmptyHistoryBrowser(),
+            appendDiagnostic: { diagnostics.append($0) },
+            appendAudit: { audits.append($0) })
+        controller.searchHistory("andere Suche")
+
+        controller.handleFinalTranscript(FinalTranscriptEvent(
+            text: "Hallo Welt", languageCode: "de", mode: .streaming,
+            deliveryOutcome: .historyOnlyNoTarget))
+
+        XCTAssertEqual(controller.latestHistoryEntry?.text, "Hallo Welt")
+        XCTAssertTrue(diagnostics.contains("Finales Transkript ohne Ziel nur in der History gespeichert."))
+        XCTAssertEqual(audits.last, "transcript.final language=de mode=streaming chars=10")
+    }
+
+    func testActivatingRevisionDoesNotBlockMainActorDuringStorageWork() async throws {
+        let gate = BlockingHistoryOperation()
+        let controller = makeController(browser: BlockingRevisionBrowser(gate: gate))
+        let activation = Task {
+            try await controller.activateResultRevision(jobID: UUID(), revisionID: UUID())
+        }
+        await gate.waitUntilStarted()
+        // This call is main-actor isolated and must remain usable while storage is waiting.
+        controller.handleFinalTranscript(FinalTranscriptEvent(
+            text: "Währenddessen", languageCode: "de", mode: .finalize,
+            deliveryOutcome: .historyOnlyNoTarget))
+        XCTAssertEqual(controller.latestHistoryEntry?.text, "Währenddessen")
+        gate.release()
+        try await activation.value
     }
 
     func testHandleFinalTranscriptIgnoresWhitespaceOnlyText() {
@@ -657,9 +728,11 @@ final class TranscriptHistoryControllerTests: XCTestCase {
 
         controller.removeHistoryEntry(firstEntry.id)
         XCTAssertEqual(controller.transcriptHistory, [secondEntry])
+        XCTAssertEqual(controller.latestHistoryEntry?.id, secondEntry.id)
 
         controller.clearHistory()
         XCTAssertEqual(controller.transcriptHistory, [])
+        XCTAssertNil(controller.latestHistoryEntry)
         XCTAssertTrue(diagnostics.contains("History geleert"))
         XCTAssertTrue(audits.contains("history.clear"))
     }
@@ -668,6 +741,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         let entry = TranscriptHistoryEntry(text: "remove", languageCode: "de", mode: "finalize")
         let store = AppShellTestHistoryStore(loadResult: [])
         let loader = TranscriptHistoryLoader(
+            browser: nil,
             historyStore: store,
             loadPersistentHistory: { [] },
             importLegacyHistory: { $0.count },
@@ -1055,6 +1129,7 @@ final class TranscriptHistoryControllerTests: XCTestCase {
     }
 
     private func makeController(
+        browser: (any HistoryBrowsing)? = nil,
         historyStore: TranscriptHistoryStoring = AppShellTestHistoryStore(loadResult: []),
         clipboard: HistoryClipboardWriting = StubHistoryClipboard(),
         initialTranscriptHistory: [TranscriptHistoryEntry] = [],
@@ -1064,10 +1139,12 @@ final class TranscriptHistoryControllerTests: XCTestCase {
         loadPersistentHistory: @escaping @Sendable () throws -> [TranscriptHistoryEntry] = { [] },
         importLegacyHistory: @escaping @Sendable ([TranscriptHistoryEntry]) throws -> Int = { $0.count },
         retireLegacyHistory: (@Sendable () throws -> Void)? = nil,
-        appendDiagnostic: @escaping (String) -> Void = { _ in },
+        historyDeletionApplied: @escaping @MainActor (Set<UUID>, [TranscriptHistoryEntry]) -> Void = { _, _ in },
+        appendDiagnostic: @escaping @MainActor (String) -> Void = { _ in },
         appendAudit: @escaping (String) -> Void = { _ in }
     ) -> TranscriptHistoryController {
         let historyLoader = TranscriptHistoryLoader(
+            browser: browser,
             historyStore: historyStore,
             loadPersistentHistory: loadPersistentHistory,
             importLegacyHistory: importLegacyHistory,
@@ -1081,12 +1158,33 @@ final class TranscriptHistoryControllerTests: XCTestCase {
             initialTranscriptHistory: initialTranscriptHistory,
             currentHistoryRetentionPolicy: currentHistoryRetentionPolicy,
             deletePersistentJob: deletePersistentJob,
-            historyDeletionApplied: { _, _ in },
+            historyDeletionApplied: historyDeletionApplied,
             appendDiagnostic: appendDiagnostic,
             appendAudit: appendAudit
         )
     }
 
+}
+
+private struct EmptyHistoryBrowser: HistoryBrowsing {
+    func historyPage(limit: Int, offset: Int, search: String) throws -> [TranscriptHistoryEntry] { [] }
+    func recoveryPage(limit: Int, offset: Int) throws -> [RecoverableDictationSummary] { [] }
+    func revisions(jobID: UUID) throws -> [DictationResultRevision] { [] }
+    func activate(jobID: UUID, revisionID: UUID) throws {}
+    func retentionImpact(history: HistoryRetentionPolicy, audio: AudioRetentionPolicy, now: Date) throws -> RetentionImpact {
+        RetentionImpact(expiredJobs: [], additionalAudioCount: 0)
+    }
+}
+
+private struct BlockingRevisionBrowser: HistoryBrowsing {
+    let gate: BlockingHistoryOperation
+    func historyPage(limit: Int, offset: Int, search: String) throws -> [TranscriptHistoryEntry] { [] }
+    func recoveryPage(limit: Int, offset: Int) throws -> [RecoverableDictationSummary] { [] }
+    func revisions(jobID: UUID) throws -> [DictationResultRevision] { [] }
+    func activate(jobID: UUID, revisionID: UUID) throws { gate.waitUntilReleased() }
+    func retentionImpact(history: HistoryRetentionPolicy, audio: AudioRetentionPolicy, now: Date) throws -> RetentionImpact {
+        RetentionImpact(expiredJobs: [], additionalAudioCount: 0)
+    }
 }
 
 private final class SendableTestCounter: @unchecked Sendable {

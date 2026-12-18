@@ -30,6 +30,13 @@ struct DictationStartOptionsProvider {
             dictionaryHintPrompt: dictionaryHintPrompt)
     }
 
+    func currentReprocessingOptions() -> DictationStartOptions {
+        configurationBuilder.build(from: inputFactory.make(
+            from: settingsSnapshot(),
+            focusedContextText: { _ in nil },
+            dictionaryHintPrompt: dictionaryHintPrompt))
+    }
+
     func currentStartOptions() -> DictationStartOptions {
         configurationBuilder.build(from: sessionConfigurationInput())
     }

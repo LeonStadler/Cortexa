@@ -57,28 +57,36 @@ struct DictationConfigurationSnapshotFactory {
                 whisperDecodingOptions: whisperDecodingOptions),
             aiProviderID: input.aiModel?.providerID,
             aiModelID: input.aiModel?.id,
-            snippetRules: input.snippetRules.map {
-                SnapshotSnippetRule(
-                    id: $0.id,
-                    trigger: $0.trigger,
-                    replacement: $0.replacement,
-                    caseSensitive: $0.caseSensitive,
-                    localeIdentifier: $0.localeIdentifier)
-            },
+            snippetRules: snippets(input.snippetRules),
             dictionaryTerms: input.dictionaryTerms,
-            aiOptions: SnapshotAIOptions(
-                enabled: aiOptions.enabled,
-                applyDuringLiveInsertion: aiOptions.applyDuringLiveInsertion,
-                applyToFinalResult: aiOptions.applyToFinalResult,
-                revisionGoal: aiOptions.revisionGoal.rawValue,
-                formattingMode: aiOptions.formattingMode.rawValue,
-                writingStyle: aiOptions.style.rawValue,
-                salutation: aiOptions.salutation.rawValue,
-                cleanupEnabled: aiOptions.cleanupEnabled,
-                cleanupIntensity: aiOptions.cleanupIntensity,
-                toneAdjustmentEnabled: aiOptions.toneAdjustmentEnabled,
-                salutationAdjustmentEnabled: aiOptions.salutationAdjustmentEnabled,
-                formatAdaptationEnabled: aiOptions.formatAdaptationEnabled),
+            aiOptions: aiSettings(aiOptions),
             asrPrompt: input.asrPrompt)
+    }
+
+    func snippets(_ rules: [SnippetRule]) -> [SnapshotSnippetRule] {
+        rules.map {
+            SnapshotSnippetRule(
+                id: $0.id,
+                trigger: $0.trigger,
+                replacement: $0.replacement,
+                caseSensitive: $0.caseSensitive,
+                localeIdentifier: $0.localeIdentifier)
+        }
+    }
+
+    func aiSettings(_ aiOptions: AIProcessingConfiguration) -> SnapshotAIOptions {
+        SnapshotAIOptions(
+            enabled: aiOptions.enabled,
+            applyDuringLiveInsertion: aiOptions.applyDuringLiveInsertion,
+            applyToFinalResult: aiOptions.applyToFinalResult,
+            revisionGoal: aiOptions.revisionGoal.rawValue,
+            formattingMode: aiOptions.formattingMode.rawValue,
+            writingStyle: aiOptions.style.rawValue,
+            salutation: aiOptions.salutation.rawValue,
+            cleanupEnabled: aiOptions.cleanupEnabled,
+            cleanupIntensity: aiOptions.cleanupIntensity,
+            toneAdjustmentEnabled: aiOptions.toneAdjustmentEnabled,
+            salutationAdjustmentEnabled: aiOptions.salutationAdjustmentEnabled,
+            formatAdaptationEnabled: aiOptions.formatAdaptationEnabled)
     }
 }

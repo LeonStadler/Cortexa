@@ -1,8 +1,19 @@
 import Foundation
 import JobPersistence
 
+struct ReprocessingRequest: Sendable {
+    enum Intent: Sendable {
+        case resume
+        case retranscribe(DictationStartOptions)
+        case processText(DictationStartOptions)
+    }
+
+    let jobID: UUID
+    let intent: Intent
+}
+
 final class DictationReprocessingController: DictationReprocessingControlling {
-    typealias Admission = (UUID) -> Task<Void, Error>?
+    typealias Admission = @Sendable (ReprocessingRequest) -> Task<Void, Error>?
 
     private let coordinator: DictationReprocessingCoordinator
     private let admitOperation: Admission
@@ -16,7 +27,11 @@ final class DictationReprocessingController: DictationReprocessingControlling {
     }
 
     func reprocessDictation(jobID: UUID) async throws {
-        guard let task = admitOperation(jobID) else {
+        try await reprocessDictation(ReprocessingRequest(jobID: jobID, intent: .resume))
+    }
+
+    func reprocessDictation(_ request: ReprocessingRequest) async throws {
+        guard let task = admitOperation(request) else {
             throw JobPersistenceError.invalidData("Ein anderes Diktat oder eine Wiederverarbeitung läuft bereits.")
         }
         try await coordinator.waitForCompletion(of: task)

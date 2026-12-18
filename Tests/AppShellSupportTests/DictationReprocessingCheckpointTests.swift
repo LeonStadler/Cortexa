@@ -17,7 +17,7 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         XCTAssertFalse(DictationReprocessingAudioTranscriber.isCompatibleRevision(saved: "revision", installed: nil))
     }
 
-    func testResumeUsesBoundRevisionAfterSelectionChangesEvenWithAudio() async throws {
+    func testActiveResultSnapshotUsesItsOwnAttempt() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let url = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
@@ -51,31 +51,28 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
             audioJournalArtifactStore: artifacts, audioProcessingQueue: AudioProcessingQueue(label: "test.provenance", qos: .userInitiated))
         let snapshot = try store.loadReprocessingSnapshot(jobID: id)
         XCTAssertEqual(snapshot.sourceAttempt.id, second.id)
-        let revisions = try repository.resultRevisions(jobID: id)
-        let original = try XCTUnwrap(revisions.first(where: { $0.transcript == "first" }))
-        let replacement = try XCTUnwrap(revisions.first(where: { $0.transcript == "second" }))
-        var database: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(url.path, &database), SQLITE_OK)
-        let handle = try XCTUnwrap(database)
-        defer { sqlite3_close(handle) }
+        XCTAssertEqual(snapshot.activeResult?.transcript, "first")
+        XCTAssertEqual(snapshot.activeAttempt?.id, first.id)
+        XCTAssertEqual(snapshot.activeAttempt?.configuration, first.configuration)
         var bound = DictationProcessingAttempt(id: UUID(), jobID: id, pipeline: .reprocess, state: .running,
             configuration: first.configuration, createdAt: date.addingTimeInterval(20),
             updatedAt: date.addingTimeInterval(20), checkpointStage: DictationProcessingCheckpointStage.text.rawValue,
-            checkpointOffset: 16000, failureMessage: nil)
-        bound.sourceResultRevisionID = original.id
+            checkpointOffset: 16_000, failureMessage: nil)
+        bound.sourceResultRevisionID = snapshot.activeResult?.id
         try repository.beginAttempt(bound, updatedAt: bound.updatedAt)
         try repository.transitionJobAndAttempt(jobID: id, attemptID: bound.id, jobState: .interrupted,
             attemptState: .interrupted, checkpointStage: nil, failureMessage: nil, updatedAt: bound.updatedAt)
-        XCTAssertEqual(sqlite3_exec(handle, "BEGIN; UPDATE result_revisions SET is_active = 0 WHERE job_id = '\(id.uuidString)'; UPDATE result_revisions SET is_active = 1 WHERE id = '\(replacement.id.uuidString)'; UPDATE jobs SET active_result_revision_id = '\(replacement.id.uuidString)' WHERE id = '\(id.uuidString)'; COMMIT;", nil, nil, nil), SQLITE_OK)
-        XCTAssertEqual(try store.loadReprocessingSnapshot(jobID: id).activeResult?.id, replacement.id)
-        let audioURL = artifacts.audioJournalURL(jobID: id)
-        try [Float](repeating: 0.01, count: 16000).withUnsafeBytes { try Data($0).write(to: audioURL) }
+        let replacement = try XCTUnwrap(repository.resultRevisions(jobID: id).first(where: { $0.transcript == "second" }))
+        try repository.activateResultRevision(jobID: id, revisionID: replacement.id)
+        try [Float](repeating: 0.01, count: 16_000).withUnsafeBytes {
+            try Data($0).write(to: artifacts.audioJournalURL(jobID: id))
+        }
         let coordinator = DictationReprocessingCoordinator(jobStore: store, audioArtifacts: artifacts,
             speechModelArtifactLocator: SpeechModelArtifactLocator(), finalTextProcessing: FinalTextPipeline(),
             aiServiceProvider: { AIProcessingService() }, publishFinalTranscript: { _ in },
             publishDiagnostic: { _ in }, publishProcessingOutcome: { _ in },
             injectedOperation: nil, audioTranscriptionOperation: { _, _ in
-                XCTFail("Bound text must take precedence over audio")
+                XCTFail("Gebundener Text muss Vorrang vor Audio haben.")
                 return FinalTranscript(text: "unexpected", segments: [], language: nil)
             })
         let task = try XCTUnwrap(coordinator.start(jobID: id))
@@ -360,7 +357,11 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         try await coordinator.waitForCompletion(of: textTask)
 
         XCTAssertEqual(tracker.transcriptionCount, 0)
-        XCTAssertEqual(tracker.publishedTranscript, "Gesichertes Alttranskript")
+        XCTAssertNil(tracker.publishedTranscript)
+        let textRevisions = try repository.resultRevisions(jobID: textJobID)
+        XCTAssertEqual(textRevisions.count, 2)
+        XCTAssertEqual(textRevisions.first(where: { !$0.isActive })?.transcript, "Gesichertes Alttranskript")
+        XCTAssertEqual(textRevisions.first(where: \.isActive)?.transcript, "Gesichertes Alttranskript")
         XCTAssertEqual(try repository.listAttempts(jobID: textJobID).count, 2)
         XCTAssertEqual(finalTextProcessing.callCount, 1)
     }
@@ -452,14 +453,14 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
 
         XCTAssertEqual(tracker.transcriptionCount, 1)
         XCTAssertEqual(tracker.aiProviderCallCount, 2)
-        XCTAssertEqual(tracker.publishedTranscript, "recognized once")
+        XCTAssertNil(tracker.publishedTranscript)
         let revisions = try repository.resultRevisions(jobID: jobID)
         XCTAssertEqual(revisions.count, 2)
         XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "previous result")
-        XCTAssertEqual(revisions.last?.transcript, "recognized once")
-        let completedAttempts = try repository.listAttempts(jobID: jobID)
-        XCTAssertEqual(completedAttempts.first(where: { $0.id == interruptedAttempt.id })?.asrTranscript, "recognized once")
-        XCTAssertNil(completedAttempts.first(where: { $0.id == revisions.last?.attemptID })?.asrTranscript)
+        XCTAssertEqual(revisions.first(where: { !$0.isActive })?.transcript, "recognized once")
+        XCTAssertEqual(try repository.attempt(id: interruptedAttempt.id).asrTranscript, "recognized once")
+        let completedAttempt = try XCTUnwrap(repository.listAttempts(jobID: jobID).first(where: { $0.state == .succeeded && $0.id != attempt.id }))
+        XCTAssertNil(completedAttempt.asrTranscript)
     }
 
     func testSuccessfulAudioReprocessingAppliesImmediateRetentionAfterReleasingReadLease() async throws {
@@ -524,9 +525,11 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         try await coordinator.waitForCompletion(of: task)
 
         XCTAssertEqual(tracker.transcriptionCount, 1)
-        XCTAssertEqual(tracker.publishedTranscript, "Reprocessed transcript")
+        XCTAssertNil(tracker.publishedTranscript)
+        let revisions = try repository.resultRevisions(jobID: jobID)
+        XCTAssertEqual(revisions.first(where: { !$0.isActive })?.transcript, "Reprocessed transcript")
         XCTAssertFalse(FileManager.default.fileExists(atPath: audioURL.path))
-        XCTAssertTrue(tracker.diagnostics.isEmpty)
+        XCTAssertTrue(tracker.diagnostics.contains { $0.contains("aktive Version bleibt unverändert") })
     }
 
     func testReprocessingReportsSavedAIProviderMismatchAndKeepsText() async throws {
@@ -543,7 +546,7 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
                     availability: .available,
                     quickSettingsEligible: true)))
 
-        XCTAssertEqual(tracker.publishedTranscript, "Saved source text")
+        XCTAssertNil(tracker.publishedTranscript)
         XCTAssertEqual(provider.callCount, 0)
         guard case .failedFallback(let text, let modelID, let reason)? = tracker.processingOutcome else {
             return XCTFail("Expected a visible AI fallback outcome for the provider mismatch.")
@@ -568,10 +571,28 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
                     quickSettingsEligible: true)))
 
         XCTAssertEqual(provider.callCount, 1)
-        XCTAssertEqual(tracker.publishedTranscript, "AI reprocessed source text")
+        XCTAssertNil(tracker.publishedTranscript)
         guard case .processed(_, "saved-provider::model")? = tracker.processingOutcome else {
             return XCTFail("Expected the saved, available model to process the transcript.")
         }
+    }
+
+    func testReprocessingPreservesTextAndVersionWhenProviderReturnsHTTPFailure() async throws {
+        let provider = CountingAIProvider(id: "saved-provider", model: AIModelDescriptor(
+            id: "saved-provider::model", providerID: "saved-provider", requestModelID: "model",
+            displayName: "Saved model", providerKind: .remoteAPI, availability: .available,
+            quickSettingsEligible: true))
+        provider.setFailureStatus(429)
+        let (tracker, _) = try await runTextReprocessingWithAI(
+            snapshot: makeAISnapshot(providerID: "saved-provider", modelID: "saved-provider::model"),
+            provider: provider)
+        XCTAssertEqual(provider.callCount, 1)
+        guard case .httpFailure(let text, _, let status)? = tracker.processingOutcome else {
+            return XCTFail("Expected a typed HTTP fallback after reprocessing.")
+        }
+        XCTAssertEqual(text, "Saved source text")
+        XCTAssertEqual(status, 429)
+        XCTAssertNil(tracker.publishedTranscript)
     }
 
     func testReprocessingReportsUnavailableSavedAIModelAndKeepsText() async throws {
@@ -588,7 +609,7 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
                     availability: .unavailable(reason: "provider removed the model"),
                     quickSettingsEligible: true)))
 
-        XCTAssertEqual(tracker.publishedTranscript, "Saved source text")
+        XCTAssertNil(tracker.publishedTranscript)
         XCTAssertEqual(provider.callCount, 0)
         guard case .failedFallback(let text, let modelID, let reason)? = tracker.processingOutcome else {
             return XCTFail("Expected a visible AI fallback outcome for the unavailable saved model.")
@@ -603,7 +624,7 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
             snapshot: makeAISnapshot(providerID: "saved-provider", modelID: "saved-provider::model"),
             provider: CountingAIProvider(id: "saved-provider", model: nil))
 
-        XCTAssertEqual(tracker.publishedTranscript, "Saved source text")
+        XCTAssertNil(tracker.publishedTranscript)
         XCTAssertEqual(provider.callCount, 0)
         guard case .failedFallback(let text, let modelID, let reason)? = tracker.processingOutcome else {
             return XCTFail("Expected a visible AI fallback outcome for the missing saved model.")
@@ -671,7 +692,11 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
 
         let task = try XCTUnwrap(coordinator.start(jobID: jobID))
         try await coordinator.waitForCompletion(of: task)
-        XCTAssertEqual(try repository.resultRevisions(jobID: jobID).count, 2)
+        let revisions = try repository.resultRevisions(jobID: jobID)
+        XCTAssertEqual(revisions.count, 2)
+        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "Saved source text")
+        XCTAssertEqual(revisions.first(where: { !$0.isActive })?.transcript,
+                       provider.callCount == 0 || provider.failureStatus != nil ? "Saved source text" : "AI reprocessed source text")
         return (tracker, provider)
     }
 
@@ -841,6 +866,19 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         private let model: AIModelDescriptor?
         private let lock = NSLock()
         private var storedCallCount = 0
+        private var storedFailureStatus: Int?
+
+        var failureStatus: Int? {
+            lock.lock()
+            defer { lock.unlock() }
+            return storedFailureStatus
+        }
+
+        func setFailureStatus(_ status: Int) {
+            lock.lock()
+            defer { lock.unlock() }
+            storedFailureStatus = status
+        }
 
         var callCount: Int {
             lock.lock()
@@ -857,6 +895,7 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
 
         func process(_ request: AIProcessingRequest, model: AIModelDescriptor) async throws -> String {
             recordCall()
+            if let status = failureStatus { throw AIProcessingError.remoteHTTPStatus(status) }
             return "AI reprocessed source text"
         }
 

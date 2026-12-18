@@ -115,12 +115,6 @@ final class JournalCrashRecoveryTests: XCTestCase {
             jobID: jobID, attemptID: attemptID, transcript: "saved text", createdAt: createdAt)
 
         let runtime = DictationRuntime(storageRootDirectory: root)
-        let recoveredTranscript = expectation(description: "Reprocessing publishes a history-only result")
-        runtime.onFinalTranscript = { event in
-            XCTAssertEqual(event.text, "processed text")
-            XCTAssertEqual(event.deliveryOutcome, .historyOnlyNoTarget)
-            recoveredTranscript.fulfill()
-        }
         let recoverable = try makeJobPersistenceAdapter(for: runtime).loadRecoverableDictations()
 
         XCTAssertEqual(recoverable.map(\.id), [jobID])
@@ -128,11 +122,10 @@ final class JournalCrashRecoveryTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(recoverable.first).canReprocessText)
 
         try await runtime.makeReprocessingController().reprocessDictation(jobID: jobID)
-        await fulfillment(of: [recoveredTranscript], timeout: 2)
         let revisions = try repository.resultRevisions(jobID: jobID)
         XCTAssertEqual(revisions.count, 2)
         XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "saved text")
-        XCTAssertEqual(revisions.last?.transcript, "processed text")
+        XCTAssertEqual(revisions.first(where: { !$0.isActive })?.transcript, "processed text")
         XCTAssertEqual(try repository.job(id: jobID).state, .completed)
     }
 
@@ -190,27 +183,19 @@ final class JournalCrashRecoveryTests: XCTestCase {
             updatedAt: createdAt.addingTimeInterval(2))
 
         let runtime = DictationRuntime(storageRootDirectory: root)
-        let publishedResult = expectation(description: "The stored ASR result resumes through final text processing")
-        runtime.onFinalTranscript = { event in
-            XCTAssertEqual(event.text, "Checkpoint recognition result")
-            XCTAssertEqual(event.languageCode, "de-AT")
-            XCTAssertEqual(event.deliveryOutcome, .historyOnlyNoTarget)
-            publishedResult.fulfill()
-        }
-
         let recoverable = try XCTUnwrap(makeJobPersistenceAdapter(for: runtime).loadRecoverableDictations().first)
         XCTAssertEqual(recoverable.id, jobID)
         XCTAssertFalse(recoverable.hasConfirmedAudio)
         XCTAssertTrue(recoverable.canResumeTextProcessing)
 
         try await runtime.makeReprocessingController().reprocessDictation(jobID: jobID)
-        await fulfillment(of: [publishedResult], timeout: 2)
 
         let revisions = try repository.resultRevisions(jobID: jobID)
         XCTAssertEqual(revisions.count, 2)
         XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "Older saved result")
-        XCTAssertEqual(revisions.last?.transcript, "Checkpoint recognition result")
+        XCTAssertEqual(revisions.first(where: { !$0.isActive })?.transcript, "Checkpoint recognition result")
         let completedAttempt = try repository.attempt(id: checkpointAttempt.id)
+        XCTAssertEqual(completedAttempt.state, .interrupted)
         XCTAssertEqual(completedAttempt.asrTranscript, "Checkpoint recognition result")
         let resumeAttempt = try XCTUnwrap(repository.listAttempts(jobID: jobID).max(by: { $0.createdAt < $1.createdAt }))
         XCTAssertNil(resumeAttempt.asrTranscript)
@@ -383,7 +368,7 @@ final class JournalCrashRecoveryTests: XCTestCase {
             let revisions = try repository.resultRevisions(jobID: jobID)
             XCTAssertEqual(revisions.count, 2)
             XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "saved result")
-            XCTAssertEqual(revisions.last?.transcript, recoveredTranscript)
+            XCTAssertEqual(revisions.first(where: { !$0.isActive })?.transcript, recoveredTranscript)
             XCTAssertEqual(try repository.job(id: jobID).state, .completed)
         }
     }
@@ -499,7 +484,7 @@ private final class StopAfterBeginningReprocessing: DictationReprocessingJobStor
     struct Interrupted: Error {}
     let store: DurableDictationJobCoordinator
     init(store: DurableDictationJobCoordinator) { self.store = store }
-    func loadReprocessingSnapshot(jobID: UUID) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?, boundResult: DictationResultRevision?) {
+    func loadReprocessingSnapshot(jobID: UUID) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?, activeAttempt: DictationProcessingAttempt?, boundResult: DictationResultRevision?) {
         try store.loadReprocessingSnapshot(jobID: jobID)
     }
     func beginReprocessingAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws {

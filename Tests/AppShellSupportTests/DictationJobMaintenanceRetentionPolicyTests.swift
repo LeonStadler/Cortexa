@@ -4,6 +4,54 @@ import XCTest
 @testable import AppShellSupport
 
 final class DictationJobMaintenanceRetentionPolicyTests: XCTestCase {
+    func testRecoveryPaginationSkipsInvisibleCompletedJobs() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let repository = try SQLiteDictationJobRepository(databaseURL: url)
+        let now = Date()
+        let visibleID = UUID()
+        let seedID = UUID()
+        _ = try repository.importLegacyHistory([
+            LegacyTranscriptRecord(id: seedID, createdAt: now, transcript: "seed", languageCode: "de", mode: "finalize")
+        ])
+        let configuration = try XCTUnwrap(repository.listJobs(limit: 1).first.flatMap {
+            try repository.listAttempts(jobID: $0.id).first
+        }).configuration
+        try repository.beginJobDeletion(id: seedID, updatedAt: now)
+        try repository.deleteJob(id: seedID)
+        var visibleIDs = [visibleID]
+        for index in 0...105 {
+            let id = index == 0 ? visibleID : UUID()
+            let date = now.addingTimeInterval(Double(index + 1))
+            let state: DictationJobState = index == 0 ? .interrupted : .completed
+            try repository.createJobAndAttempt(
+                job: DictationJob(id: id, createdAt: date, updatedAt: date, state: state, activeResultRevisionID: nil),
+                attempt: DictationProcessingAttempt(id: UUID(), jobID: id, pipeline: .finalize,
+                    state: index == 0 ? .interrupted : .succeeded, configuration: configuration,
+                    createdAt: date, updatedAt: date, checkpointStage: nil, checkpointOffset: 0, failureMessage: nil))
+        }
+        for index in 0..<3 {
+            let id = UUID()
+            visibleIDs.append(id)
+            let date = now.addingTimeInterval(Double(200 + index))
+            try repository.createJobAndAttempt(
+                job: DictationJob(id: id, createdAt: date, updatedAt: date, state: .interrupted, activeResultRevisionID: nil),
+                attempt: DictationProcessingAttempt(id: UUID(), jobID: id, pipeline: .finalize,
+                    state: .interrupted, configuration: configuration, createdAt: date, updatedAt: date,
+                    checkpointStage: nil, checkpointOffset: 0, failureMessage: nil))
+        }
+        let store = SQLiteDictationJobMaintenanceStore(
+            repositoryProvider: SQLiteDictationJobRepositoryProvider(databaseURL: url),
+            audioArtifacts: AudioJournalArtifactStore(directoryURL: root.appendingPathComponent("audio")),
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root))
+        let first = try store.recoveryPage(limit: 2, offset: 0).map(\.id)
+        let second = try store.recoveryPage(limit: 2, offset: 2).map(\.id)
+        XCTAssertEqual(first + second, Array(visibleIDs.reversed()))
+        XCTAssertTrue(try store.recoveryPage(limit: 2, offset: 4).isEmpty)
+    }
+
     func testCleanupReportsCompletedJobMissingActiveResultAndPreservesAudio() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("retention-missing-active-result-\(UUID().uuidString)", isDirectory: true)

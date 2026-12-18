@@ -5,6 +5,80 @@ import XCTest
 @testable import AppShellSupport
 
 final class PCMJournalRecordingStoreTests: XCTestCase {
+    func testRealFullVolumeStopsJournalAndPreservesConfirmedAudio() async throws {
+        guard let path = ProcessInfo.processInfo.environment["CORTEXA_FULL_VOLUME_TEST_ROOT"] else {
+            throw XCTSkip("Requires an isolated, size-limited test volume.")
+        }
+        let root = URL(fileURLWithPath: path, isDirectory: true)
+        let isTemporaryRoot = path.hasPrefix("/private/tmp/cortexa-full-volume-") && !path.contains("/../")
+        let hasMarker = FileManager.default.fileExists(atPath: root.appendingPathComponent(".cortexa-test-volume").path)
+        let size = try FileManager.default.attributesOfFileSystem(forPath: root.path)[.systemSize] as? NSNumber
+        guard isTemporaryRoot, hasMarker, let size,
+              size.int64Value <= 64 * 1_024 * 1_024 else {
+            XCTFail("The full-volume test requires a marked temporary volume of at most 64 MiB (path valid: \(isTemporaryRoot), marker: \(hasMarker), size: \(size?.stringValue ?? "unknown")).")
+            return
+        }
+        let journal = root.appendingPathComponent("recording.f32")
+        let filler = root.appendingPathComponent("filler.bin")
+        let store = PCMJournalRecordingStore(audioProcessingQueue: AudioProcessingQueue(
+            label: "test.full-volume-journal", qos: .userInitiated))
+        let session = UUID()
+        let checkpoint = expectation(description: "first checkpoint")
+        let failed = expectation(description: "write failure is reported")
+        try store.start(jobID: UUID(), attemptID: UUID(), sessionID: session, journalURL: journal,
+            checkpointHandler: { _ in checkpoint.fulfill() }, failureHandler: { _, _, _ in failed.fulfill() },
+            writerLease: nil)
+        try store.append(sessionID: session, samples: [Float](repeating: 0.125, count: 4_000))
+        await fulfillment(of: [checkpoint], timeout: 5)
+        let confirmed = try Data(contentsOf: journal)
+        XCTAssertEqual(confirmed.count, 16_000)
+        XCTAssertTrue(FileManager.default.createFile(atPath: filler.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: filler)
+        var full = false
+        for _ in 0..<128 {
+            do { try handle.write(contentsOf: Data(repeating: 0x5a, count: 1_048_576)) }
+            catch { full = true; break }
+        }
+        if full {
+            for blockSize in [65_536, 4_096, 512] {
+                for _ in 0..<512 {
+                    do { try handle.write(contentsOf: Data(repeating: 0x5a, count: blockSize)) }
+                    catch { break }
+                }
+            }
+        }
+        try? handle.close()
+        guard full else { XCTFail("The isolated volume did not fill within the safety limit."); return }
+        try store.append(sessionID: session, samples: [Float](repeating: 0.25, count: 4_000))
+        await fulfillment(of: [failed], timeout: 5)
+        do { try await store.finish(); XCTFail("Finishing must report the failed write.") } catch { }
+        XCTAssertFalse(store.hasOpenJournal)
+        XCTAssertTrue(try Data(contentsOf: journal).starts(with: confirmed))
+    }
+
+    func testReadOnlyDirectoryRejectsJournalAndAllowsRetryAfterPermissionRestore() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: root.path)
+        let journal = root.appendingPathComponent("recording.f32")
+        let store = PCMJournalRecordingStore(audioProcessingQueue: AudioProcessingQueue(
+            label: "test.read-only-journal", qos: .userInitiated))
+        let session = UUID()
+        XCTAssertThrowsError(try store.start(jobID: UUID(), attemptID: UUID(), sessionID: session,
+            journalURL: journal, checkpointHandler: { _ in }, failureHandler: { _, _, _ in }, writerLease: nil))
+        XCTAssertFalse(store.hasOpenJournal)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: journal.path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+        try store.start(jobID: UUID(), attemptID: UUID(), sessionID: session,
+            journalURL: journal, checkpointHandler: { _ in }, failureHandler: { _, _, _ in }, writerLease: nil)
+        try await store.finish()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: journal.path))
+    }
+
     func testSecondStartCannotReplaceActiveJournalOrDiscardBufferedAudio() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -117,7 +191,7 @@ final class PCMJournalRecordingStoreTests: XCTestCase {
             sessionID: sessionID,
             journalURL: journalURL,
             checkpointHandler: { _ in
-                checkpointCounter.increment()
+                _ = checkpointCounter.increment()
                 Thread.sleep(forTimeInterval: 0.09)
             },
             failureHandler: { _, _, _ in XCTFail("Unexpected audio journal failure") },

@@ -2,7 +2,7 @@ import AudioCore
 import Foundation
 import JobPersistence
 
-typealias DictationAudioJournalFailureHandler = (Error, UUID, UUID) -> Void
+typealias DictationAudioJournalFailureHandler = @Sendable (Error, UUID, UUID) -> Void
 
 protocol DictationJobRepositoryProviding: Sendable {
     func openRepository() throws -> any DictationJobRepository
@@ -53,7 +53,7 @@ protocol DictationAudioJournalControlling: Sendable {
     func flushAudioJournalBuffer() throws
     func clearAudioJournalBuffer()
     func finishAudioJournal() async throws
-    func finishAndClearSession(sessionID: UUID, onError: @escaping (Error) -> Void)
+    func finishAndClearSession(sessionID: UUID, onError: @escaping @Sendable (Error) -> Void)
     func waitForJournalFinish() async
 }
 
@@ -100,7 +100,7 @@ extension AudioJournalArtifactAccessing {
 protocol DictationReprocessingJobStoring: AudioRetentionApplying {
     func loadReprocessingSnapshot(
         jobID: UUID
-    ) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?, boundResult: DictationResultRevision?)
+    ) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?, activeAttempt: DictationProcessingAttempt?, boundResult: DictationResultRevision?)
     func beginReprocessingAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws
     func saveReprocessingASRCheckpoint(
         attemptID: UUID,

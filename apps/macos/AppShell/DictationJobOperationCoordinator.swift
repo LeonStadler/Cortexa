@@ -8,14 +8,14 @@ final class DictationJobOperationCoordinator: @unchecked Sendable {
     private let admission = DictationJobOperationAdmission()
     private let activeJobID: @Sendable () -> UUID?
     private let activeReprocessJobID: @Sendable () -> UUID?
-    private let startReprocessing: @Sendable (UUID) -> Task<Void, Error>?
+    private let startReprocessing: @Sendable (ReprocessingRequest) -> Task<Void, Error>?
 
     init(
         sessionLock: NSLock,
         sessionState: DictationSessionOwner,
         activeJobID: @escaping @Sendable () -> UUID?,
         activeReprocessJobID: @escaping @Sendable () -> UUID?,
-        startReprocessing: @escaping @Sendable (UUID) -> Task<Void, Error>?
+        startReprocessing: @escaping @Sendable (ReprocessingRequest) -> Task<Void, Error>?
     ) {
         self.sessionLock = sessionLock
         self.sessionState = sessionState
@@ -57,18 +57,18 @@ final class DictationJobOperationCoordinator: @unchecked Sendable {
         withSessionLock { admission.releaseDeletion(jobID: jobID) }
     }
 
-    func startReprocessingIfAllowed(jobID: UUID) -> Task<Void, Error>? {
+    func startReprocessingIfAllowed(_ request: ReprocessingRequest) -> Task<Void, Error>? {
         withSessionLock {
             let session = sessionState.snapshot()
             guard admission.canStartReprocessing(
-                jobID: jobID,
+                jobID: request.jobID,
                 activeJobID: activeJobID(),
                 activeReprocessJobID: activeReprocessJobID(),
                 runtimeIsBusy: session.state.isStarting || session.state.isRunning)
             else {
                 return nil
             }
-            return startReprocessing(jobID)
+            return startReprocessing(request)
         }
     }
 

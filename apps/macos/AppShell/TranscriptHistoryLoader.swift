@@ -1,4 +1,18 @@
 import Foundation
+import JobPersistence
+
+struct RetentionImpact: Sendable {
+    let expiredJobs: Set<UUID>
+    let additionalAudioCount: Int
+}
+
+protocol HistoryBrowsing: Sendable {
+    func historyPage(limit: Int, offset: Int, search: String) throws -> [TranscriptHistoryEntry]
+    func recoveryPage(limit: Int, offset: Int) throws -> [RecoverableDictationSummary]
+    func revisions(jobID: UUID) throws -> [DictationResultRevision]
+    func activate(jobID: UUID, revisionID: UUID) throws
+    func retentionImpact(history: HistoryRetentionPolicy, audio: AudioRetentionPolicy, now: Date) throws -> RetentionImpact
+}
 
 struct TranscriptHistoryLoadResult: Sendable {
     let entries: [TranscriptHistoryEntry]
@@ -19,6 +33,8 @@ private enum TranscriptHistoryMigrationError: Error, LocalizedError {
 
 /// Serializes legacy import, verification, retirement and retention work away from the UI actor.
 actor TranscriptHistoryLoader {
+    static let pageSize = 50
+    nonisolated let browser: (any HistoryBrowsing)?
     private let historyStore: any TranscriptHistoryStoring
     private let loadPersistentHistory: @Sendable () throws -> [TranscriptHistoryEntry]
     private let importLegacyHistory: @Sendable ([TranscriptHistoryEntry]) throws -> Int
@@ -26,12 +42,14 @@ actor TranscriptHistoryLoader {
     private let retireLegacyHistory: @Sendable () throws -> Void
 
     init(
+        browser: (any HistoryBrowsing)?,
         historyStore: any TranscriptHistoryStoring,
         loadPersistentHistory: @escaping @Sendable () throws -> [TranscriptHistoryEntry],
         importLegacyHistory: @escaping @Sendable ([TranscriptHistoryEntry]) throws -> Int,
         deletePersistentJob: @escaping @Sendable (UUID) throws -> Void,
         retireLegacyHistory: @escaping @Sendable () throws -> Void
     ) {
+        self.browser = browser
         self.historyStore = historyStore
         self.loadPersistentHistory = loadPersistentHistory
         self.importLegacyHistory = importLegacyHistory
@@ -39,7 +57,43 @@ actor TranscriptHistoryLoader {
         self.retireLegacyHistory = retireLegacyHistory
     }
 
+    func page(offset: Int, search: String) throws -> [TranscriptHistoryEntry] {
+        guard let browser else { return try loadPersistentHistory() }
+        return try browser.historyPage(limit: Self.pageSize + 1, offset: offset, search: search)
+    }
+
+    func allEntries() throws -> [TranscriptHistoryEntry] {
+        try loadPersistentHistory()
+    }
+
+    func delete(id: UUID) throws {
+        try deletePersistentJob(id)
+    }
+
+    func export(to url: URL) throws {
+        try historyStore.exportText(entries: loadPersistentHistory(), to: url)
+    }
+
+    func revisions(jobID: UUID) throws -> [DictationResultRevision] {
+        guard let browser else { throw JobPersistenceError.invalidData("Verlauf nicht verfügbar.") }
+        return try browser.revisions(jobID: jobID)
+    }
+
+    func activate(jobID: UUID, revisionID: UUID) throws {
+        guard let browser else { throw JobPersistenceError.invalidData("Verlauf nicht verfügbar.") }
+        try browser.activate(jobID: jobID, revisionID: revisionID)
+    }
+
+    func retentionImpact(history: HistoryRetentionPolicy, audio: AudioRetentionPolicy) throws -> RetentionImpact {
+        guard let browser else { throw JobPersistenceError.invalidData("Verlauf nicht verfügbar.") }
+        return try browser.retentionImpact(history: history, audio: audio, now: Date())
+    }
+
     func load(retentionPolicy: HistoryRetentionPolicy, now: Date) -> TranscriptHistoryLoadResult {
+        load(retentionPolicy: retentionPolicy, now: now, limit: Self.pageSize)
+    }
+
+    private func load(retentionPolicy: HistoryRetentionPolicy, now: Date, limit: Int) -> TranscriptHistoryLoadResult {
         var diagnostics: [String] = []
         var retainedLegacyEntries: [TranscriptHistoryEntry]?
 
@@ -47,7 +101,7 @@ actor TranscriptHistoryLoader {
             let savedEntries = try historyStore.load()
             retainedLegacyEntries = savedEntries
             let importedCount = try importLegacyHistory(savedEntries)
-            let persistentEntries = try loadPersistentHistory()
+            let persistentEntries = try savedEntries.isEmpty && browser != nil ? [] : loadPersistentHistory()
             let persistentIDs = Set(persistentEntries.map(\.id))
             let missingLegacyIDs = savedEntries
                 .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -58,11 +112,29 @@ actor TranscriptHistoryLoader {
             }
 
             try retireLegacyHistory()
+            if let browser {
+                var deleted = Set<UUID>()
+                if retentionPolicy != .forever {
+                    let impact = try browser.retentionImpact(history: retentionPolicy, audio: .forever, now: now)
+                    for id in impact.expiredJobs {
+                        do {
+                            try deletePersistentJob(id)
+                            deleted.insert(id)
+                        } catch {
+                            diagnostics.append("Diktat \(id) konnte nicht gelöscht werden: \(error.localizedDescription)")
+                        }
+                    }
+                }
+                let page = try browser.historyPage(limit: limit, offset: 0, search: "")
+                if importedCount > 0 { diagnostics.append("\(importedCount) Einträge dauerhaft übernommen.") }
+                diagnostics.append("History geladen: \(page.count)")
+                return TranscriptHistoryLoadResult(entries: page, diagnostics: diagnostics, deletedEntryIDs: deleted)
+            }
             let savedIDs = Set(savedEntries.map(\.id))
             let recoveredEntries = persistentEntries.filter { !savedIDs.contains($0.id) }
             let sortedEntries = Self.sortedNewestFirst(persistentEntries)
             var deletedEntryIDs: Set<UUID> = []
-            let retainedEntries = applyingRetentionAndLimit(
+            let retainedEntries = applyingRetention(
                 to: sortedEntries,
                 policy: retentionPolicy,
                 now: now,
@@ -110,7 +182,7 @@ actor TranscriptHistoryLoader {
     }
 
     func clear(now: Date) -> TranscriptHistoryLoadResult {
-        let loaded = load(retentionPolicy: .forever, now: now)
+        let loaded = load(retentionPolicy: .forever, now: now, limit: -1)
         var diagnostics = loaded.diagnostics
         var deletedEntryIDs = loaded.deletedEntryIDs
         var failedEntries: [TranscriptHistoryEntry] = []
@@ -134,7 +206,7 @@ actor TranscriptHistoryLoader {
         )
     }
 
-    private func applyingRetentionAndLimit(
+    private func applyingRetention(
         to entries: [TranscriptHistoryEntry],
         policy: HistoryRetentionPolicy,
         now: Date,
@@ -149,7 +221,7 @@ actor TranscriptHistoryLoader {
             retentionEligible = entries
         }
 
-        let selectedIDs = Set(retentionEligible.prefix(500).map(\.id))
+        let selectedIDs = Set(retentionEligible.map(\.id))
         let kept = entries.filter { selectedIDs.contains($0.id) }
         let candidates = entries.filter { !selectedIDs.contains($0.id) }
         guard !candidates.isEmpty else { return kept }

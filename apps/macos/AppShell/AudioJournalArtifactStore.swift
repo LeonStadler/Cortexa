@@ -206,6 +206,7 @@ final class AudioJournalArtifactStore: @unchecked Sendable {
             let failure = error as NSError
             if failure.domain == NSCocoaErrorDomain,
                (failure.code == CocoaError.fileNoSuchFile.rawValue || failure.code == CocoaError.fileReadNoSuchFile.rawValue) {
+                // Startup cleanup may already have removed this temporary artifact.
                 return
             }
             throw error

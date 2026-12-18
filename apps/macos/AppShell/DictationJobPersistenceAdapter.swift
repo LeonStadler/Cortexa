@@ -2,6 +2,7 @@ import AudioCore
 import Foundation
 
 final class DictationJobPersistenceAdapter: DictationJobPersistenceControlling {
+    let historyBrowser: (any HistoryBrowsing)?
     private let deleteOperation: @Sendable (UUID) throws -> Void
     private let markInterruptedOperation: @Sendable () throws -> [UUID]
     private let loadRecoverableOperation: @Sendable () throws -> [RecoverableDictationSummary]
@@ -12,6 +13,7 @@ final class DictationJobPersistenceAdapter: DictationJobPersistenceControlling {
     private let cleanupOrphanedAudioOperation: @Sendable () throws -> Int
 
     init(
+        historyBrowser: (any HistoryBrowsing)?,
         deleteHistoryJob: @escaping @Sendable (UUID) throws -> Void,
         markOrphanedJobsInterrupted: @escaping @Sendable () throws -> [UUID],
         loadRecoverableDictations: @escaping @Sendable () throws -> [RecoverableDictationSummary],
@@ -21,6 +23,7 @@ final class DictationJobPersistenceAdapter: DictationJobPersistenceControlling {
         cleanupPendingJobDeletions: @escaping @Sendable () throws -> [UUID],
         cleanupOrphanedAudioArtifacts: @escaping @Sendable () throws -> Int
     ) {
+        self.historyBrowser = historyBrowser
         self.deleteOperation = deleteHistoryJob
         self.markInterruptedOperation = markOrphanedJobsInterrupted
         self.loadRecoverableOperation = loadRecoverableDictations
@@ -103,7 +106,7 @@ enum DictationRuntimeFactory {
             audioJournalArtifactStore: audioJournalArtifactStore)
     }
 
-    static func make(storageRootDirectory: URL?) -> DictationRuntimeComposition {
+    @MainActor static func make(storageRootDirectory: URL?) -> DictationRuntimeComposition {
         let infrastructure = makeInfrastructure(storageRootDirectory: storageRootDirectory)
         let runtime = DictationRuntime(
             audioProcessingQueue: infrastructure.audioProcessingQueue,
@@ -133,6 +136,7 @@ enum DictationRuntimeFactory {
             releaseDeletion: { id in jobOperations.releaseDeletion(jobID: id) },
             publishDiagnostic: { [weak runtime] message in runtime?.reportJobMaintenanceDiagnostic(message) })
         return DictationJobPersistenceAdapter(
+            historyBrowser: jobStore as? any HistoryBrowsing,
             deleteHistoryJob: { id in
                 try maintenanceCoordinator.deleteHistoryJob(id: id)
             },

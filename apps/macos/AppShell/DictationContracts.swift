@@ -223,7 +223,26 @@ enum DictationPerformance: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum TextTargetPolicy: String, CaseIterable, Sendable {
+    case startOrFirst
+    case startOnly
+    case shortcut
+}
+
+struct TextTargetPreferences: Equatable, Sendable {
+    var live = TextTargetPolicy.startOrFirst
+    var finalize = TextTargetPolicy.startOrFirst
+    var resumeAfterFocusLoss = true
+
+    func policy(for mode: DictationMode) -> TextTargetPolicy {
+        mode == .streaming ? live : finalize
+    }
+}
+
 struct DictationStartOptions: Sendable {
+    // In-memory only. Neither AX handles nor field contents belong in a durable attempt.
+    var startTarget: LockedTextTarget?
+    var targetPreferences = TextTargetPreferences()
     let mode: DictationMode
     let language: DictationLanguage
     let translationOutput: TranslationOutputMode

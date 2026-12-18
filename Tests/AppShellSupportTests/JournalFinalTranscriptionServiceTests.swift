@@ -42,7 +42,7 @@ final class JournalFinalTranscriptionServiceTests: XCTestCase {
     }
 }
 
-private final class JournalFinalTranscriptionTestEngine: SpeechRecognitionEngine {
+private final class JournalFinalTranscriptionTestEngine: SpeechRecognitionEngine, @unchecked Sendable {
     var onFailure: ((Error) -> Void)?
     var onDiagnostic: ((String) -> Void)?
     var onPartial: ((PartialTranscript) -> Void)?

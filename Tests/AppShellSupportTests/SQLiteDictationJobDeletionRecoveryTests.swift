@@ -37,6 +37,112 @@ final class SQLiteDictationJobDeletionRecoveryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: journal.path))
     }
 
+    func testSQLiteCheckpointOnFullVolumePreservesLastCommittedOffset() async throws {
+        guard let path = ProcessInfo.processInfo.environment["CORTEXA_FULL_VOLUME_TEST_ROOT"] else {
+            throw XCTSkip("Requires an isolated, size-limited test volume.")
+        }
+        let root = URL(fileURLWithPath: path, isDirectory: true)
+        let size = try FileManager.default.attributesOfFileSystem(forPath: root.path)[.systemSize] as? NSNumber
+        guard path.hasPrefix("/private/tmp/cortexa-full-volume-"), !path.contains("/../"),
+              FileManager.default.fileExists(atPath: root.appendingPathComponent(".cortexa-test-volume").path),
+              let size, size.int64Value <= 64 * 1_024 * 1_024 else {
+            XCTFail("The full-volume test requires a marked temporary volume of at most 64 MiB.")
+            return
+        }
+        let databaseURL = root.appendingPathComponent("jobs.sqlite")
+        let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        let id = UUID(), attemptID = UUID(), now = Date()
+        let attempt = DictationProcessingAttempt(id: attemptID, jobID: id, pipeline: .finalize,
+            state: .running, configuration: makeConfigurationSnapshot(), createdAt: now, updatedAt: now,
+            checkpointStage: DictationProcessingCheckpointStage.audio.rawValue, checkpointOffset: 0,
+            failureMessage: nil)
+        try repository.createJobAndAttempt(job: DictationJob(id: id, createdAt: now, updatedAt: now,
+            state: .capturing, activeResultRevisionID: nil), attempt: attempt)
+        try repository.updateAudioCheckpoint(attemptID: attemptID, sampleOffset: 4_000, updatedAt: now)
+        let filler = root.appendingPathComponent("sqlite-filler.bin")
+        XCTAssertTrue(FileManager.default.createFile(atPath: filler.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: filler)
+        var full = false
+        for _ in 0..<128 {
+            do { try handle.write(contentsOf: Data(repeating: 0x5a, count: 1_048_576)) }
+            catch { full = true; break }
+        }
+        if full {
+            for blockSize in [65_536, 4_096, 512] {
+                for _ in 0..<512 {
+                    do { try handle.write(contentsOf: Data(repeating: 0x5a, count: blockSize)) }
+                    catch { break }
+                }
+            }
+        }
+        try? handle.close()
+        guard full else { XCTFail("The isolated volume did not fill within the safety limit."); return }
+        var lastCommitted: Int64 = 4_000
+        var failure: Error?
+        for offset in stride(from: Int64(8_000), through: 520_000, by: 4_000) {
+            do {
+                try repository.updateAudioCheckpoint(attemptID: attemptID, sampleOffset: offset, updatedAt: Date())
+                lastCommitted = offset
+            } catch { failure = error; break }
+        }
+        XCTAssertNotNil(failure, "A full volume must eventually reject a checkpoint.")
+        let audioDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: audioDirectory) }
+        let journal = audioDirectory.appendingPathComponent("journal.f32")
+        try Data(count: Int(lastCommitted) * MemoryLayout<Float>.size).write(to: journal)
+        let failedCheckpoint = expectation(description: "journal reports the SQLite checkpoint failure")
+        let writer = try PCMJournalWriter(fileURL: journal, confirmedSampleOffset: lastCommitted,
+            maximumPendingSamples: 4_000,
+            checkpointHandler: { checkpoint in
+                try repository.updateAudioCheckpoint(attemptID: attemptID,
+                    sampleOffset: checkpoint.sampleOffset, updatedAt: Date())
+            }, failureHandler: { error in
+                guard case .checkpointPersistenceFailed = error else {
+                    XCTFail("Expected a checkpoint failure, got \(error)")
+                    return
+                }
+                failedCheckpoint.fulfill()
+            })
+        try writer.enqueue(samples: [Float](repeating: 0.25, count: 4_000))
+        await fulfillment(of: [failedCheckpoint], timeout: 5)
+        do { try await writer.finish(); XCTFail("The failed checkpoint must be reported on finish.") } catch { }
+        XCTAssertEqual(try Data(contentsOf: journal).count, Int(lastCommitted + 4_000) * MemoryLayout<Float>.size)
+        try FileManager.default.removeItem(at: filler)
+        let reopened = try SQLiteDictationJobRepository(databaseURL: databaseURL)
+        XCTAssertEqual(try reopened.attempt(id: attemptID).checkpointOffset, lastCommitted)
+    }
+
+    func testPendingDeletionBatchKeepsBusyJobAndFinishesOthers() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let audioDirectory = AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root)
+        try FileManager.default.createDirectory(at: audioDirectory, withIntermediateDirectories: true)
+        let provider = SQLiteDictationJobRepositoryProvider(
+            databaseURL: AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root))
+        let repository = try provider.openRepository()
+        let artifacts = AudioJournalArtifactStore(directoryURL: audioDirectory)
+        let busy = UUID(), removable = UUID()
+        let timestamp = Date()
+        for id in [busy, removable] {
+            try repository.createJob(DictationJob(id: id, createdAt: timestamp, updatedAt: timestamp,
+                state: .completed, activeResultRevisionID: nil))
+            try repository.beginJobDeletion(id: id, updatedAt: timestamp)
+            try Data([1]).write(to: artifacts.audioJournalURL(jobID: id))
+        }
+        let reader = try artifacts.acquireAudioJournalReadLease(jobID: busy)
+        let store = SQLiteDictationJobMaintenanceStore(repositoryProvider: provider, audioArtifacts: artifacts,
+            historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root))
+        XCTAssertThrowsError(try store.cleanupPendingJobDeletions())
+        XCTAssertEqual(try repository.job(id: busy).state, .deleting)
+        XCTAssertTrue(try artifacts.containsJournal(jobID: busy))
+        XCTAssertThrowsError(try repository.job(id: removable))
+        XCTAssertFalse(try artifacts.containsJournal(jobID: removable))
+        reader.release()
+        XCTAssertEqual(try store.cleanupPendingJobDeletions(), [busy])
+        XCTAssertThrowsError(try repository.job(id: busy))
+    }
+
     func testProcessDeathDuringDeletionIsRecoveredIdempotently() throws {
         for boundary in ["after-marker", "after-audio-removal"] {
             let root = FileManager.default.temporaryDirectory
@@ -62,16 +168,27 @@ final class SQLiteDictationJobDeletionRecoveryTests: XCTestCase {
                 try Data([1, 2, 3, 4]).write(
                     to: audioDirectory.appendingPathComponent("\(jobID.uuidString).f32"))
             }
+            let targetWAV = audioDirectory.appendingPathComponent("\(targetJobID.uuidString)-\(UUID().uuidString).wav")
+            let unrelatedWAV = audioDirectory.appendingPathComponent("\(unrelatedJobID.uuidString)-\(UUID().uuidString).wav")
+            let foreignWAV = audioDirectory.appendingPathComponent("\(targetJobID.uuidString)-not-a-uuid.wav")
+            for url in [targetWAV, unrelatedWAV, foreignWAV] {
+                try Data([1, 2, 3, 4]).write(to: url)
+            }
 
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+            process.executableURL = try xctestExecutableURL()
             process.arguments = [
-                "xctest",
                 "-XCTest",
                 "AppShellSupportTests.SQLiteDictationJobDeletionRecoveryTests/testDeletionCrashChild",
                 Bundle(for: SQLiteDictationJobDeletionRecoveryTests.self).bundleURL.path
             ]
             var environment = ProcessInfo.processInfo.environment
+            let sanitizer = Bundle(for: SQLiteDictationJobDeletionRecoveryTests.self).bundleURL
+                .appendingPathComponent("Contents/Frameworks/libclang_rt.tsan_osx_dynamic.dylib")
+            if FileManager.default.fileExists(atPath: sanitizer.path) {
+                let existing = environment["DYLD_INSERT_LIBRARIES"].map { ":" + $0 } ?? ""
+                environment["DYLD_INSERT_LIBRARIES"] = sanitizer.path + existing
+            }
             environment["CORTEXA_TEST_DELETION_CRASH_ROOT"] = root.path
             environment["CORTEXA_TEST_DELETION_CRASH_JOB"] = targetJobID.uuidString
             environment["CORTEXA_TEST_DELETION_CRASH_BOUNDARY"] = boundary
@@ -113,10 +230,31 @@ final class SQLiteDictationJobDeletionRecoveryTests: XCTestCase {
             XCTAssertEqual(try store.cleanupPendingJobDeletions(), [targetJobID])
             XCTAssertThrowsError(try reopenedRepository.job(id: targetJobID))
             XCTAssertFalse(try artifacts.containsJournal(jobID: targetJobID))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: targetWAV.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: unrelatedWAV.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: foreignWAV.path))
             XCTAssertEqual(try reopenedRepository.job(id: unrelatedJobID).state, .completed)
             XCTAssertTrue(try artifacts.containsJournal(jobID: unrelatedJobID))
             XCTAssertEqual(try store.cleanupPendingJobDeletions(), [])
         }
+    }
+
+    private func xctestExecutableURL() throws -> URL {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        process.arguments = ["--find", "xctest"]
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0,
+              let path = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !path.isEmpty else {
+            throw NSError(domain: "CortexaTest", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "xctest executable could not be located."])
+        }
+        return URL(fileURLWithPath: path)
     }
 
     func testDiscardingActiveJobKeepsDeletionRetryableAfterAudioRemovalFailure() async throws {

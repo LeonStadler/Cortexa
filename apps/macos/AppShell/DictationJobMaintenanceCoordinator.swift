@@ -1,21 +1,21 @@
 import Foundation
 import JobPersistence
 
-final class DictationJobMaintenanceCoordinator {
+final class DictationJobMaintenanceCoordinator: Sendable {
     private let store: any DictationJobMaintenanceStoring
-    private let reserveAudioCleanup: () -> Bool
-    private let releaseAudioCleanup: () -> Void
-    private let reserveDeletion: (UUID) -> Bool
-    private let releaseDeletion: (UUID) -> Void
-    private let publishDiagnostic: (String) -> Void
+    private let reserveAudioCleanup: @Sendable () -> Bool
+    private let releaseAudioCleanup: @Sendable () -> Void
+    private let reserveDeletion: @Sendable (UUID) -> Bool
+    private let releaseDeletion: @Sendable (UUID) -> Void
+    private let publishDiagnostic: @Sendable (String) -> Void
 
     init(
         store: any DictationJobMaintenanceStoring,
-        reserveAudioCleanup: @escaping () -> Bool,
-        releaseAudioCleanup: @escaping () -> Void,
-        reserveDeletion: @escaping (UUID) -> Bool,
-        releaseDeletion: @escaping (UUID) -> Void,
-        publishDiagnostic: @escaping (String) -> Void
+        reserveAudioCleanup: @escaping @Sendable () -> Bool,
+        releaseAudioCleanup: @escaping @Sendable () -> Void,
+        reserveDeletion: @escaping @Sendable (UUID) -> Bool,
+        releaseDeletion: @escaping @Sendable (UUID) -> Void,
+        publishDiagnostic: @escaping @Sendable (String) -> Void
     ) {
         self.store = store
         self.reserveAudioCleanup = reserveAudioCleanup

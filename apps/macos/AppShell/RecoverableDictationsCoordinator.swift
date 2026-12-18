@@ -8,6 +8,10 @@ private actor RecoverableDictationsLoader {
         self.loadOperation = loadOperation
     }
 
+    func page(browser: any HistoryBrowsing, offset: Int) throws -> [RecoverableDictationSummary] {
+        try browser.recoveryPage(limit: TranscriptHistoryLoader.pageSize + 1, offset: offset)
+    }
+
     func load() throws -> [RecoverableDictationSummary] {
         try loadOperation()
     }
@@ -20,7 +24,7 @@ final class RecoverableDictationsCoordinator: ObservableObject {
     @Published private(set) var reprocessingDictationID: UUID?
 
     private let recoverableDictationsLoader: RecoverableDictationsLoader
-    private let reprocessDictation: (UUID) async throws -> Void
+    private let reprocessDictation: @MainActor @Sendable (UUID) async throws -> Void
     private let deleteDictation: (UUID) throws -> Void
     private let currentHistory: () -> [TranscriptHistoryEntry]
     private let reloadHistory: () async -> Void
@@ -30,7 +34,7 @@ final class RecoverableDictationsCoordinator: ObservableObject {
 
     init(
         loadRecoverableDictations: @escaping @Sendable () throws -> [RecoverableDictationSummary],
-        reprocessDictation: @escaping (UUID) async throws -> Void,
+        reprocessDictation: @escaping @MainActor @Sendable (UUID) async throws -> Void,
         deleteDictation: @escaping (UUID) throws -> Void,
         currentHistory: @escaping () -> [TranscriptHistoryEntry],
         reloadHistory: @escaping () async -> Void,
@@ -46,13 +50,34 @@ final class RecoverableDictationsCoordinator: ObservableObject {
         self.appendDiagnostic = appendDiagnostic
     }
 
+    @Published private(set) var hasMore = false
+    private var recoveryOffset = 0
+
+    func nextPage(browser: any HistoryBrowsing) async {
+        recoveryLoadGeneration &+= 1
+        let generation = recoveryLoadGeneration
+        do {
+            let entries = try await recoverableDictationsLoader.page(browser: browser, offset: recoveryOffset)
+            guard generation == recoveryLoadGeneration else { return }
+            hasMore = entries.count > TranscriptHistoryLoader.pageSize
+            let seen = Set(recoverableDictations.map(\.id))
+            recoverableDictations += entries.prefix(TranscriptHistoryLoader.pageSize).filter { !seen.contains($0.id) }
+            recoveryOffset += TranscriptHistoryLoader.pageSize
+        } catch {
+            guard generation == recoveryLoadGeneration else { return }
+            recoverableDictationsLoadError = error.localizedDescription
+        }
+    }
+
     func refresh() async {
         recoveryLoadGeneration &+= 1
         let requestedGeneration = recoveryLoadGeneration
         do {
             let entries = try await recoverableDictationsLoader.load()
             guard requestedGeneration == recoveryLoadGeneration else { return }
-            recoverableDictations = entries
+            hasMore = entries.count > TranscriptHistoryLoader.pageSize
+            recoveryOffset = TranscriptHistoryLoader.pageSize
+            recoverableDictations = Array(entries.prefix(TranscriptHistoryLoader.pageSize))
             recoverableDictationsLoadError = nil
         } catch {
             guard requestedGeneration == recoveryLoadGeneration else { return }
@@ -62,15 +87,24 @@ final class RecoverableDictationsCoordinator: ObservableObject {
         }
     }
 
+    func applyDeletion(_ ids: Set<UUID>) {
+        recoveryLoadGeneration &+= 1
+        recoverableDictations.removeAll { ids.contains($0.id) }
+    }
+
     func reprocess(_ jobID: UUID) {
-        guard reprocessingDictationID == nil else { return }
+        perform(jobID, operation: reprocessDictation)
+    }
+
+    func perform(_ jobID: UUID, operation: @escaping @MainActor @Sendable (UUID) async throws -> Void) {
+        guard !AppUninstaller.isBusy, reprocessingDictationID == nil else { return }
         recoveryLoadGeneration &+= 1
         reprocessingDictationID = jobID
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.reprocessingDictationID = nil }
             do {
-                try await self.reprocessDictation(jobID)
+                try await operation(jobID)
                 await self.refresh()
                 await self.reloadHistory()
             } catch is CancellationError {

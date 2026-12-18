@@ -86,6 +86,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     private let maintenanceStore: any DictationJobMaintenanceStoring
     let audioJournalArtifactStore: any AudioJournalArtifactAccessing
     private var activeJobValue: ActiveJob?
+    private var startInProgress = false
     private let audioJournalRecordingStore: PCMJournalRecordingStore
 
     init(
@@ -131,7 +132,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
 
     func loadReprocessingSnapshot(
         jobID: UUID
-    ) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?, boundResult: DictationResultRevision?) {
+    ) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?, activeAttempt: DictationProcessingAttempt?, boundResult: DictationResultRevision?) {
         let repository = try openRepository()
         let job = try repository.job(id: jobID)
         guard job.state != .deleting else {
@@ -144,8 +145,9 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         }
         let revisions = try repository.resultRevisions(jobID: jobID)
         let activeResult = revisions.first(where: \.isActive)
+        let activeAttempt = activeResult.flatMap { result in attempts.first { $0.id == result.attemptID } }
         let boundResult = revisions.first { $0.id == sourceAttempt.sourceResultRevisionID }
-        return (job, sourceAttempt, activeResult, boundResult)
+        return (job, sourceAttempt, activeResult, activeAttempt, boundResult)
     }
 
     func beginReprocessingAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws {
@@ -198,7 +200,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
     }
 
     var hasActiveJobOrJournal: Bool {
-        withLock { activeJobValue != nil } || audioJournalRecordingStore.hasOpenJournal
+        withLock { activeJobValue != nil || startInProgress } || audioJournalRecordingStore.hasOpenJournal
     }
 
     var isAudioJournalOpen: Bool {
@@ -211,6 +213,15 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         sessionID: UUID,
         onFailure: @escaping AudioJournalFailureHandler
     ) throws -> UUID {
+        let accepted = withLock { () -> Bool in
+            guard activeJobValue == nil, !startInProgress else { return false }
+            startInProgress = true
+            return true
+        }
+        guard accepted else {
+            throw JobPersistenceError.invalidData("Ein Diktatjob wird bereits gestartet oder verarbeitet.")
+        }
+        defer { withLock { startInProgress = false } }
         let repository = try openRepository()
         try audioJournalArtifactStore.ensureDirectory()
 
@@ -412,7 +423,7 @@ final class DurableDictationJobCoordinator: @unchecked Sendable {
         try await audioJournalRecordingStore.finish()
     }
 
-    func finishAndClearSession(sessionID: UUID, onError: @escaping (Error) -> Void) {
+    func finishAndClearSession(sessionID: UUID, onError: @escaping @Sendable (Error) -> Void) {
         audioJournalRecordingStore.finishAndClearSession(
             sessionID: sessionID,
             onError: onError,

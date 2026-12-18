@@ -3,7 +3,7 @@ import Foundation
 
 /// Owns the live PCM writer, its bounded enqueue buffer, and asynchronous finish lifecycle.
 final class PCMJournalRecordingStore: @unchecked Sendable {
-    typealias FailureHandler = (Error, UUID, UUID) -> Void
+    typealias FailureHandler = @Sendable (Error, UUID, UUID) -> Void
 
     private let lock = NSLock()
     private let audioProcessingQueue: AudioProcessingQueue
@@ -32,7 +32,7 @@ final class PCMJournalRecordingStore: @unchecked Sendable {
         attemptID: UUID,
         sessionID: UUID,
         journalURL: URL,
-        checkpointHandler: @escaping (Int64) throws -> Void,
+        checkpointHandler: @escaping @Sendable (Int64) throws -> Void,
         failureHandler: @escaping FailureHandler,
         writerLease: AudioJournalWriteLease?
     ) throws {
@@ -139,8 +139,8 @@ final class PCMJournalRecordingStore: @unchecked Sendable {
 
     func finishAndClearSession(
         sessionID: UUID,
-        onError: @escaping (Error) -> Void,
-        onSessionCleared: @escaping () -> Void
+        onError: @escaping @Sendable (Error) -> Void,
+        onSessionCleared: @escaping @Sendable () -> Void
     ) {
         withLock {
             guard activeSessionID == sessionID, sessionFinishTask == nil else { return }

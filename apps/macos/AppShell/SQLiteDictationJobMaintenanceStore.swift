@@ -4,7 +4,7 @@ import JobPersistence
 import SnippetCore
 
 /// Owns startup recovery, history projection, retention, and deletion maintenance.
-final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, @unchecked Sendable {
+final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, HistoryBrowsing, @unchecked Sendable {
     private let lock = NSLock()
     private let repositoryProvider: any DictationJobRepositoryProviding
     private let audioArtifacts: any AudioJournalArtifactAccessing
@@ -98,15 +98,25 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
     }
 
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary] {
+        try recoveryPage(limit: -1, offset: 0)
+    }
+
+    func recoveryPage(limit: Int, offset: Int) throws -> [RecoverableDictationSummary] {
         let repository = try repositoryProvider.openRepository()
-        let activeHistoryJobIDs = try repository.activeHistoryJobIDs()
         var modelAvailabilityByIdentity: [ModelAvailabilityIdentity: ModelArtifactAvailability] = [:]
-        return try repository.listRecoveryJobs().compactMap { job in
+        // Visibility depends on files as well as SQL state. Scan in bounded batches
+        // and apply the requested offset to visible summaries. Later pages rescan
+        // preceding rows, so work grows with the offset and hidden rows.
+        let batchSize = 100
+        var databaseOffset = 0
+        var visible: [RecoverableDictationSummary] = []
+        var skipped = 0
+        while limit < 0 || visible.count < limit {
+            let rows = try repository.recoveryAttempts(limit: batchSize, offset: databaseOffset)
+            let summaries: [RecoverableDictationSummary] = try rows.compactMap { job, attempt in
             let hasAudioJournal = try audioArtifacts.containsJournal(jobID: job.id)
-            let hasActiveResult = activeHistoryJobIDs.contains(job.id)
+            let hasActiveResult = job.activeResultRevisionID != nil
             guard job.state != .completed || hasAudioJournal || hasActiveResult else { return nil }
-            let attempts = try repository.listAttempts(jobID: job.id)
-            guard let attempt = attempts.max(by: { $0.updatedAt < $1.updatedAt }) else { return nil }
             let hasActiveTranscript = attempt.configuration.pipelineVersion > 0 && hasActiveResult
             let canResumeTextProcessing = attempt.checkpointStage == DictationProcessingCheckpointStage.asrComplete.rawValue
                 && attempt.asrTranscript?.isEmpty == false
@@ -153,7 +163,18 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
                 canReprocessText: hasActiveTranscript,
                 audioReprocessingUnavailableReason: audioReprocessingUnavailableReason,
                 failureMessage: attempt.failureMessage)
+            }
+            for summary in summaries {
+                if skipped < offset {
+                    skipped += 1
+                } else if limit < 0 || visible.count < limit {
+                    visible.append(summary)
+                }
+            }
+            if rows.count < batchSize { break }
+            databaseOffset += rows.count
         }
+        return visible
     }
 
     private func speechModelAvailability(
@@ -197,7 +218,35 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
     }
 
     func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] {
-        try repositoryProvider.openRepository().listActiveHistoryResults().map { result in
+        try historyPage(limit: -1, offset: 0, search: "")
+    }
+
+    func revisions(jobID: UUID) throws -> [DictationResultRevision] {
+        try repositoryProvider.openRepository().resultRevisions(jobID: jobID)
+    }
+
+    func activate(jobID: UUID, revisionID: UUID) throws {
+        try repositoryProvider.openRepository().activateResultRevision(jobID: jobID, revisionID: revisionID)
+    }
+
+    func retentionImpact(history: HistoryRetentionPolicy, audio: AudioRetentionPolicy, now: Date) throws -> RetentionImpact {
+        let cutoff = history.retainedDays.flatMap { Calendar.current.date(byAdding: .day, value: -$0, to: now) }
+        var expiredJobs = Set<UUID>()
+        var expiredAudio = 0
+        for candidate in try repositoryProvider.openRepository().listCompletedAudioRetentionCandidates() {
+            guard let date = candidate.firstCompletedAt else { continue }
+            if let cutoff, date < cutoff {
+                expiredJobs.insert(candidate.jobID)
+            } else if !audio.retainsAudio(completedAt: date, now: now),
+                      try audioArtifacts.containsJournal(jobID: candidate.jobID) {
+                expiredAudio += 1
+            }
+        }
+        return RetentionImpact(expiredJobs: expiredJobs, additionalAudioCount: expiredAudio)
+    }
+
+    func historyPage(limit: Int, offset: Int, search: String) throws -> [TranscriptHistoryEntry] {
+        try repositoryProvider.openRepository().historyPage(limit: limit, offset: offset, search: search).map { result in
             TranscriptHistoryEntry(
                 id: result.jobID,
                 createdAt: result.createdAt,

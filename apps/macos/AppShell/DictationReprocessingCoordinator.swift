@@ -1,6 +1,7 @@
 import AIProcessingCore
 import ASRCore
 import AudioCore
+import CapabilityCore
 import DictationOrchestrationCore
 import Foundation
 import JobPersistence
@@ -17,6 +18,8 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
     private let lock = NSLock()
     private let jobStore: any DictationReprocessingJobStoring
     private let audioArtifacts: any AudioJournalArtifactAccessing
+    private let modelLocator: SpeechModelArtifactLocator
+    private let aiServiceProvider: AIServiceProvider
     private let audioTranscriber: DictationReprocessingAudioTranscribing
     private let textStage: DictationReprocessingTextStage
     private let publishFinalTranscript: FinalTranscriptPublisher
@@ -40,6 +43,8 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
     ) {
         self.jobStore = jobStore
         self.audioArtifacts = audioArtifacts
+        self.modelLocator = speechModelArtifactLocator
+        self.aiServiceProvider = aiServiceProvider
         self.audioTranscriber = DictationReprocessingAudioTranscriber(
             speechModelArtifactLocator: speechModelArtifactLocator,
             operation: audioTranscriptionOperation)
@@ -71,7 +76,12 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
     }
 
     func start(jobID: UUID) -> Task<Void, Error>? {
-        withLock {
+        start(ReprocessingRequest(jobID: jobID, intent: .resume))
+    }
+
+    func start(_ request: ReprocessingRequest) -> Task<Void, Error>? {
+        let jobID = request.jobID
+        return withLock {
             guard activeTaskValue == nil else { return nil }
             activeJobIDValue = jobID
             let task = Task { [self] in
@@ -81,7 +91,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                     try Task.checkCancellation()
                     return
                 }
-                try await performReprocessing(jobID: jobID)
+                try await performReprocessing(request)
             }
             activeTaskValue = task
             return task
@@ -105,7 +115,8 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         }
     }
 
-    private func performReprocessing(jobID: UUID) async throws {
+    private func performReprocessing(_ request: ReprocessingRequest) async throws {
+        let jobID = request.jobID
         try Task.checkCancellation()
         let snapshot = try jobStore.loadReprocessingSnapshot(jobID: jobID)
         let job = snapshot.job
@@ -114,31 +125,53 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         let temporaryWAVURL = audioArtifacts.temporaryFinalizationWAVURL(jobID: jobID)
         var createdTemporaryWAV = false
         defer {
-            if createdTemporaryWAV { do {
-                try audioArtifacts.removeTemporaryFinalizationWAV(at: temporaryWAVURL)
-            } catch {
-                publishDiagnostic(
-                    "Temporäre Reprocessing-Datei konnte nicht entfernt werden: \(error.localizedDescription)")
-            } }
+            if createdTemporaryWAV {
+                do {
+                    try audioArtifacts.removeTemporaryFinalizationWAV(at: temporaryWAVURL)
+                } catch {
+                    publishDiagnostic(
+                        "Temporäre Reprocessing-Datei konnte nicht entfernt werden: \(error.localizedDescription)")
+                }
+            }
         }
 
         let activeTranscript = snapshot.activeResult
-        let boundResult: DictationResultRevision?
-        if sourceAttempt.sourceResultRevisionID != nil {
-            guard let result = snapshot.boundResult else {
-                throw JobPersistenceError.invalidData("Die gebundene Quellrevision wurde gelöscht.")
+        let configuration: DictationConfigurationSnapshot
+        let savedASRTranscript: String?
+        let activeText: String?
+        let needsAudio: Bool
+        switch request.intent {
+        case .resume:
+            configuration = sourceAttempt.configuration
+            if sourceAttempt.sourceResultRevisionID != nil {
+                guard snapshot.boundResult != nil else {
+                    throw JobPersistenceError.invalidData("Die gebundene Quellrevision wurde gelöscht.")
+                }
+                savedASRTranscript = nil
+                activeText = snapshot.boundResult?.transcript
+                needsAudio = false
+                break
             }
-            boundResult = result
-        } else {
-            boundResult = nil
+            savedASRTranscript = sourceAttempt.checkpointStage == DictationProcessingCheckpointStage.asrComplete.rawValue
+                ? sourceAttempt.asrTranscript : nil
+            activeText = activeTranscript?.transcript
+            needsAudio = savedASRTranscript?.isEmpty != false
+        case .retranscribe(let options):
+            configuration = try audioSnapshot(options)
+            savedASRTranscript = nil
+            activeText = nil
+            needsAudio = true
+        case .processText(let options):
+            guard activeTranscript != nil, let activeAttempt = snapshot.activeAttempt else {
+                throw JobPersistenceError.invalidData("Für die aktive Ergebnisversion fehlt der ursprüngliche Verarbeitungsversuch.")
+            }
+            configuration = try textSnapshot(options, original: activeAttempt.configuration)
+            savedASRTranscript = nil
+            activeText = activeTranscript?.transcript
+            needsAudio = false
         }
-        let savedASRTranscript = sourceAttempt.checkpointStage == DictationProcessingCheckpointStage.asrComplete.rawValue
-            ? sourceAttempt.asrTranscript
-            : nil
-        let canResumeTextProcessing = boundResult != nil || savedASRTranscript?.isEmpty == false
-        let audioJournalReadLease = canResumeTextProcessing
-            ? nil
-            : try audioArtifacts.acquireAudioJournalReadLease(jobID: jobID)
+        let audioJournalReadLease = needsAudio
+            ? try audioArtifacts.acquireAudioJournalReadLease(jobID: jobID) : nil
         defer { audioJournalReadLease?.release() }
         try Task.checkCancellation()
         let hasConfirmedAudio: Bool
@@ -152,15 +185,21 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         if !hasConfirmedAudio { audioJournalReadLease?.release() }
         let source: DictationReprocessingSource
         do {
-            if let boundResult {
-                source = .activeResult(transcript: boundResult.transcript)
+            let usesTextSource: Bool
+            switch request.intent {
+            case .processText: usesTextSource = true
+            case .resume: usesTextSource = sourceAttempt.sourceResultRevisionID != nil
+            case .retranscribe: usesTextSource = false
+            }
+            if usesTextSource, let activeText {
+                source = .activeResult(transcript: activeText)
             } else {
                 source = try DictationReprocessingSourcePolicy().select(
-                    savedASRTranscript: savedASRTranscript,
-                    hasConfirmedAudio: hasConfirmedAudio,
-                    hasCompatibleASRConfiguration: sourceAttempt.configuration.hasCompleteReprocessingOptions,
-                    activeResultTranscript: activeTranscript?.transcript,
-                    pipelineVersion: sourceAttempt.configuration.pipelineVersion)
+                savedASRTranscript: savedASRTranscript,
+                hasConfirmedAudio: hasConfirmedAudio,
+                hasCompatibleASRConfiguration: configuration.hasCompleteReprocessingOptions,
+                activeResultTranscript: activeText,
+                    pipelineVersion: configuration.pipelineVersion)
             }
         } catch DictationReprocessingSourceSelectionError.confirmedAudioHasNoCompatibleASRConfiguration {
             throw JobPersistenceError.invalidData(
@@ -171,26 +210,29 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         }
 
         let startedAt = Date()
-        let attempt = DictationProcessingAttempt(
+        var attempt = DictationProcessingAttempt(
             id: UUID(),
             jobID: jobID,
             pipeline: .reprocess,
             state: .running,
-            configuration: sourceAttempt.configuration,
+            configuration: configuration,
             createdAt: startedAt,
             updatedAt: startedAt,
             checkpointStage: reprocessingCheckpointStage(for: source),
             checkpointOffset: sourceAttempt.checkpointOffset,
             failureMessage: nil)
-        var checkpointedAttempt = attempt
-        if case .activeResult = source {
-            checkpointedAttempt.sourceResultRevisionID = boundResult?.id ?? activeTranscript?.id
-        }
         if case .savedASRCheckpoint(let transcript) = source {
-            checkpointedAttempt.asrTranscript = transcript
-            checkpointedAttempt.recognizedLanguageCode = sourceAttempt.recognizedLanguageCode
+            attempt.asrTranscript = transcript
+            attempt.recognizedLanguageCode = sourceAttempt.recognizedLanguageCode
         }
-        try jobStore.beginReprocessingAttempt(checkpointedAttempt, updatedAt: startedAt)
+        if case .activeResult = source {
+            if case .processText = request.intent {
+                attempt.sourceResultRevisionID = activeTranscript?.id
+            } else {
+                attempt.sourceResultRevisionID = sourceAttempt.sourceResultRevisionID ?? activeTranscript?.id
+            }
+        }
+        try jobStore.beginReprocessingAttempt(attempt, updatedAt: startedAt)
 
         do {
             try Task.checkCancellation()
@@ -207,32 +249,32 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                     sampleCount: sourceAttempt.checkpointOffset,
                     destinationURL: temporaryWAVURL,
                     audioConfiguration: AudioProcessingConfiguration(
-                        inputLevelCompensationEnabled: sourceAttempt.configuration.audioProcessing.inputLevelCompensationEnabled,
-                        silenceRemovalEnabled: sourceAttempt.configuration.audioProcessing.silenceRemovalEnabled,
-                        dynamicNormalizationEnabled: sourceAttempt.configuration.audioProcessing.dynamicNormalizationEnabled,
-                        noiseSuppressionLevel: sourceAttempt.configuration.audioProcessing.noiseSuppressionLevel),
+                        inputLevelCompensationEnabled: configuration.audioProcessing.inputLevelCompensationEnabled,
+                        silenceRemovalEnabled: configuration.audioProcessing.silenceRemovalEnabled,
+                        dynamicNormalizationEnabled: configuration.audioProcessing.dynamicNormalizationEnabled,
+                        noiseSuppressionLevel: configuration.audioProcessing.noiseSuppressionLevel),
                     encoding: .float32)
                 audioJournalReadLease?.release()
                 try Task.checkCancellation()
                 coreSource = .confirmedAudio(
                     url: temporaryWAVURL,
-                    fallbackLanguageCode: sourceAttempt.configuration.languageCode)
+                    fallbackLanguageCode: configuration.languageCode)
             case .activeResult(let activeResultTranscript):
                 coreSource = .activeResult(
                     text: activeResultTranscript,
-                    languageCode: sourceAttempt.configuration.languageCode)
+                    languageCode: configuration.languageCode)
             }
             audioJournalReadLease?.release()
             let runner = DictationReprocessingAttemptRunner(
                 audioTranscriber: AppShellReprocessingAudioAdapter(
                     transcriber: audioTranscriber,
-                    configuration: sourceAttempt.configuration),
+                    configuration: configuration),
                 checkpointStore: AppShellReprocessingCheckpointAdapter(
                     jobStore: jobStore,
                     attemptID: attempt.id),
                 textStage: AppShellReprocessingTextAdapter(
                     textStage: textStage,
-                    configuration: sourceAttempt.configuration))
+                    configuration: configuration))
             let processed = try await runner.run(source: coreSource)
             let transcript = processed.transcript
             guard !transcript.isEmpty else {
@@ -247,18 +289,22 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             jobStore.applyAudioRetention(jobID: jobID) { [publishDiagnostic] error in
                 publishDiagnostic("Verarbeitetes Audio konnte nicht entfernt werden: \(error.localizedDescription)")
             }
-            publishFinalTranscript(
-                FinalTranscriptEvent(
-                    text: transcript,
-                    languageCode: processed.languageCode ?? sourceAttempt.configuration.languageCode,
-                    mode: sourceAttempt.pipeline == .live ? .streaming : .finalize,
-                    deliveryOutcome: .historyOnlyNoTarget,
-                    jobID: jobID))
+            if activeTranscript == nil {
+                publishFinalTranscript(
+                    FinalTranscriptEvent(
+                        text: transcript,
+                        languageCode: processed.languageCode ?? configuration.languageCode,
+                        mode: sourceAttempt.pipeline == .live ? .streaming : .finalize,
+                        deliveryOutcome: .historyOnlyNoTarget,
+                        jobID: jobID))
+            } else {
+                publishDiagnostic("Neue Version im Verlauf gespeichert. Die aktive Version bleibt unverändert.")
+            }
             publishProcessingOutcome(
                 processed.aiUnavailableReason.map {
                     .failedFallback(
                         text: processed.transcript,
-                        modelID: sourceAttempt.configuration.aiModelID,
+                        modelID: configuration.aiModelID,
                         reason: $0)
                 } ?? processed.outcome)
         } catch {
@@ -276,6 +322,42 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             if wasCancelled { throw CancellationError() }
             throw error
         }
+    }
+
+    private func audioSnapshot(_ options: DictationStartOptions) throws -> DictationConfigurationSnapshot {
+        guard let descriptor = LocalVoiceModelCatalog.model(id: options.selectedVoiceModelID, includeParakeet: true),
+              let fileName = descriptor.localFileName else { throw ASREngineError.modelNotLoaded }
+        let modelURL = try modelLocator.resolveInstalledArtifact(for: descriptor)
+        guard FileManager.default.fileExists(atPath: modelURL.path) else { throw ASREngineError.modelNotLoaded }
+        let resolved = SpeechRuntimeConfigurationResolver(capabilityProfiler: CapabilityProfiler()).configure(
+            selection: SpeechRuntimeModelSelection(modelDescriptor: descriptor, modelFileName: fileName),
+            options: options, runtimeMode: .finalize,
+            policy: descriptor.runtime == .whisperCpp ? .whisperCLI : .managed)
+        return try DictationConfigurationSnapshotFactory().make(from: DictationConfigurationSnapshotInput(
+            selectedVoiceProviderID: options.selectedVoiceProviderID, selectedVoiceModelID: options.selectedVoiceModelID,
+            voiceModel: descriptor, modelRevision: modelLocator.installedRevision(for: descriptor),
+            languageCode: options.language.rawValue, asrConfig: resolved.asrConfiguration,
+            audioProcessing: options.audioProcessing, snippetRules: options.snippetRules,
+            dictionaryTerms: options.dictionaryTerms, aiProcessing: options.aiProcessing,
+            aiModel: aiServiceProvider().catalog().model(id: options.aiProcessing.selectedModelID),
+            asrPrompt: options.asrInitialPrompt))
+    }
+
+    /// The text-only action never resolves an audio artifact or changes the original ASR provenance.
+    private func textSnapshot(
+        _ options: DictationStartOptions, original: DictationConfigurationSnapshot
+    ) throws -> DictationConfigurationSnapshot {
+        let factory = DictationConfigurationSnapshotFactory()
+        let aiModel = try aiServiceProvider().catalog().model(id: options.aiProcessing.selectedModelID)
+        return DictationConfigurationSnapshot(
+            snapshotSchemaVersion: original.snapshotSchemaVersion, pipelineVersion: 1,
+            modelProviderID: original.modelProviderID, modelID: original.modelID,
+            modelRevision: original.modelRevision, languageCode: original.languageCode,
+            translationEnabled: original.translationEnabled, preprocessingVersion: original.preprocessingVersion,
+            audioProcessing: original.audioProcessing, asrOptions: original.asrOptions,
+            aiProviderID: aiModel?.providerID, aiModelID: aiModel?.id,
+            snippetRules: factory.snippets(options.snippetRules), dictionaryTerms: options.dictionaryTerms,
+            aiOptions: factory.aiSettings(options.aiProcessing), asrPrompt: original.asrPrompt)
     }
 
     private func reprocessingCheckpointStage(for source: DictationReprocessingSource) -> String {

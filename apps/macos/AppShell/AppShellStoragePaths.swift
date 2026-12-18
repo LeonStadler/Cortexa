@@ -68,7 +68,7 @@ enum AppShellStoragePaths {
         rootDirectory: URL? = nil
     ) -> URL {
         appSupportDirectory(fileManager: fileManager, rootDirectory: rootDirectory)
-            .appendingPathComponent("audit.log", isDirectory: false)
+            .appendingPathComponent("audit-v2.log", isDirectory: false)
     }
 
     static func debugLogStorageURL(
@@ -76,7 +76,7 @@ enum AppShellStoragePaths {
         rootDirectory: URL? = nil
     ) -> URL {
         appSupportDirectory(fileManager: fileManager, rootDirectory: rootDirectory)
-            .appendingPathComponent("debug.log", isDirectory: false)
+            .appendingPathComponent("debug-v2.log", isDirectory: false)
     }
 
 }

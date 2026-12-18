@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import JobPersistence
 import XCTest
 @testable import AppShellSupport
 
@@ -184,6 +185,19 @@ final class RecoverableDictationsCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.recoverableDictations.map(\.id), [jobID])
     }
 
+    func testStalePageFailureDoesNotOverrideDeletion() async {
+        let pause = RecoveryLoadPause()
+        let coordinator = makeCoordinator(
+            load: { [] }, reprocess: { _ in }, delete: { _ in },
+            currentHistory: { [] }, reloadHistory: {}, copy: { _ in }, appendDiagnostic: { _ in })
+        let page = Task { await coordinator.nextPage(browser: FailingRecoveryBrowser(pause: pause)) }
+        await pause.waitUntilStarted()
+        coordinator.applyDeletion([UUID()])
+        pause.release()
+        await page.value
+        XCTAssertNil(coordinator.recoverableDictationsLoadError)
+    }
+
     func testStaleRefreshCannotRestoreJobDiscardedWhileLoading() async {
         let jobID = UUID()
         let pause = RecoveryLoadPause()
@@ -211,7 +225,7 @@ final class RecoverableDictationsCoordinatorTests: XCTestCase {
 
     private func makeCoordinator(
         load: @escaping @Sendable () throws -> [RecoverableDictationSummary],
-        reprocess: @escaping (UUID) async throws -> Void,
+        reprocess: @escaping @MainActor @Sendable (UUID) async throws -> Void,
         delete: @escaping (UUID) throws -> Void,
         currentHistory: @escaping () -> [TranscriptHistoryEntry],
         reloadHistory: @escaping () -> Void,
@@ -253,6 +267,20 @@ final class RecoverableDictationsCoordinatorTests: XCTestCase {
             canReprocessText: false,
             audioReprocessingUnavailableReason: nil,
             failureMessage: nil)
+    }
+}
+
+private struct FailingRecoveryBrowser: HistoryBrowsing {
+    let pause: RecoveryLoadPause
+    func historyPage(limit: Int, offset: Int, search: String) throws -> [TranscriptHistoryEntry] { [] }
+    func recoveryPage(limit: Int, offset: Int) throws -> [RecoverableDictationSummary] {
+        pause.waitUntilReleased()
+        throw RecoveryTestError.loadFailed
+    }
+    func revisions(jobID: UUID) throws -> [DictationResultRevision] { [] }
+    func activate(jobID: UUID, revisionID: UUID) throws {}
+    func retentionImpact(history: HistoryRetentionPolicy, audio: AudioRetentionPolicy, now: Date) throws -> RetentionImpact {
+        RetentionImpact(expiredJobs: [], additionalAudioCount: 0)
     }
 }
 
