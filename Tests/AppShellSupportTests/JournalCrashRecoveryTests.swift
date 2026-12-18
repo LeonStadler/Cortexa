@@ -131,7 +131,8 @@ final class JournalCrashRecoveryTests: XCTestCase {
         await fulfillment(of: [recoveredTranscript], timeout: 2)
         let revisions = try repository.resultRevisions(jobID: jobID)
         XCTAssertEqual(revisions.count, 2)
-        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "processed text")
+        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "saved text")
+        XCTAssertEqual(revisions.last?.transcript, "processed text")
         XCTAssertEqual(try repository.job(id: jobID).state, .completed)
     }
 
@@ -207,9 +208,10 @@ final class JournalCrashRecoveryTests: XCTestCase {
 
         let revisions = try repository.resultRevisions(jobID: jobID)
         XCTAssertEqual(revisions.count, 2)
-        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "Checkpoint recognition result")
+        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "Older saved result")
+        XCTAssertEqual(revisions.last?.transcript, "Checkpoint recognition result")
         let completedAttempt = try repository.attempt(id: checkpointAttempt.id)
-        XCTAssertNil(completedAttempt.asrTranscript)
+        XCTAssertEqual(completedAttempt.asrTranscript, "Checkpoint recognition result")
         let resumeAttempt = try XCTUnwrap(repository.listAttempts(jobID: jobID).max(by: { $0.createdAt < $1.createdAt }))
         XCTAssertNil(resumeAttempt.asrTranscript)
         XCTAssertEqual(resumeAttempt.state, .succeeded)
@@ -380,8 +382,8 @@ final class JournalCrashRecoveryTests: XCTestCase {
 
             let revisions = try repository.resultRevisions(jobID: jobID)
             XCTAssertEqual(revisions.count, 2)
-            XCTAssertEqual(revisions.first(where: { !$0.isActive })?.transcript, "saved result")
-            XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, recoveredTranscript)
+            XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "saved result")
+            XCTAssertEqual(revisions.last?.transcript, recoveredTranscript)
             XCTAssertEqual(try repository.job(id: jobID).state, .completed)
         }
     }

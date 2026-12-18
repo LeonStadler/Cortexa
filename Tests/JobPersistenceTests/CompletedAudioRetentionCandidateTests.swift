@@ -64,13 +64,14 @@ final class CompletedAudioRetentionCandidateTests: XCTestCase {
             attemptID: attempt.id,
             transcript: "active result",
             createdAt: Date(timeIntervalSince1970: 1_700_000_020))
-        try setJobActiveRevision(staleRevision.id, jobID: job.id, databaseURL: databaseURL)
+        try setJobActiveRevision(activeRevision.id, jobID: job.id, databaseURL: databaseURL)
 
         let candidate = try XCTUnwrap(repository.listCompletedAudioRetentionCandidates().first)
 
         XCTAssertEqual(candidate.jobID, job.id)
         XCTAssertNil(candidate.firstCompletedAt)
-        XCTAssertTrue(activeRevision.isActive)
+        XCTAssertTrue(staleRevision.isActive)
+        XCTAssertFalse(activeRevision.isActive)
     }
 
     private func setJobActiveRevision(_ revisionID: UUID, jobID: UUID, databaseURL: URL) throws {

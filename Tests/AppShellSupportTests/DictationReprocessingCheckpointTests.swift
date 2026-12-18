@@ -455,9 +455,11 @@ final class DictationReprocessingCheckpointTests: XCTestCase {
         XCTAssertEqual(tracker.publishedTranscript, "recognized once")
         let revisions = try repository.resultRevisions(jobID: jobID)
         XCTAssertEqual(revisions.count, 2)
-        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "recognized once")
+        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "previous result")
+        XCTAssertEqual(revisions.last?.transcript, "recognized once")
         let completedAttempts = try repository.listAttempts(jobID: jobID)
-        XCTAssertTrue(completedAttempts.allSatisfy { $0.asrTranscript == nil })
+        XCTAssertEqual(completedAttempts.first(where: { $0.id == interruptedAttempt.id })?.asrTranscript, "recognized once")
+        XCTAssertNil(completedAttempts.first(where: { $0.id == revisions.last?.attemptID })?.asrTranscript)
     }
 
     func testSuccessfulAudioReprocessingAppliesImmediateRetentionAfterReleasingReadLease() async throws {

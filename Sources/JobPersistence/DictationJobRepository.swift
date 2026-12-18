@@ -756,15 +756,38 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 let version = Int(sqlite3_column_int64(versionStatement, 0))
                 sqlite3_finalize(versionStatement)
 
-                let deactivateStatement = try prepare(
-                    "UPDATE result_revisions SET is_active = 0 WHERE job_id = ? AND is_active = 1"
-                )
-                defer { sqlite3_finalize(deactivateStatement) }
-                try bind(jobID.uuidString, at: 1, to: deactivateStatement, operation: "deactivate prior result")
-                try stepDone(deactivateStatement, operation: "deactivate prior result")
+                let job = try readJob(id: jobID)
+                let activeStatement = try prepare("SELECT id FROM result_revisions WHERE job_id = ? AND is_active = 1")
+                defer { sqlite3_finalize(activeStatement) }
+                try bind(jobID.uuidString, at: 1, to: activeStatement, operation: "verify active result")
+                let activeStep = sqlite3_step(activeStatement)
+                guard activeStep == SQLITE_ROW || activeStep == SQLITE_DONE else {
+                    throw databaseError("verify active result")
+                }
+                if version == 1 {
+                    guard job.activeResultRevisionID == nil, activeStep == SQLITE_DONE else {
+                        throw JobPersistenceError.invalidData("Die aktive Ergebnisreferenz ist inkonsistent.")
+                    }
+                } else {
+                    guard activeStep == SQLITE_ROW,
+                          let activeID = uuid(activeStatement, column: 0),
+                          activeID == job.activeResultRevisionID else {
+                        throw JobPersistenceError.invalidData("Die aktive Ergebnisreferenz ist inkonsistent.")
+                    }
+                    let nextActiveStep = sqlite3_step(activeStatement)
+                    guard nextActiveStep == SQLITE_ROW || nextActiveStep == SQLITE_DONE else {
+                        throw databaseError("verify unique active result")
+                    }
+                    guard nextActiveStep == SQLITE_DONE else {
+                        throw JobPersistenceError.invalidData("Mehrere aktive Ergebnisrevisionen gefunden.")
+                    }
+                }
 
+                // A failed live stop may still save its last stable text. It must remain recoverable.
+                let partial = deliveryStatus == .pending && job.state == .failed
+                let isActive = version == 1
                 let revisionID = UUID()
-                let insertStatement = try prepare("INSERT INTO result_revisions(id, job_id, attempt_id, version, transcript, created_at, is_active, delivery_status, delivery_failure_detail) VALUES (?, ?, ?, ?, ?, ?, 1, ?, NULL)")
+                let insertStatement = try prepare("INSERT INTO result_revisions(id, job_id, attempt_id, version, transcript, created_at, is_active, delivery_status, delivery_failure_detail) VALUES (?, ?, ?, ?, ?, ?, ?8, ?7, NULL)")
                 defer { sqlite3_finalize(insertStatement) }
                 try bind(revisionID.uuidString, at: 1, to: insertStatement, operation: "insert revision id")
                 try bind(jobID.uuidString, at: 2, to: insertStatement, operation: "insert revision job id")
@@ -773,11 +796,18 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 try bind(transcript, at: 5, to: insertStatement, operation: "insert result text")
                 sqlite3_bind_double(insertStatement, 6, createdAt.timeIntervalSince1970)
                 try bind(deliveryStatus.rawValue, at: 7, to: insertStatement, operation: "insert delivery status")
+                sqlite3_bind_int(insertStatement, 8, isActive ? 1 : 0)
                 try stepDone(insertStatement, operation: "insert result revision")
 
-                let updateJob = try prepare("UPDATE jobs SET state = ?1, updated_at = ?2, active_result_revision_id = ?3, first_completed_at = COALESCE(first_completed_at, ?2) WHERE id = ?4")
+                let updateJob = try prepare("""
+                    UPDATE jobs SET state = ?1, updated_at = ?2,
+                        active_result_revision_id = COALESCE(active_result_revision_id, ?3),
+                        first_completed_at = CASE WHEN ?1 = 'completed' THEN COALESCE(first_completed_at, ?2)
+                            ELSE first_completed_at END
+                    WHERE id = ?4 AND state != 'deleting'
+                    """)
                 defer { sqlite3_finalize(updateJob) }
-                try bind(DictationJobState.completed.rawValue, at: 1, to: updateJob, operation: "complete result job")
+                try bind((partial ? DictationJobState.failed : .completed).rawValue, at: 1, to: updateJob, operation: "complete result job")
                 sqlite3_bind_double(updateJob, 2, createdAt.timeIntervalSince1970)
                 try bind(revisionID.uuidString, at: 3, to: updateJob, operation: "set active revision")
                 try bind(jobID.uuidString, at: 4, to: updateJob, operation: "complete job id")
@@ -786,24 +816,9 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                     throw JobPersistenceError.notFound(entity: "job", id: jobID)
                 }
 
-                let updateAttempt = try prepare("UPDATE attempts SET state = ?, updated_at = ?, failure_message = NULL, asr_transcript = NULL, recognized_language_code = NULL WHERE id = ? AND job_id = ?")
-                defer { sqlite3_finalize(updateAttempt) }
-                try bind(ProcessingAttemptState.succeeded.rawValue, at: 1, to: updateAttempt, operation: "complete result attempt")
-                sqlite3_bind_double(updateAttempt, 2, createdAt.timeIntervalSince1970)
-                try bind(attemptID.uuidString, at: 3, to: updateAttempt, operation: "complete result attempt id")
-                try bind(jobID.uuidString, at: 4, to: updateAttempt, operation: "complete result attempt job id")
-                try stepDone(updateAttempt, operation: "complete result attempt")
-                guard sqlite3_changes(database) == 1 else {
-                    throw JobPersistenceError.notFound(entity: "attempt for job", id: attemptID)
+                if !partial {
+                    try completeAttempt(jobID: jobID, attemptID: attemptID, createdAt: createdAt)
                 }
-
-                let clearCheckpoints = try prepare(
-                    "UPDATE attempts SET asr_transcript = NULL, recognized_language_code = NULL WHERE job_id = ?"
-                )
-                defer { sqlite3_finalize(clearCheckpoints) }
-                try bind(jobID.uuidString, at: 1, to: clearCheckpoints, operation: "clear superseded ASR checkpoints")
-                try stepDone(clearCheckpoints, operation: "clear superseded ASR checkpoints")
-
                 try execute("COMMIT", operation: "commit result revision")
                 return DictationResultRevision(
                     id: revisionID,
@@ -812,7 +827,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                     version: version,
                     transcript: transcript,
                     createdAt: createdAt,
-                    isActive: true,
+                    isActive: isActive,
                     deliveryStatus: deliveryStatus,
                     deliveryFailureDetail: nil
                 )
@@ -891,6 +906,19 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 }
                 throw operationError
             }
+        }
+    }
+
+    private func completeAttempt(jobID: UUID, attemptID: UUID, createdAt: Date) throws {
+        let updateAttempt = try prepare("UPDATE attempts SET state = ?, updated_at = ?, failure_message = NULL, asr_transcript = NULL, recognized_language_code = NULL WHERE id = ? AND job_id = ?")
+        defer { sqlite3_finalize(updateAttempt) }
+        try bind(ProcessingAttemptState.succeeded.rawValue, at: 1, to: updateAttempt, operation: "complete result attempt")
+        sqlite3_bind_double(updateAttempt, 2, createdAt.timeIntervalSince1970)
+        try bind(attemptID.uuidString, at: 3, to: updateAttempt, operation: "complete result attempt id")
+        try bind(jobID.uuidString, at: 4, to: updateAttempt, operation: "complete result attempt job id")
+        try stepDone(updateAttempt, operation: "complete result attempt")
+        guard sqlite3_changes(database) == 1 else {
+            throw JobPersistenceError.notFound(entity: "attempt for job", id: attemptID)
         }
     }
 

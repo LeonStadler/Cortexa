@@ -37,7 +37,7 @@ final class JobPersistenceTests: XCTestCase {
             let migrated = try SQLiteDictationJobRepository(databaseURL: url)
             XCTAssertGreaterThanOrEqual(try XCTUnwrap(migrated.completedAt(jobID: job.id)), before)
             XCTAssertEqual(try migrated.listActiveHistoryResults().first(where: { $0.jobID == job.id })?.createdAt,
-                revisionDate)
+                revisionDate.addingTimeInterval(-1))
         }
         let reopened = try SQLiteDictationJobRepository(databaseURL: url)
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(reopened.completedAt(jobID: job.id)), before)
@@ -67,6 +67,91 @@ final class JobPersistenceTests: XCTestCase {
         let migrated = try SQLiteDictationJobRepository(databaseURL: url)
         let completion = try XCTUnwrap(migrated.completedAt(jobID: job.id))
         XCTAssertGreaterThanOrEqual(completion, beforeMigration)
+    }
+
+    func testAppendingRejectsInconsistentActiveResultReference() throws {
+        for invalidPointer in ["missing", "inactive", "foreign"] {
+            let url = try temporaryDatabaseURL()
+            let repository = try SQLiteDictationJobRepository(databaseURL: url)
+            let job = makeJob()
+            let attempt = makeAttempt(jobID: job.id)
+            try repository.createJobAndAttempt(job: job, attempt: attempt)
+            let original = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
+                transcript: "original", createdAt: Date())
+            let other = makeJob()
+            let otherAttempt = makeAttempt(jobID: other.id)
+            try repository.createJobAndAttempt(job: other, attempt: otherAttempt)
+            let foreign = try repository.appendResultRevision(jobID: other.id, attemptID: otherAttempt.id,
+                transcript: "other", createdAt: Date())
+            var database: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(url.path, &database), SQLITE_OK)
+            let handle = try XCTUnwrap(database)
+            defer { sqlite3_close(handle) }
+            let pointer = invalidPointer == "missing" ? "NULL" : "'\(invalidPointer == "foreign" ? foreign.id.uuidString : original.id.uuidString)'"
+            XCTAssertEqual(sqlite3_exec(handle, "UPDATE jobs SET active_result_revision_id = \(pointer) WHERE id = '\(job.id.uuidString)'", nil, nil, nil), SQLITE_OK)
+            if invalidPointer == "inactive" {
+                XCTAssertEqual(sqlite3_exec(handle, "UPDATE result_revisions SET is_active = 0 WHERE id = '\(original.id.uuidString)'", nil, nil, nil), SQLITE_OK)
+            }
+            XCTAssertThrowsError(try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
+                transcript: "rejected", createdAt: Date())) { error in
+                guard case JobPersistenceError.invalidData = error else {
+                    return XCTFail("Expected invalid data, got \(error)")
+                }
+            }
+            XCTAssertEqual(try repository.resultRevisions(jobID: job.id).count, 1)
+        }
+    }
+
+    func testReprocessingPreservesActiveResultAndOtherAttemptCheckpoints() throws {
+        let url = try temporaryDatabaseURL()
+        let repository = try SQLiteDictationJobRepository(databaseURL: url)
+        let job = makeJob()
+        let originalAttempt = makeAttempt(jobID: job.id)
+        try repository.createJobAndAttempt(job: job, attempt: originalAttempt)
+        let original = try repository.appendResultRevision(jobID: job.id, attemptID: originalAttempt.id,
+            transcript: "original", createdAt: Date())
+        let interrupted = makeAttempt(jobID: job.id)
+        try repository.beginAttempt(interrupted, updatedAt: Date())
+        try repository.saveASRCheckpoint(attemptID: interrupted.id, transcript: "recoverable ASR",
+            recognizedLanguageCode: "de", updatedAt: Date())
+        try repository.transitionJobAndAttempt(jobID: job.id, attemptID: interrupted.id,
+            jobState: .interrupted, attemptState: .interrupted, checkpointStage: nil,
+            failureMessage: nil, updatedAt: Date())
+        let replacementAttempt = makeAttempt(jobID: job.id)
+        try repository.beginAttempt(replacementAttempt, updatedAt: Date())
+        try repository.saveASRCheckpoint(attemptID: replacementAttempt.id, transcript: "new ASR",
+            recognizedLanguageCode: "de", updatedAt: Date())
+        let replacement = try repository.appendResultRevision(jobID: job.id, attemptID: replacementAttempt.id,
+            transcript: "replacement", createdAt: Date())
+        let reopened = try SQLiteDictationJobRepository(databaseURL: url)
+        XCTAssertFalse(replacement.isActive)
+        XCTAssertEqual(try reopened.job(id: job.id).activeResultRevisionID, original.id)
+        XCTAssertEqual(try reopened.resultRevisions(jobID: job.id).first(where: \.isActive)?.id, original.id)
+        XCTAssertEqual(try reopened.attempt(id: interrupted.id).asrTranscript, "recoverable ASR")
+        XCTAssertEqual(try reopened.attempt(id: interrupted.id).state, .interrupted)
+        XCTAssertNil(try reopened.attempt(id: replacementAttempt.id).asrTranscript)
+    }
+
+    func testFailedLivePartialResultRemainsFailedAndPreservesCheckpoint() throws {
+        let url = try temporaryDatabaseURL()
+        let repository = try SQLiteDictationJobRepository(databaseURL: url)
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        try repository.createJobAndAttempt(job: job, attempt: attempt)
+        try repository.saveASRCheckpoint(attemptID: attempt.id, transcript: "full ASR checkpoint",
+            recognizedLanguageCode: "de", updatedAt: Date())
+        try repository.transitionJobAndAttempt(jobID: job.id, attemptID: attempt.id,
+            jobState: .failed, attemptState: .failed, checkpointStage: nil,
+            failureMessage: "finalization failed", updatedAt: Date())
+        _ = try repository.appendPendingDeliveryResultRevision(jobID: job.id, attemptID: attempt.id,
+            transcript: "stable partial", createdAt: Date())
+        let reopened = try SQLiteDictationJobRepository(databaseURL: url)
+        XCTAssertEqual(try reopened.job(id: job.id).state, .failed)
+        let stored = try reopened.attempt(id: attempt.id)
+        XCTAssertEqual(stored.state, .failed)
+        XCTAssertEqual(stored.asrTranscript, "full ASR checkpoint")
+        XCTAssertEqual(stored.checkpointStage, DictationProcessingCheckpointStage.asrComplete.rawValue)
+        XCTAssertNil(try reopened.completedAt(jobID: job.id))
     }
 
     func testSourceRevisionPersistsAndRejectsOtherJobsAndCascades() throws {
@@ -616,14 +701,14 @@ final class JobPersistenceTests: XCTestCase {
         let job = makeJob()
         let attempt = makeAttempt(jobID: job.id)
         try repository.createJobAndAttempt(job: job, attempt: attempt)
-        _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id, transcript: "first", createdAt: Date())
-        let latest = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id, transcript: "second", createdAt: Date(timeIntervalSince1970: 1_700_000_010))
+        let first = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id, transcript: "first", createdAt: Date())
+        _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id, transcript: "second", createdAt: Date(timeIntervalSince1970: 1_700_000_010))
 
         let entries = try repository.listActiveHistoryResults()
         XCTAssertEqual(entries.count, 1)
         XCTAssertEqual(entries.first?.jobID, job.id)
-        XCTAssertEqual(entries.first?.transcript, "second")
-        XCTAssertEqual(entries.first?.createdAt, latest.createdAt)
+        XCTAssertEqual(entries.first?.transcript, "first")
+        XCTAssertEqual(entries.first?.createdAt, first.createdAt)
         XCTAssertEqual(entries.first?.languageCode, attempt.configuration.languageCode)
         XCTAssertEqual(entries.first?.pipeline, .live)
         try repository.beginJobDeletion(id: job.id, updatedAt: Date())
@@ -762,7 +847,7 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertThrowsError(try repository.importLegacyHistory([newRecord]))
         let revisions = try repository.resultRevisions(jobID: record.id)
         XCTAssertEqual(revisions.count, 2)
-        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "Aktuelle Version")
+        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "Original")
         XCTAssertThrowsError(try repository.job(id: newRecord.id))
     }
 
@@ -1082,9 +1167,9 @@ final class JobPersistenceTests: XCTestCase {
 
         XCTAssertEqual(first.version, 1)
         XCTAssertEqual(second.version, 2)
-        XCTAssertFalse(try XCTUnwrap(repository.resultRevisions(jobID: job.id).first).isActive)
-        XCTAssertTrue(try XCTUnwrap(repository.resultRevisions(jobID: job.id).last).isActive)
-        XCTAssertEqual(try repository.job(id: job.id).activeResultRevisionID, second.id)
+        XCTAssertTrue(try XCTUnwrap(repository.resultRevisions(jobID: job.id).first).isActive)
+        XCTAssertFalse(try XCTUnwrap(repository.resultRevisions(jobID: job.id).last).isActive)
+        XCTAssertEqual(try repository.job(id: job.id).activeResultRevisionID, first.id)
         XCTAssertEqual(try repository.job(id: job.id).state, .completed)
         let completedAttempt = try repository.attempt(id: attempt.id)
         XCTAssertEqual(completedAttempt.state, .succeeded)
