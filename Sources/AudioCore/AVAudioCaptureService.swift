@@ -143,21 +143,44 @@ final class CaptureBufferGate: @unchecked Sendable {
     }
 }
 
-public final class AVAudioCaptureService: AudioCapture {
-    public var onChunk: ((AudioChunk) -> Void)?
-    public var onInterruption: ((AudioInterruptionEvent) -> Void)?
+// The tap transfers a private buffer copy and its immutable format to the serial conversion queue.
+private struct CapturedAudioTransfer: @unchecked Sendable {
+    let buffer: AVAudioPCMBuffer
+    let format: AVAudioFormat
+}
+
+/// Engine lifecycle is protected by stateLock; conversion resources are drained on queue before reset.
+/// Callback properties have their own lock and are always invoked after releasing it.
+public final class AVAudioCaptureService: AudioCapture, @unchecked Sendable {
+    public var onChunk: ((AudioChunk) -> Void)? {
+        get { callbackLock.withLock { chunkHandler } }
+        set { callbackLock.withLock { chunkHandler = newValue } }
+    }
+    public var onInterruption: (@Sendable (AudioInterruptionEvent) -> Void)? {
+        get { callbackLock.withLock { interruptionHandler } }
+        set { callbackLock.withLock { interruptionHandler = newValue } }
+    }
 
     private let engine = AVAudioEngine()
     private let queue = DispatchQueue(label: "cortexa.audio.capture", qos: .userInitiated)
-    private let callbackQueue = DispatchQueue(label: "cortexa.audio.capture-events")
+    private let callbackQueue: DispatchQueue
     private let stateLock = NSLock()
+    private let callbackLock = NSLock()
+    private var chunkHandler: ((AudioChunk) -> Void)?
+    private var interruptionHandler: (@Sendable (AudioInterruptionEvent) -> Void)?
     private var converter: AVAudioConverter?
     private var outputFormat: AVAudioFormat?
     private var bufferGate: CaptureBufferGate?
     private var isRunning = false
     private var captureGeneration = CaptureActivationGeneration()
 
-    public init() {}
+    public init() {
+        callbackQueue = DispatchQueue(label: "cortexa.audio.capture-events")
+    }
+
+    init(callbackQueue: DispatchQueue) {
+        self.callbackQueue = callbackQueue
+    }
 
     public func requestPermissions() async -> Bool {
         #if os(macOS)
@@ -232,6 +255,7 @@ public final class AVAudioCaptureService: AudioCapture {
                 self.deliverInterruption(error.localizedDescription)
                 return
             }
+            let transfer = CapturedAudioTransfer(buffer: ownedBuffer, format: inputFormat)
             self.queue.async { [weak self] in
                 defer { gate.release(frames: frames) }
                 guard let self else { return }
@@ -240,8 +264,8 @@ public final class AVAudioCaptureService: AudioCapture {
                         throw AudioCaptureError.engineUnavailable
                     }
                     let converted = try convertCapturedAudio(
-                        ownedBuffer,
-                        inputFormat: inputFormat,
+                        transfer.buffer,
+                        inputFormat: transfer.format,
                         targetFormat: outputFormat,
                         converter: converter)
                     try self.publish(converted)
@@ -302,7 +326,7 @@ public final class AVAudioCaptureService: AudioCapture {
             bufferGate = nil
         }
         isRunning = false
-        if let drainError { throw drainError }
+        if let drainError { throw AudioCaptureTerminalStopError(underlying: drainError) }
     }
 
     private func publish(_ buffer: AVAudioPCMBuffer) throws {
@@ -317,9 +341,10 @@ public final class AVAudioCaptureService: AudioCapture {
         onChunk?(chunk)
     }
 
-    private func deliverInterruption(_ reason: String) {
-        callbackQueue.async { [weak self] in
-            self?.onInterruption?(.began(reason: reason))
+    func deliverInterruption(_ reason: String) {
+        guard let handler = onInterruption else { return }
+        callbackQueue.async {
+            handler(.began(reason: reason))
         }
     }
 
@@ -339,7 +364,7 @@ public enum AudioCaptureError: Error, LocalizedError {
 
 public final class AVAudioCaptureService: AudioCapture {
     public var onChunk: ((AudioChunk) -> Void)?
-    public var onInterruption: ((AudioInterruptionEvent) -> Void)?
+    public var onInterruption: (@Sendable (AudioInterruptionEvent) -> Void)?
 
     public init() {}
     public func requestPermissions() async -> Bool { false }

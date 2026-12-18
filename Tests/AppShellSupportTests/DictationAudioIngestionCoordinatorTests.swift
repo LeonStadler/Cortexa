@@ -221,7 +221,7 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
 
 private final class RecordingAudioCapture: AudioCapture {
     var onChunk: ((AudioChunk) -> Void)?
-    var onInterruption: ((AudioInterruptionEvent) -> Void)?
+    var onInterruption: (@Sendable (AudioInterruptionEvent) -> Void)?
 
     func requestPermissions() async -> Bool { true }
     func start(permit: AudioCaptureStartPermit, sessionID: UUID) throws {

@@ -48,5 +48,5 @@ public protocol AudioCapture: AnyObject {
     func start(permit: AudioCaptureStartPermit, sessionID: UUID) throws
     func stop() throws
     var onChunk: ((AudioChunk) -> Void)? { get set }
-    var onInterruption: ((AudioInterruptionEvent) -> Void)? { get set }
+    var onInterruption: (@Sendable (AudioInterruptionEvent) -> Void)? { get set }
 }

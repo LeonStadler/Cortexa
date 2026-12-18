@@ -4,6 +4,86 @@ import XCTest
 @testable import AudioCore
 
 final class AudioCaptureSessionCoordinatorTests: XCTestCase {
+    func testReleasingCoordinatorDoesNotStopFromCallbackOrReleaseActiveCapture() throws {
+        let capture = RecordingAudioCapture()
+        var first: AudioCaptureSessionCoordinator? = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: AudioProcessingQueue(label: "capture.release.first", qos: .userInitiated),
+            maximumBufferedFrames: 8)
+        try first?.start(handleChunk: { _ in }, onOverflow: {}, onInvalidChunk: {}, onInterruption: { _ in })
+        first = nil
+        XCTAssertFalse(capture.didStop)
+        let second = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: AudioProcessingQueue(label: "capture.release.second", qos: .userInitiated),
+            maximumBufferedFrames: 8)
+        XCTAssertThrowsError(try second.start(
+            handleChunk: { _ in }, onOverflow: {}, onInvalidChunk: {}, onInterruption: { _ in }))
+        try second.stop()
+    }
+
+    func testTerminalStopErrorPreservesUnderlyingDescription() {
+        let underlying = NSError(domain: "capture.test", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "Converter tail unavailable"
+        ])
+        XCTAssertEqual(AudioCaptureTerminalStopError(underlying: underlying).localizedDescription,
+                       underlying.localizedDescription)
+    }
+
+    func testStopBeforeStartAndAfterFailedStartDoesNotStopCapture() throws {
+        let capture = FailingStartCapture()
+        let coordinator = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: AudioProcessingQueue(label: "capture.failed-start", qos: .userInitiated),
+            maximumBufferedFrames: 8)
+        try coordinator.stop()
+        XCTAssertThrowsError(try coordinator.start(
+            handleChunk: { _ in }, onOverflow: {}, onInvalidChunk: {}, onInterruption: { _ in }))
+        try coordinator.stop()
+        XCTAssertEqual(capture.stopCount.value, 0)
+    }
+
+    func testTerminalStopFailureReleasesCaptureForNextSession() throws {
+        let capture = TerminalStopCapture()
+        let first = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: AudioProcessingQueue(label: "capture.terminal.first", qos: .userInitiated),
+            maximumBufferedFrames: 8)
+        try first.start(handleChunk: { _ in }, onOverflow: {}, onInvalidChunk: {}, onInterruption: { _ in })
+        XCTAssertThrowsError(try first.stop()) { XCTAssertTrue($0 is AudioCaptureTerminalStopError) }
+        try first.stop()
+        XCTAssertEqual(capture.stopCount.value, 1)
+        let second = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: AudioProcessingQueue(label: "capture.terminal.second", qos: .userInitiated),
+            maximumBufferedFrames: 8)
+        try second.start(handleChunk: { _ in }, onOverflow: {}, onInvalidChunk: {}, onInterruption: { _ in })
+        XCTAssertThrowsError(try second.stop()) { XCTAssertTrue($0 is AudioCaptureTerminalStopError) }
+        try second.stop()
+    }
+
+    func testCompetingCoordinatorCannotReplaceActiveCallbacks() throws {
+        let capture = RecordingAudioCapture()
+        let recorder = AudioSampleRecorder()
+        let first = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: AudioProcessingQueue(label: "capture.owner.first", qos: .userInitiated),
+            maximumBufferedFrames: 8)
+        let second = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: AudioProcessingQueue(label: "capture.owner.second", qos: .userInitiated),
+            maximumBufferedFrames: 8)
+        try first.start(handleChunk: { recorder.append($0.pcm16kMonoFloat[0]) },
+                        onOverflow: {}, onInvalidChunk: {}, onInterruption: { _ in })
+        XCTAssertThrowsError(try second.start(
+            handleChunk: { _ in XCTFail("The competing session must not receive audio.") },
+            onOverflow: {}, onInvalidChunk: {}, onInterruption: { _ in }))
+        try second.stop()
+        capture.emit(chunk(sample: 0.25))
+        try first.stop()
+        XCTAssertEqual(recorder.samples, [0.25])
+    }
+
     func testDispatchQueueCompatibilityInitializerPreservesCaptureDrain() throws {
         let capture = RecordingAudioCapture()
         let coordinator = AudioCaptureSessionCoordinator(
@@ -143,9 +223,41 @@ final class AudioCaptureSessionCoordinatorTests: XCTestCase {
     }
 }
 
+private enum TestCaptureError: Error {
+    case stopFailed
+}
+
+private final class FailingStartCapture: AudioCapture {
+    var onChunk: ((AudioChunk) -> Void)?
+    var onInterruption: (@Sendable (AudioInterruptionEvent) -> Void)?
+    let stopCount = LockedEventCounter()
+    func requestPermissions() async -> Bool { true }
+    func start() throws { throw TestCaptureError.stopFailed }
+    func start(permit: AudioCaptureStartPermit, sessionID: UUID) throws {
+        try permit.begin(sessionID: sessionID)
+        try start()
+    }
+    func stop() throws { stopCount.increment() }
+}
+
+private final class TerminalStopCapture: AudioCapture, @unchecked Sendable {
+    var onChunk: ((AudioChunk) -> Void)?
+    var onInterruption: (@Sendable (AudioInterruptionEvent) -> Void)?
+    let stopCount = LockedEventCounter()
+    func requestPermissions() async -> Bool { true }
+    func start() throws {}
+    func start(permit: AudioCaptureStartPermit, sessionID: UUID) throws {
+        try permit.begin(sessionID: sessionID)
+    }
+    func stop() throws {
+        stopCount.increment()
+        throw AudioCaptureTerminalStopError(underlying: TestCaptureError.stopFailed)
+    }
+}
+
 private final class RecordingAudioCapture: AudioCapture {
     var onChunk: ((AudioChunk) -> Void)?
-    var onInterruption: ((AudioInterruptionEvent) -> Void)?
+    var onInterruption: (@Sendable (AudioInterruptionEvent) -> Void)?
     var chunkToEmitOnStop: AudioChunk?
     private(set) var didStart = false
     private(set) var didStop = false

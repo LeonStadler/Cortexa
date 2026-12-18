@@ -189,7 +189,7 @@ final class PCMJournalRecordingStoreTests: XCTestCase {
 
 private final class BudgetTestCapture: AudioCapture {
     var onChunk: ((AudioChunk) -> Void)?
-    var onInterruption: ((AudioInterruptionEvent) -> Void)?
+    var onInterruption: (@Sendable (AudioInterruptionEvent) -> Void)?
 
     func requestPermissions() async -> Bool { true }
     func start(permit: AudioCaptureStartPermit, sessionID: UUID) throws {

@@ -596,7 +596,7 @@ private final class FailOnceOnAudioJournalCreation: AudioJournalArtifactAccessin
 
 private final class BlockingStartAudioCapture: AudioCapture, @unchecked Sendable {
     var onChunk: ((AudioChunk) -> Void)?
-    var onInterruption: ((AudioInterruptionEvent) -> Void)?
+    var onInterruption: (@Sendable (AudioInterruptionEvent) -> Void)?
 
     private let startBegan = DispatchSemaphore(value: 0)
     private let resumeStart = DispatchSemaphore(value: 0)
@@ -837,7 +837,7 @@ private final class CapturingAudioJournalFailureSessionJobStore: DictationSessio
 
 private final class ImmediateAudioCapture: AudioCapture, @unchecked Sendable {
     var onChunk: ((AudioChunk) -> Void)?
-    var onInterruption: ((AudioInterruptionEvent) -> Void)?
+    var onInterruption: (@Sendable (AudioInterruptionEvent) -> Void)?
 
     private let lock = NSLock()
     private var storedDidStop = false
