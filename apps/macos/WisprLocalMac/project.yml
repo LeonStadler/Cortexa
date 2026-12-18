@@ -4,7 +4,7 @@ options:
   developmentLanguage: en
 settings:
   base:
-    SWIFT_VERSION: 5.10
+    SWIFT_VERSION: "6.0"
     MACOSX_DEPLOYMENT_TARGET: '26.0'
     MARKETING_VERSION: ${APP_MARKETING_VERSION}
     CURRENT_PROJECT_VERSION: ${APP_BUILD_NUMBER}
