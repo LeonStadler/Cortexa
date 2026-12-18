@@ -215,6 +215,51 @@ final class JournalCrashRecoveryTests: XCTestCase {
         XCTAssertEqual(resumeAttempt.state, .succeeded)
     }
 
+    func testReprocessingCheckpointSurvivesRestartBeforeRunner() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = AppShellStoragePaths.dictationJobsDatabaseURL(rootDirectory: root)
+        let repository = try SQLiteDictationJobRepository(databaseURL: url)
+        let jobID = UUID()
+        let now = Date()
+        _ = try repository.importLegacyHistory([
+            LegacyTranscriptRecord(id: jobID, createdAt: now, transcript: "Previous result", languageCode: "de", mode: "finalize")
+        ])
+        let source = try XCTUnwrap(repository.listAttempts(jobID: jobID).first)
+        let checkpoint = DictationProcessingAttempt(id: UUID(), jobID: jobID, pipeline: .finalize,
+            state: .running, configuration: source.configuration, createdAt: now, updatedAt: now,
+            checkpointStage: nil, checkpointOffset: 0, failureMessage: nil)
+        try repository.beginAttempt(checkpoint, updatedAt: now)
+        try repository.saveASRCheckpoint(attemptID: checkpoint.id, transcript: "Saved recognition",
+            recognizedLanguageCode: "de-AT", updatedAt: now)
+        try repository.transitionJobAndAttempt(jobID: jobID, attemptID: checkpoint.id,
+            jobState: .interrupted, attemptState: .interrupted, checkpointStage: nil,
+            failureMessage: nil, updatedAt: now)
+        let provider = SQLiteDictationJobRepositoryProvider(databaseURL: url)
+        let artifacts = AudioJournalArtifactStore(directoryURL: AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root))
+        let maintenance = SQLiteDictationJobMaintenanceStore(repositoryProvider: provider,
+            audioArtifacts: artifacts, historyFileURL: AppShellStoragePaths.historyStorageURL(rootDirectory: root))
+        let store = DurableDictationJobCoordinator(repositoryProvider: provider, maintenanceStore: maintenance,
+            audioJournalArtifactStore: artifacts, audioProcessingQueue: AudioProcessingQueue(
+                label: "test.recovery.checkpoint", qos: .userInitiated))
+        let boundary = StopAfterBeginningReprocessing(store: store)
+        let coordinator = DictationReprocessingCoordinator(jobStore: boundary, audioArtifacts: artifacts,
+            speechModelArtifactLocator: SpeechModelArtifactLocator(), finalTextProcessing: FinalTextPipeline(),
+            aiServiceProvider: { AIProcessingService() }, publishFinalTranscript: { _ in },
+            publishDiagnostic: { _ in }, publishProcessingOutcome: { _ in },
+            injectedOperation: nil, audioTranscriptionOperation: nil)
+        let task = try XCTUnwrap(coordinator.start(jobID: jobID))
+        do {
+            try await coordinator.waitForCompletion(of: task)
+            XCTFail("Expected interruption before runner")
+        } catch is StopAfterBeginningReprocessing.Interrupted {}
+        let reopened = try SQLiteDictationJobRepository(databaseURL: url)
+        let restored = try XCTUnwrap(reopened.listAttempts(jobID: jobID).first(where: { $0.pipeline == .reprocess }))
+        XCTAssertEqual(restored.asrTranscript, "Saved recognition")
+        XCTAssertEqual(restored.recognizedLanguageCode, "de-AT")
+    }
+
     func testProcessDeathAroundCheckpointRecoversOnlyConfirmedAudio() async throws {
         for boundary in ["before", "after", "asr"] {
             let root = FileManager.default.temporaryDirectory
@@ -444,5 +489,30 @@ final class JournalCrashRecoveryTests: XCTestCase {
         try writer.enqueue(samples: [0.75, -1])
         try await writer.finish()
         XCTFail("The child should be terminated at the checkpoint boundary.")
+    }
+}
+
+private final class StopAfterBeginningReprocessing: DictationReprocessingJobStoring {
+    struct Interrupted: Error {}
+    let store: DurableDictationJobCoordinator
+    init(store: DurableDictationJobCoordinator) { self.store = store }
+    func loadReprocessingSnapshot(jobID: UUID) throws -> (job: DictationJob, sourceAttempt: DictationProcessingAttempt, activeResult: DictationResultRevision?) {
+        try store.loadReprocessingSnapshot(jobID: jobID)
+    }
+    func beginReprocessingAttempt(_ attempt: DictationProcessingAttempt, updatedAt: Date) throws {
+        try store.beginReprocessingAttempt(attempt, updatedAt: updatedAt)
+        throw Interrupted()
+    }
+    func saveReprocessingASRCheckpoint(attemptID: UUID, transcript: String, recognizedLanguageCode: String?, updatedAt: Date) throws {
+        try store.saveReprocessingASRCheckpoint(attemptID: attemptID, transcript: transcript, recognizedLanguageCode: recognizedLanguageCode, updatedAt: updatedAt)
+    }
+    func appendReprocessingResult(jobID: UUID, attemptID: UUID, transcript: String, createdAt: Date) throws -> UUID {
+        try store.appendReprocessingResult(jobID: jobID, attemptID: attemptID, transcript: transcript, createdAt: createdAt)
+    }
+    func recordReprocessingFailure(job: DictationJob, attemptID: UUID, wasCancelled: Bool, failureMessage: String?, updatedAt: Date) throws {
+        try store.recordReprocessingFailure(job: job, attemptID: attemptID, wasCancelled: wasCancelled, failureMessage: failureMessage, updatedAt: updatedAt)
+    }
+    func applyAudioRetention(jobID: UUID, onFailure: (Error) -> Void) {
+        store.applyAudioRetention(jobID: jobID, onFailure: onFailure)
     }
 }

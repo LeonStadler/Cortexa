@@ -147,8 +147,13 @@ final class AudioJournalArtifactStore: @unchecked Sendable {
     func removeTemporaryFinalizationWAV(at url: URL) throws {
         do {
             try FileManager.default.removeItem(at: url)
-        } catch let error as CocoaError where error.code == .fileNoSuchFile {
-            // Startup cleanup may already have removed this temporary artifact.
+        } catch {
+            let failure = error as NSError
+            if failure.domain == NSCocoaErrorDomain,
+               (failure.code == CocoaError.fileNoSuchFile.rawValue || failure.code == CocoaError.fileReadNoSuchFile.rawValue) {
+                return
+            }
+            throw error
         }
     }
 

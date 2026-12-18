@@ -112,13 +112,14 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
         let sourceAttempt = snapshot.sourceAttempt
         let audioURL = audioArtifacts.audioJournalURL(jobID: jobID)
         let temporaryWAVURL = audioArtifacts.temporaryFinalizationWAVURL(jobID: jobID)
+        var createdTemporaryWAV = false
         defer {
-            do {
+            if createdTemporaryWAV { do {
                 try audioArtifacts.removeTemporaryFinalizationWAV(at: temporaryWAVURL)
             } catch {
                 publishDiagnostic(
                     "Temporäre Reprocessing-Datei konnte nicht entfernt werden: \(error.localizedDescription)")
-            }
+            } }
         }
 
         let activeTranscript = snapshot.activeResult
@@ -168,7 +169,12 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
             checkpointStage: reprocessingCheckpointStage(for: source),
             checkpointOffset: sourceAttempt.checkpointOffset,
             failureMessage: nil)
-        try jobStore.beginReprocessingAttempt(attempt, updatedAt: startedAt)
+        var checkpointedAttempt = attempt
+        if case .savedASRCheckpoint(let transcript) = source {
+            checkpointedAttempt.asrTranscript = transcript
+            checkpointedAttempt.recognizedLanguageCode = sourceAttempt.recognizedLanguageCode
+        }
+        try jobStore.beginReprocessingAttempt(checkpointedAttempt, updatedAt: startedAt)
 
         do {
             try Task.checkCancellation()
@@ -179,6 +185,7 @@ final class DictationReprocessingCoordinator: @unchecked Sendable {
                     text: savedTranscript,
                     recognizedLanguageCode: sourceAttempt.recognizedLanguageCode)
             case .confirmedAudio:
+                createdTemporaryWAV = true
                 try PCMJournalWAVConverter.convert(
                     journalURL: audioURL,
                     sampleCount: sourceAttempt.checkpointOffset,
