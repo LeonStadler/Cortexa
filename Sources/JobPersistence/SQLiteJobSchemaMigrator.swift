@@ -18,7 +18,7 @@ struct SQLiteJobSchemaMigrator {
             guard sqlite3_step(statement) == SQLITE_ROW else { throw databaseError("read schema version") }
             return Int(sqlite3_column_int(statement, 0))
         }()
-        guard version <= 8 else {
+        guard version <= 9 else {
             throw JobPersistenceError.invalidData("Database schema version \(version) is newer than this app supports.")
         }
         try verifyDatabaseIntegrity()
@@ -26,7 +26,7 @@ struct SQLiteJobSchemaMigrator {
         try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
         try verifyForeignKeyIntegrity()
 
-        if version > 0 && version < 8 {
+        if version > 0 && version < 9 {
             let directory = schemaBackupStore.schemaMigrationBackupDirectory()
             let backupURL = directory.appendingPathComponent("schema-v\(version)-\(UUID().uuidString).sqlite")
             let pendingBackupURL = backupURL.appendingPathExtension("pending")
@@ -184,6 +184,24 @@ struct SQLiteJobSchemaMigrator {
                 COMMIT;
                 """, operation: "migrate jobs v8")
             version = 8
+        }
+        if version == 8 {
+            try execute("""
+                BEGIN IMMEDIATE;
+                ALTER TABLE jobs ADD COLUMN first_completed_at REAL;
+                -- Historical revisions may be partial. Start retention no earlier than
+                -- migration time or any later known timestamp. Jobs without a valid
+                -- active result keep NULL and are excluded from automatic cleanup.
+                UPDATE jobs SET first_completed_at = MAX(
+                    CAST(strftime('%s', 'now') AS REAL), created_at, updated_at,
+                    COALESCE((SELECT MAX(created_at) FROM result_revisions WHERE job_id = jobs.id), 0)
+                ) WHERE state = 'completed' AND EXISTS (
+                    SELECT 1 FROM result_revisions WHERE id = jobs.active_result_revision_id
+                        AND job_id = jobs.id AND is_active = 1
+                );
+                PRAGMA user_version = 9;
+                COMMIT;
+                """, operation: "migrate jobs v9")
         }
     }
 

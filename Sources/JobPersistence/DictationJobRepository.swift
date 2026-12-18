@@ -10,6 +10,7 @@ public protocol DictationJobRepository: Sendable {
     func listJobs(limit: Int) throws -> [DictationJob]
     func listJobIDs() throws -> Set<UUID>
     func listJobIDs(state: DictationJobState) throws -> [UUID]
+    func completedAt(jobID: UUID) throws -> Date?
     func listCompletedAudioRetentionCandidates() throws -> [CompletedAudioRetentionCandidate]
     func listRecoveryJobs() throws -> [DictationJob]
     func activeHistoryJobIDs() throws -> Set<UUID>
@@ -57,11 +58,11 @@ public protocol DictationJobRepository: Sendable {
 
 public struct CompletedAudioRetentionCandidate: Equatable, Sendable {
     public let jobID: UUID
-    public let activeResultCreatedAt: Date?
+    public let firstCompletedAt: Date?
 
-    public init(jobID: UUID, activeResultCreatedAt: Date?) {
+    public init(jobID: UUID, firstCompletedAt: Date?) {
         self.jobID = jobID
-        self.activeResultCreatedAt = activeResultCreatedAt
+        self.firstCompletedAt = firstCompletedAt
     }
 }
 
@@ -326,10 +327,24 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     /// Reads only the identifiers and completion timestamps needed by audio retention.
     /// A completed job without a valid active result remains visible with a nil timestamp.
+    public func completedAt(jobID: UUID) throws -> Date? {
+        try withLock {
+            let query = try prepare("SELECT first_completed_at FROM jobs WHERE id = ? AND state = 'completed'")
+            defer { sqlite3_finalize(query) }
+            try bind(jobID.uuidString, at: 1, to: query, operation: "find completion date")
+            let result = sqlite3_step(query)
+            if result == SQLITE_DONE { return nil }
+            guard result == SQLITE_ROW else { throw databaseError("read completion date") }
+            guard sqlite3_column_type(query, 0) != SQLITE_NULL else { return nil }
+            let timestamp = sqlite3_column_double(query, 0)
+            return timestamp.isFinite ? Date(timeIntervalSince1970: timestamp) : nil
+        }
+    }
+
     public func listCompletedAudioRetentionCandidates() throws -> [CompletedAudioRetentionCandidate] {
         try withLock {
             let statement = try prepare("""
-                SELECT jobs.id, active_result.created_at
+                SELECT jobs.id, CASE WHEN active_result.id IS NOT NULL THEN jobs.first_completed_at END
                 FROM jobs
                 LEFT JOIN result_revisions AS active_result
                     ON active_result.id = jobs.active_result_revision_id
@@ -349,19 +364,19 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 guard let jobID = uuid(statement, column: 0) else {
                     throw JobPersistenceError.invalidData("Malformed completed audio-retention job id.")
                 }
-                let activeResultCreatedAt: Date?
+                let firstCompletedAt: Date?
                 let timestampType = sqlite3_column_type(statement, 1)
                 if timestampType == SQLITE_FLOAT || timestampType == SQLITE_INTEGER {
                     let timestamp = sqlite3_column_double(statement, 1)
-                    activeResultCreatedAt = timestamp.isFinite
+                    firstCompletedAt = timestamp.isFinite
                         ? Date(timeIntervalSince1970: timestamp)
                         : nil
                 } else {
-                    activeResultCreatedAt = nil
+                    firstCompletedAt = nil
                 }
                 candidates.append(CompletedAudioRetentionCandidate(
                     jobID: jobID,
-                    activeResultCreatedAt: activeResultCreatedAt))
+                    firstCompletedAt: firstCompletedAt))
             }
             return candidates
         }
@@ -760,7 +775,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                 try bind(deliveryStatus.rawValue, at: 7, to: insertStatement, operation: "insert delivery status")
                 try stepDone(insertStatement, operation: "insert result revision")
 
-                let updateJob = try prepare("UPDATE jobs SET state = ?, updated_at = ?, active_result_revision_id = ? WHERE id = ?")
+                let updateJob = try prepare("UPDATE jobs SET state = ?1, updated_at = ?2, active_result_revision_id = ?3, first_completed_at = COALESCE(first_completed_at, ?2) WHERE id = ?4")
                 defer { sqlite3_finalize(updateJob) }
                 try bind(DictationJobState.completed.rawValue, at: 1, to: updateJob, operation: "complete result job")
                 sqlite3_bind_double(updateJob, 2, createdAt.timeIntervalSince1970)
@@ -1118,7 +1133,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         sqlite3_bind_double(result, 5, record.createdAt.timeIntervalSince1970)
         try stepDone(result, operation: "insert legacy result")
 
-        let update = try prepare("UPDATE jobs SET active_result_revision_id = ? WHERE id = ?")
+        let update = try prepare("UPDATE jobs SET active_result_revision_id = ?1, first_completed_at = created_at WHERE id = ?2")
         defer { sqlite3_finalize(update) }
         try bind(revisionID.uuidString, at: 1, to: update, operation: "set legacy active result")
         try bind(record.id.uuidString, at: 2, to: update, operation: "find legacy job")

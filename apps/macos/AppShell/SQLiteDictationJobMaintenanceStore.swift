@@ -233,7 +233,7 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
         var failures: [String] = []
         var completions: [UUID: Date] = [:]
         for job in completedJobs {
-            guard let completedAt = job.activeResultCreatedAt else {
+            guard let completedAt = job.firstCompletedAt else {
                 failures.append("\(job.jobID.uuidString): abgeschlossener Job ohne aktive Ergebnisversion")
                 continue
             }
@@ -255,9 +255,10 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
     func applyAudioRetention(jobID: UUID, onFailure: (Error) -> Void) {
         let now = Date()
         do {
+            guard let completion = try repositoryProvider.openRepository().completedAt(jobID: jobID) else { return }
             _ = try removeAudioJournalIfExpired(
                 jobID: jobID,
-                completedAt: now,
+                completedAt: completion,
                 fallbackPolicy: .immediately,
                 now: now)
         } catch {

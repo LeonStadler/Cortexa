@@ -4,7 +4,7 @@ import XCTest
 @testable import JobPersistence
 
 final class CompletedAudioRetentionCandidateTests: XCTestCase {
-    func testCandidatesContainOnlyCompletedJobsAndActiveResultTimestamps() throws {
+    func testCandidatesContainOnlyCompletedJobsAndFirstCompletionTimestamps() throws {
         let databaseURL = try temporaryDatabaseURL()
         defer { try? FileManager.default.removeItem(at: databaseURL.deletingLastPathComponent()) }
         let repository = try SQLiteDictationJobRepository(databaseURL: databaseURL)
@@ -12,7 +12,7 @@ final class CompletedAudioRetentionCandidateTests: XCTestCase {
         let completedJob = makeJob(state: .interrupted)
         let completedAttempt = makeAttempt(jobID: completedJob.id)
         try repository.createJobAndAttempt(job: completedJob, attempt: completedAttempt)
-        _ = try repository.appendResultRevision(
+        let first = try repository.appendResultRevision(
             jobID: completedJob.id,
             attemptID: completedAttempt.id,
             transcript: "historical transcript that the query should not load",
@@ -33,8 +33,8 @@ final class CompletedAudioRetentionCandidateTests: XCTestCase {
         let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.jobID, $0) })
 
         XCTAssertEqual(Set(byID.keys), [completedJob.id, completedWithoutRevision.id])
-        XCTAssertEqual(byID[completedJob.id]?.activeResultCreatedAt, activeRevision.createdAt)
-        XCTAssertNil(byID[completedWithoutRevision.id]?.activeResultCreatedAt)
+        XCTAssertEqual(byID[completedJob.id]?.firstCompletedAt, first.createdAt)
+        XCTAssertNil(byID[completedWithoutRevision.id]?.firstCompletedAt)
         XCTAssertNil(byID[failedJob.id])
     }
 
@@ -69,7 +69,7 @@ final class CompletedAudioRetentionCandidateTests: XCTestCase {
         let candidate = try XCTUnwrap(repository.listCompletedAudioRetentionCandidates().first)
 
         XCTAssertEqual(candidate.jobID, job.id)
-        XCTAssertNil(candidate.activeResultCreatedAt)
+        XCTAssertNil(candidate.firstCompletedAt)
         XCTAssertTrue(activeRevision.isActive)
     }
 
