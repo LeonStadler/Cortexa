@@ -4,6 +4,52 @@ import XCTest
 @testable import AudioCore
 
 final class AudioCaptureSessionCoordinatorTests: XCTestCase {
+    func testSessionStartUsesTheDictationIdentityForCapturePermit() throws {
+        let capture = RecordingAudioCapture()
+        let sessionID = UUID()
+        let permit = AudioCaptureStartPermit(sessionID: sessionID)
+        let coordinator = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: AudioProcessingQueue(label: "capture.session-identity", qos: .userInitiated),
+            maximumBufferedFrames: 8)
+        try coordinator.start(
+            sampleBudget: PCMJournalSampleBudget(maximumSamples: 8), permit: permit, sessionID: sessionID,
+            handleChunk: { _ in }, onOverflow: {}, onInvalidChunk: {}, onInterruption: { _ in })
+        XCTAssertEqual(capture.lastPermitSessionID, sessionID)
+        XCTAssertTrue(capture.lastPermit === permit)
+        try coordinator.stop()
+    }
+
+    func testCancelledCompetingPermitDoesNotReplaceActiveCaptureCallbacks() throws {
+        let capture = RecordingAudioCapture()
+        let first = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: AudioProcessingQueue(label: "capture.session-first", qos: .userInitiated),
+            maximumBufferedFrames: 8)
+        let second = AudioCaptureSessionCoordinator(
+            capture: capture,
+            processingQueue: AudioProcessingQueue(label: "capture.session-second", qos: .userInitiated),
+            maximumBufferedFrames: 8)
+        let recorder = AudioSampleRecorder()
+        let firstID = UUID()
+        let firstPermit = AudioCaptureStartPermit(sessionID: firstID)
+        try first.start(sampleBudget: PCMJournalSampleBudget(maximumSamples: 8), permit: firstPermit,
+                        sessionID: firstID, handleChunk: { recorder.append($0.pcm16kMonoFloat[0]) },
+                        onOverflow: {}, onInvalidChunk: {}, onInterruption: { _ in })
+        let secondID = UUID()
+        let secondPermit = AudioCaptureStartPermit(sessionID: secondID)
+        secondPermit.cancel()
+        XCTAssertThrowsError(try second.start(
+            sampleBudget: PCMJournalSampleBudget(maximumSamples: 8), permit: secondPermit, sessionID: secondID,
+            handleChunk: { _ in XCTFail("A rejected session must not receive audio.") },
+            onOverflow: {}, onInvalidChunk: {}, onInterruption: { _ in }))
+        capture.emit(chunk(sample: 0.25))
+        capture.chunkToEmitOnStop = chunk(sample: 0.75)
+        try first.stop()
+        XCTAssertEqual(recorder.samples, [0.25, 0.75])
+        XCTAssertTrue(capture.lastPermit === firstPermit)
+    }
+
     func testReleasingCoordinatorDoesNotStopFromCallbackOrReleaseActiveCapture() throws {
         let capture = RecordingAudioCapture()
         var first: AudioCaptureSessionCoordinator? = AudioCaptureSessionCoordinator(
@@ -261,9 +307,13 @@ private final class RecordingAudioCapture: AudioCapture {
     var chunkToEmitOnStop: AudioChunk?
     private(set) var didStart = false
     private(set) var didStop = false
+    private(set) var lastPermitSessionID: UUID?
+    private(set) var lastPermit: AudioCaptureStartPermit?
 
     func requestPermissions() async -> Bool { true }
     func start(permit: AudioCaptureStartPermit, sessionID: UUID) throws {
+        lastPermitSessionID = sessionID
+        lastPermit = permit
         try permit.begin(sessionID: sessionID)
         try start()
         if permit.isCancelled {

@@ -127,6 +127,7 @@ public final class AudioCaptureSessionCoordinator: @unchecked Sendable {
     ) throws {
         try startOwnedCapture(
             sampleBudget: initialSampleBudget,
+            permit: AudioCaptureStartPermit(sessionID: UUID()),
             handleChunk: handleChunk,
             onOverflow: onOverflow,
             onInvalidChunk: onInvalidChunk,
@@ -142,6 +143,27 @@ public final class AudioCaptureSessionCoordinator: @unchecked Sendable {
     ) throws {
         try startOwnedCapture(
             sampleBudget: sampleBudget,
+            permit: AudioCaptureStartPermit(sessionID: UUID()),
+            handleChunk: handleChunk,
+            onOverflow: onOverflow,
+            onInvalidChunk: onInvalidChunk,
+            onInterruption: onInterruption)
+    }
+
+    /// Uses the dictation session identity for the underlying capture permit.
+    public func start(
+        sampleBudget: PCMJournalSampleBudget,
+        permit: AudioCaptureStartPermit,
+        sessionID: UUID,
+        handleChunk: @escaping ChunkHandler,
+        onOverflow: @escaping EventHandler,
+        onInvalidChunk: @escaping EventHandler,
+        onInterruption: @escaping InterruptionHandler
+    ) throws {
+        guard permit.sessionID == sessionID else { throw AudioCaptureStartPermitError.wrongSession }
+        try startOwnedCapture(
+            sampleBudget: sampleBudget,
+            permit: permit,
             handleChunk: handleChunk,
             onOverflow: onOverflow,
             onInvalidChunk: onInvalidChunk,
@@ -150,12 +172,12 @@ public final class AudioCaptureSessionCoordinator: @unchecked Sendable {
 
     private func startOwnedCapture(
         sampleBudget: PCMJournalSampleBudget?,
+        permit: AudioCaptureStartPermit,
         handleChunk: @escaping ChunkHandler,
         onOverflow: @escaping EventHandler,
         onInvalidChunk: @escaping EventHandler,
         onInterruption: @escaping InterruptionHandler
     ) throws {
-        let permit = AudioCaptureStartPermit(sessionID: UUID())
         try operationLock.withLock {
             try CaptureOwnership.shared.acquire(capture, owner: owner)
             stopFailure = nil
