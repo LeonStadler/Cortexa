@@ -37,9 +37,6 @@ struct AppStartupRuntimeOperations {
 struct AppStartupLifecycleOperations {
     let installControllerObservations: () -> Void
     let refreshPermissionStates: () -> Void
-    let beginPermissionLaunchStabilization: () -> Void
-    let schedulePermissionRefresh: () -> Void
-    let applyActivationPolicy: () -> Void
     let syncLaunchOnLogin: () -> Void
     let startAppLifecycle: () -> Void
 }
@@ -81,11 +78,8 @@ final class AppStartupCoordinator {
 
         operations.lifecycle.installControllerObservations()
         operations.lifecycle.refreshPermissionStates()
-        operations.lifecycle.beginPermissionLaunchStabilization()
 
         if configuration.mode == .standard {
-            operations.lifecycle.schedulePermissionRefresh()
-            operations.lifecycle.applyActivationPolicy()
             operations.lifecycle.syncLaunchOnLogin()
             operations.lifecycle.startAppLifecycle()
         }

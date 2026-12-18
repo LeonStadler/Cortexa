@@ -27,9 +27,6 @@ final class AppStartupCoordinatorTests: XCTestCase {
             "prepare-model-if-available",
             "observe-controllers",
             "refresh-permissions",
-            "permission-stabilization",
-            "schedule-permission-refresh",
-            "activation-policy",
             "launch-on-login",
             "app-lifecycle",
             "load-history",
@@ -76,15 +73,12 @@ final class AppStartupCoordinatorTests: XCTestCase {
 
         XCTAssertTrue(recorder.steps.contains("load-history"))
         XCTAssertTrue(recorder.steps.contains("refresh-recoverable"))
-        XCTAssertEqual(Array(recorder.steps.suffix(5)), [
+        XCTAssertEqual(Array(recorder.steps.suffix(4)), [
             "observe-controllers",
             "refresh-permissions",
-            "permission-stabilization",
             "load-history",
             "refresh-recoverable"
         ])
-        XCTAssertFalse(recorder.steps.contains("schedule-permission-refresh"))
-        XCTAssertFalse(recorder.steps.contains("activation-policy"))
         XCTAssertFalse(recorder.steps.contains("launch-on-login"))
         XCTAssertFalse(recorder.steps.contains("app-lifecycle"))
     }
@@ -205,9 +199,6 @@ final class AppStartupCoordinatorTests: XCTestCase {
         let lifecycle = AppStartupLifecycleOperations(
             installControllerObservations: { recorder.record("observe-controllers") },
             refreshPermissionStates: { recorder.record("refresh-permissions") },
-            beginPermissionLaunchStabilization: { recorder.record("permission-stabilization") },
-            schedulePermissionRefresh: { recorder.record("schedule-permission-refresh") },
-            applyActivationPolicy: { recorder.record("activation-policy") },
             syncLaunchOnLogin: { recorder.record("launch-on-login") },
             startAppLifecycle: { recorder.record("app-lifecycle") })
         return AppStartupCoordinator(operations: AppStartupOperations(

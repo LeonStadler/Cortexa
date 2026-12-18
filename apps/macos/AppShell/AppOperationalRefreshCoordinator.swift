@@ -1,50 +1,24 @@
-import ASRCore
 import Foundation
 
+enum AppLifecycleEvent: String {
+    case appActive = "app-active"
+    case systemWake = "system-wake"
+}
+
 @MainActor
-final class AppOperationalRefreshCoordinator {
-    private let registerSelectedHotkey: (Bool) -> Void
-    private let updateCapabilitySummary: () -> Void
-    private let rebuildAIProcessingStack: (String) -> Void
-    private let refreshPermissionsAfterExternalEvent: (String) -> Void
-    private let prepareRuntime: () -> Void
-    private let prepareRuntimeIfModelAvailable: () -> Void
-    private let appendAudit: (String) -> Void
+struct AppOperationalRefreshCoordinator {
+    let revalidateHotkeys: () -> Void
+    let updateCapabilitySummary: () -> Void
+    let refreshPermissionsAfterExternalEvent: (String) -> Bool
+    let appendAudit: (String) -> Void
 
-    init(
-        registerSelectedHotkey: @escaping (Bool) -> Void,
-        updateCapabilitySummary: @escaping () -> Void,
-        rebuildAIProcessingStack: @escaping (String) -> Void,
-        refreshPermissionsAfterExternalEvent: @escaping (String) -> Void,
-        prepareRuntime: @escaping () -> Void,
-        prepareRuntimeIfModelAvailable: @escaping () -> Void,
-        appendAudit: @escaping (String) -> Void
-    ) {
-        self.registerSelectedHotkey = registerSelectedHotkey
-        self.updateCapabilitySummary = updateCapabilitySummary
-        self.rebuildAIProcessingStack = rebuildAIProcessingStack
-        self.refreshPermissionsAfterExternalEvent = refreshPermissionsAfterExternalEvent
-        self.prepareRuntime = prepareRuntime
-        self.prepareRuntimeIfModelAvailable = prepareRuntimeIfModelAvailable
-        self.appendAudit = appendAudit
-    }
-
-    func refresh(
-        reason: String,
-        selectedModelRuntime: VoiceModelRuntime?,
-        onboardingIsComplete: Bool
-    ) {
-        registerSelectedHotkey(true)
-        updateCapabilitySummary()
-        rebuildAIProcessingStack(reason)
-        refreshPermissionsAfterExternalEvent(reason)
-        if SpeechRuntimeBootstrapPolicy.shouldPrepareWhisperRuntime(for: selectedModelRuntime) {
-            if onboardingIsComplete {
-                prepareRuntimeIfModelAvailable()
-            } else {
-                prepareRuntime()
-            }
+    func refresh(_ event: AppLifecycleEvent) {
+        let permissionsChanged = refreshPermissionsAfterExternalEvent(event.rawValue)
+        if event == .systemWake {
+            // A permission change has already caused a forced registration.
+            if !permissionsChanged { revalidateHotkeys() }
+            updateCapabilitySummary()
         }
-        appendAudit("lifecycle.refresh reason=\(reason)")
+        appendAudit("lifecycle.refresh reason=\(event.rawValue)")
     }
 }

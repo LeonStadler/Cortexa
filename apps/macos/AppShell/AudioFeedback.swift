@@ -17,7 +17,7 @@ enum SoundFeedbackEvent {
     case failed
 }
 
-final class SoundFeedbackPlayer {
+@MainActor final class SoundFeedbackPlayer {
     private var retainedSound: NSSound?
 
     func play(event: SoundFeedbackEvent, volume: Double) {

@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor
 final class OnboardingWindowPresenter: NSObject, NSWindowDelegate {
-    private weak var window: NSWindow?
+    private var window: NSWindow?
     private let appState: MacAppState
     private let onboardingStore: OnboardingStore
     private let coordinator: OnboardingCoordinator
@@ -24,24 +24,17 @@ final class OnboardingWindowPresenter: NSObject, NSWindowDelegate {
     }
 
     func show() {
-        let window = existingWindow ?? makeWindow()
+        let window = self.window ?? makeWindow()
         let app = NSApplication.shared
         if !app.isActive {
-            app.activate(ignoringOtherApps: true)
+            app.activate()
         }
         window.makeKeyAndOrderFront(nil)
-        Task { @MainActor in
-            appState.refreshPermissionStatesWithStabilization()
-        }
     }
 
     func close() {
-        window?.orderOut(nil)
-    }
-
-    private var existingWindow: NSWindow? {
-        guard let window, !window.isReleasedWhenClosed else { return nil }
-        return window
+        window?.close()
+        window = nil
     }
 
     private func makeWindow() -> NSWindow {

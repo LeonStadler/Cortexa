@@ -20,15 +20,12 @@ final class SettingsWindowPresenter {
         window.title = settingsWindowTitle
         let app = NSApplication.shared
         if !app.isActive {
-            app.activate(ignoringOtherApps: true)
+            app.activate()
         }
         if window.isKeyWindow && window.isVisible {
             window.orderFront(nil)
         } else {
             window.makeKeyAndOrderFront(nil)
-        }
-        Task { @MainActor in
-            appState.refreshPermissionStatesWithStabilization()
         }
     }
 

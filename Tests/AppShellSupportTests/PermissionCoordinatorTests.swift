@@ -59,6 +59,24 @@
             XCTAssertTrue(debugMessages.isEmpty)
         }
 
+        func testOnlyChangedAccessibilityPermissionReRegistersHotkeysOnce() {
+            let permissions = AppShellTestPermissionController()
+            permissions.accessibilityStatusValue = .denied
+            var registrations: [Bool] = []
+            let coordinator = makeCoordinator(
+                permissionController: permissions,
+                registerSelectedHotkey: { registrations.append($0) },
+                appendDiagnostic: { _ in },
+                appendDebug: { _ in },
+                isDebugModeEnabled: { false }
+            )
+            coordinator.refreshPermissionStates()
+            permissions.accessibilityStatusValue = .granted
+            XCTAssertTrue(coordinator.refreshPermissionsAfterExternalEvent(reason: "app-active"))
+            XCTAssertFalse(coordinator.refreshPermissionsAfterExternalEvent(reason: "permission-poll"))
+            XCTAssertEqual(registrations, [true])
+        }
+
         func testRequestAccessibilityAccessOnlyUsesTheNativePromptWhenDenied() async {
             let permissions = AppShellTestPermissionController()
             permissions.accessibilityStatusValue = .denied

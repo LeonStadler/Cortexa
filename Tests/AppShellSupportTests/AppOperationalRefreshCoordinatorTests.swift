@@ -1,80 +1,45 @@
-#if canImport(XCTest)
-import ASRCore
+import AppKit
 import XCTest
 @testable import AppShellSupport
 
 @MainActor
 final class AppOperationalRefreshCoordinatorTests: XCTestCase {
-    func testRefreshPreservesOrderReasonAndOnboardingRuntimeChoice() {
-        let events = RefreshEvents()
-        let coordinator = makeCoordinator(events: events)
-
-        coordinator.refresh(
-            reason: "app-active",
-            selectedModelRuntime: .whisperCpp,
-            onboardingIsComplete: true
+    func testLifecycleObserversHandleActivationAndWakeOnceAndIgnoreOtherApps() {
+        let workspace = NotificationCenter()
+        let app = NotificationCenter()
+        var events: [String] = []
+        let operations = AppOperationalRefreshCoordinator(
+            revalidateHotkeys: { events.append("hotkeys") },
+            updateCapabilitySummary: { events.append("capabilities") },
+            refreshPermissionsAfterExternalEvent: { events.append($0); return false },
+            appendAudit: { _ in }
+        )
+        let lifecycle = AppLifecycleCoordinator(
+            workspaceNotificationCenter: workspace,
+            notificationCenter: app,
+            onRefresh: operations.refresh
         )
 
-        XCTAssertEqual(events.values, [
-            "hotkey:true", "capabilities", "ai:app-active", "permissions:app-active",
-            "prepare-if-available", "audit:lifecycle.refresh reason=app-active"
-        ])
+        lifecycle.start()
+        lifecycle.start()
+        workspace.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        XCTAssertTrue(events.isEmpty)
+        app.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertEqual(events, ["app-active"])
+        workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+        lifecycle.stop()
+        app.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+        XCTAssertEqual(events, ["app-active", "system-wake", "hotkeys", "capabilities"])
     }
 
-    func testRefreshUsesFullPrepareBeforeOnboardingCompletion() {
-        let events = RefreshEvents()
-        let coordinator = makeCoordinator(events: events)
-
-        coordinator.refresh(
-            reason: "system-wake",
-            selectedModelRuntime: nil,
-            onboardingIsComplete: false
+    func testWakeSkipsSecondRegistrationWhenPermissionsChanged() {
+        let operations = AppOperationalRefreshCoordinator(
+            revalidateHotkeys: { XCTFail("Hotkeys already registered") },
+            updateCapabilitySummary: {},
+            refreshPermissionsAfterExternalEvent: { _ in true },
+            appendAudit: { _ in }
         )
-
-        XCTAssertTrue(events.values.contains("prepare"))
-        XCTAssertFalse(events.values.contains("prepare-if-available"))
-        XCTAssertEqual(events.values[2], "ai:system-wake")
-        XCTAssertEqual(events.values[3], "permissions:system-wake")
-        XCTAssertEqual(events.values.last, "audit:lifecycle.refresh reason=system-wake")
-    }
-
-    func testRefreshSkipsWhisperPreparationForManagedSpeechRuntimes() {
-        for runtime in [VoiceModelRuntime.fluidAudio, .nemoSpeech] {
-            let events = RefreshEvents()
-            let coordinator = makeCoordinator(events: events)
-
-            coordinator.refresh(
-                reason: "app-active",
-                selectedModelRuntime: runtime,
-                onboardingIsComplete: true
-            )
-
-            XCTAssertFalse(events.values.contains("prepare"), "Unexpected prepare for \\(runtime)")
-            XCTAssertFalse(
-                events.values.contains("prepare-if-available"),
-                "Unexpected warm prepare for \\(runtime)"
-            )
-            XCTAssertEqual(events.values, [
-                "hotkey:true", "capabilities", "ai:app-active", "permissions:app-active",
-                "audit:lifecycle.refresh reason=app-active"
-            ])
-        }
-    }
-
-    private func makeCoordinator(events: RefreshEvents) -> AppOperationalRefreshCoordinator {
-        AppOperationalRefreshCoordinator(
-            registerSelectedHotkey: { events.values.append("hotkey:\($0)") },
-            updateCapabilitySummary: { events.values.append("capabilities") },
-            rebuildAIProcessingStack: { events.values.append("ai:\($0)") },
-            refreshPermissionsAfterExternalEvent: { events.values.append("permissions:\($0)") },
-            prepareRuntime: { events.values.append("prepare") },
-            prepareRuntimeIfModelAvailable: { events.values.append("prepare-if-available") },
-            appendAudit: { events.values.append("audit:\($0)") }
-        )
-    }
-
-    private final class RefreshEvents {
-        var values: [String] = []
+        operations.refresh(.systemWake)
     }
 }
-#endif

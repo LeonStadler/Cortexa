@@ -112,6 +112,7 @@ enum AppUninstallCommandRunner {
 enum AppUninstallerError: LocalizedError {
     case invalidAppBundle(URL)
     case missingExecutable
+    case activeOperations(String)
     case loginItemCleanupFailed(String)
     case helperLaunchFailed(String)
     case privacyResetFailed(service: String, bundleIdentifier: String, exitCode: Int32, output: String)
@@ -120,6 +121,8 @@ enum AppUninstallerError: LocalizedError {
         switch self {
         case .invalidAppBundle(let url):
             return "Cortexa konnte das installierte App-Bundle nicht sicher bestimmen: \(url.path)"
+        case .activeOperations(let message):
+            return message
         case .missingExecutable:
             return "Der Cortexa-App-Executable für den Deinstallationshelfer wurde nicht gefunden."
         case .loginItemCleanupFailed(let reason):
@@ -150,6 +153,23 @@ struct AppUninstallCleanup {
     let resetPrivacyService: (String) throws -> Void
 
     func perform(paths: AppUninstallPaths) -> [AppUninstallFailure] {
+        do {
+            guard let failures = try VoiceModelInstaller.withExclusiveDownloadWorkspace(
+                fileManager: fileManager,
+                operation: { performLocked(paths: paths) }
+            ) else {
+                return [AppUninstallFailure(
+                    step: "Modelldownloads",
+                    message: "Ein Modelldownload läuft noch in einem anderen Cortexa-Prozess. Bitte beende diesen und versuche die Deinstallation erneut."
+                )]
+            }
+            return failures
+        } catch {
+            return [AppUninstallFailure(step: "Modelldownloads", message: error.localizedDescription)]
+        }
+    }
+
+    private func performLocked(paths: AppUninstallPaths) -> [AppUninstallFailure] {
         var failures: [AppUninstallFailure] = []
 
         attempt("App-Daten", failures: &failures) {
@@ -197,9 +217,15 @@ struct AppUninstallCleanup {
         for fileName in modelFileNames {
             try removeIfPresent(directory.appendingPathComponent(fileName))
             try removeIfPresent(directory.appendingPathComponent("\(fileName).provenance.json"))
-            try removeIfPresent(
-                directory.appendingPathComponent(".cortexa-model-download-\(fileName).partial")
-            )
+        }
+
+        if fileManager.fileExists(atPath: directory.path) {
+            let entries = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            for entry in entries where modelFileNames.contains(where: {
+                VoiceModelInstaller.isManagedPartialDownload(entry.lastPathComponent, modelFileName: $0)
+            }) {
+                try removeItem(entry)
+            }
         }
 
         try removeDirectoryIfEmpty(directory)
@@ -301,61 +327,104 @@ private struct ManagedNemoRuntimeManifest: Decodable {
     let version: String
 }
 
-enum AppUninstaller {
-    static let helperArgument = "--cortexa-uninstall-helper"
-    @MainActor private static var requestGate = AppUninstallRequestGate()
+/// Each message fits into a single atomic pipe write. A timeout, partial
+/// message, closed pipe or missing approval must never start deletion.
+enum AppUninstallHandshake: String {
+    case ready = "READY\n"
+    case cleanup = "CLEANUP\n"
 
-    @MainActor
-    static var isTerminationHandoffPending: Bool {
-        requestGate.isReserved
+    func send(to output: FileHandle) throws {
+        guard fcntl(output.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+            throw AppUninstallerError.helperLaunchFailed("Die Verbindung zum Helfer ist ungültig.")
+        }
+        try output.write(contentsOf: Data(rawValue.utf8))
     }
 
-    @MainActor
-    static func begin() throws {
+    func receive(from input: FileHandle, timeoutMilliseconds: Int32) throws {
+        var descriptor = pollfd(fd: input.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        let result = poll(&descriptor, 1, timeoutMilliseconds)
+        guard result > 0 else {
+            throw AppUninstallerError.helperLaunchFailed(
+                result == 0 ? "Zeitüberschreitung beim Verbindungsaufbau." : "Die Verbindung wurde unterbrochen."
+            )
+        }
+        guard let message = try input.read(upToCount: 256), message == Data(rawValue.utf8) else {
+            throw AppUninstallerError.helperLaunchFailed("Unerwartete Antwort oder geschlossene Verbindung.")
+        }
+    }
+
+    func receiveOffMainThread(from input: FileHandle, timeoutMilliseconds: Int32) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(with: Result {
+                    try receive(from: input, timeoutMilliseconds: timeoutMilliseconds)
+                })
+            }
+        }
+    }
+}
+
+@MainActor
+enum AppUninstaller {
+    nonisolated static let helperArgument = "--cortexa-uninstall-helper"
+    private static var requestGate = AppUninstallRequestGate()
+
+    static var isBusy: Bool { requestGate.isReserved }
+    static var isTerminationHandoffPending: Bool { requestGate == .released }
+
+    static func begin(prepareForUninstall: @MainActor () async throws -> Void) async throws {
         guard requestGate.reserve() else { return }
         do {
-            try startUninstallHelper()
+            try await prepareForUninstall()
+            try await startUninstallHelper()
         } catch {
             requestGate.reset()
             throw error
         }
+        requestGate = .released
+        NSApplication.shared.terminate(nil)
     }
 
-    @MainActor
-    private static func startUninstallHelper() throws {
-        guard #available(macOS 13.0, *) else {
-            throw AppUninstallerError.loginItemCleanupFailed("macOS 13 oder neuer wird benötigt.")
+    private static func startUninstallHelper() async throws {
+        guard let executableURL = Bundle.main.executableURL else {
+            throw AppUninstallerError.missingExecutable
         }
 
+        let helper = Process()
+        helper.executableURL = executableURL
+        helper.arguments = [Self.helperArgument, String(ProcessInfo.processInfo.processIdentifier)]
+        let readiness = Pipe()
+        let approval = Pipe()
+        helper.standardOutput = readiness
+        helper.standardInput = approval
+        defer {
+            approval.fileHandleForWriting.closeFile()
+            readiness.fileHandleForReading.closeFile()
+        }
         do {
-            let loginServiceStatus = SMAppService.mainApp.status
-            if loginServiceStatus == .enabled || loginServiceStatus == .requiresApproval {
-                try SMAppService.mainApp.unregister()
+            try helper.run()
+            try await AppUninstallHandshake.ready.receiveOffMainThread(
+                from: readiness.fileHandleForReading, timeoutMilliseconds: 5_000)
+            try Task.checkCancellation()
+        } catch {
+            if helper.isRunning { helper.terminate() }
+            throw error
+        }
+
+        let loginStatus = SMAppService.mainApp.status
+        do {
+            if loginStatus == .enabled || loginStatus == .requiresApproval {
+                try await SMAppService.mainApp.unregister()
             }
         } catch {
             throw AppUninstallerError.loginItemCleanupFailed(error.localizedDescription)
         }
-
-        guard let executableURL = Bundle.main.executableURL else {
-            throw AppUninstallerError.missingExecutable
-        }
-        let helper = Process()
-        helper.executableURL = executableURL
-        helper.arguments = [Self.helperArgument, String(ProcessInfo.processInfo.processIdentifier)]
-        let readinessPipe = Pipe()
-        helper.standardOutput = readinessPipe
         do {
-            try helper.run()
-            let readiness = readinessPipe.fileHandleForReading.availableData
-            guard String(data: readiness, encoding: .utf8) == "READY\n" else {
-                throw AppUninstallerError.helperLaunchFailed(
-                    String(data: readiness, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                        ?? "Der Prozess konnte nicht verifiziert werden."
-                )
-            }
+            try Task.checkCancellation()
+            try AppUninstallHandshake.cleanup.send(to: approval.fileHandleForWriting)
         } catch {
             var reason = error.localizedDescription
-            if SMAppService.mainApp.status != .enabled {
+            if loginStatus == .enabled {
                 do {
                     try SMAppService.mainApp.register()
                 } catch {
@@ -364,24 +433,22 @@ enum AppUninstaller {
             }
             throw AppUninstallerError.helperLaunchFailed(reason)
         }
-
-        DispatchQueue.main.async {
-            NSApplication.shared.terminate(nil)
-        }
     }
 }
 
-struct AppUninstallRequestGate {
-    private(set) var isReserved = false
+enum AppUninstallRequestGate {
+    case idle, reserved, released
+    init() { self = .idle }
+    var isReserved: Bool { self != .idle }
 
     mutating func reserve() -> Bool {
-        guard !isReserved else { return false }
-        isReserved = true
+        guard self == .idle else { return false }
+        self = .reserved
         return true
     }
 
     mutating func reset() {
-        isReserved = false
+        if self == .reserved { self = .idle }
     }
 }
 
@@ -412,23 +479,35 @@ enum AppUninstallBundleMover {
     }
 }
 
+@MainActor
 enum AppUninstallHelperMode {
     static func runIfRequested(arguments: [String]) -> Bool {
         guard let helperIndex = arguments.firstIndex(of: AppUninstaller.helperArgument) else {
             return false
         }
         guard arguments.indices.contains(helperIndex + 1),
-              let parentProcessIdentifier = pid_t(arguments[helperIndex + 1])
-        else {
-            writeReadiness("ERROR:Der Deinstallationshelfer hat keine gültige Prozess-ID erhalten.\n")
+              let parentPID = pid_t(arguments[helperIndex + 1]),
+              parentPID > 1, parentPID == getppid(), isAuthorizedParent(parentPID)
+        else { return true }
+
+        // This is a separate process, before any AppShell services or UI start.
+        // An EOF (including a force-quit before approval) is not authorization.
+        do {
+            try AppUninstallHandshake.ready.send(to: .standardOutput)
+            try AppUninstallHandshake.cleanup.receive(from: .standardInput, timeoutMilliseconds: 15_000)
+        } catch {
+            // The parent owns pre-handoff diagnostics and the only error dialog.
             return true
         }
-        guard isAuthorizedParent(parentProcessIdentifier) else {
-            writeReadiness("ERROR:Der Deinstallationshelfer wurde nicht von der laufenden Cortexa-App gestartet.\n")
+        guard waitForParentToExit(parentPID, timeout: .seconds(30)) else {
+            showResult(
+                title: "Deinstallation abgebrochen",
+                message: "Cortexa läuft noch. Die App und ihre Daten wurden nicht gelöscht.",
+                style: .warning
+            )
             return true
         }
-        writeReadiness("READY\n")
-        run(parentProcessIdentifier: parentProcessIdentifier)
+        runCleanup()
         return true
     }
 
@@ -442,12 +521,7 @@ enum AppUninstallHelperMode {
         return true
     }
 
-    private static func writeReadiness(_ message: String) {
-        FileHandle.standardOutput.write(Data(message.utf8))
-    }
-
-    private static func run(parentProcessIdentifier: pid_t) {
-        waitForParentToExit(parentProcessIdentifier)
+    private static func runCleanup() {
         let fileManager = FileManager.default
         let bundleURL = Bundle.main.bundleURL
         guard let bundleIdentifier = Bundle.main.bundleIdentifier else {
@@ -522,11 +596,14 @@ enum AppUninstallHelperMode {
         }
     }
 
-    private static func waitForParentToExit(_ processIdentifier: pid_t) {
-        guard processIdentifier > 1 else { return }
-        while kill(processIdentifier, 0) == 0 || errno == EPERM {
+    nonisolated static func waitForParentToExit(_ pid: pid_t, timeout: Duration) -> Bool {
+        guard pid > 1 else { return false }
+        let deadline = ContinuousClock.now + timeout
+        while kill(pid, 0) == 0 || errno == EPERM {
+            guard ContinuousClock.now < deadline else { return false }
             Thread.sleep(forTimeInterval: 0.1)
         }
+        return errno == ESRCH
     }
 
     private static func deleteRemoteProviderSecrets() throws {
@@ -566,7 +643,7 @@ enum AppUninstallHelperMode {
         alert.alertStyle = style
         alert.addButton(withTitle: "OK")
         NSApplication.shared.setActivationPolicy(.accessory)
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate()
         alert.runModal()
     }
 }

@@ -49,7 +49,7 @@ struct OnboardingView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             appState.refreshVoiceModelCatalog()
-            appState.refreshPermissionStatesWithStabilization()
+            appState.refreshPermissionStates()
             startStandardModelDownloadIfNeeded()
         }
         .onChange(of: coordinator.currentStep) { _, newStep in
