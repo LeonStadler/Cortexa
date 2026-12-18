@@ -48,6 +48,7 @@ public struct TextTargetSnapshot {
 
     #if os(macOS)
     public let element: AXUIElement
+    public let binding: AXTextBinding?
     #endif
 
     #if os(macOS)
@@ -57,7 +58,8 @@ public struct TextTargetSnapshot {
         insertionRange: NSRange,
         capturedValue: String,
         fallbackBundleIdentifier: String?,
-        element: AXUIElement
+        element: AXUIElement,
+        binding: AXTextBinding?
     ) {
         self.bindingID = bindingID
         self.capturedAt = capturedAt
@@ -65,6 +67,7 @@ public struct TextTargetSnapshot {
         self.capturedValue = capturedValue
         self.fallbackBundleIdentifier = fallbackBundleIdentifier
         self.element = element
+        self.binding = binding
     }
     #else
     public init(

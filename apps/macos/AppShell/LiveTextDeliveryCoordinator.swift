@@ -39,6 +39,9 @@ internal final class LiveTextDeliveryCoordinator {
     private var mayAcquireTarget = false
     private var hasReportedBoundTargetLoss = false
     private var latestPreview = ""
+    /// The last text confirmed in the target can differ from a preview received while paused.
+    private var lastInsertedText = ""
+    private var resumeAfterFocusLoss = false
     private var isWaitingForTarget = false
     private var lastRecoverableInsertDiagnosticAt: Date?
 
@@ -64,6 +67,7 @@ internal final class LiveTextDeliveryCoordinator {
             mayAcquireTarget = target == nil
             hasReportedBoundTargetLoss = false
             latestPreview = ""
+            lastInsertedText = ""
             isWaitingForTarget = target == nil
             lastRecoverableInsertDiagnosticAt = nil
         }
@@ -77,9 +81,35 @@ internal final class LiveTextDeliveryCoordinator {
         }
     }
 
+    internal func bindManualTarget(_ target: LockedTextTarget) -> String {
+        lock.withLock {
+            let pending = latestPreview
+            var safeTarget = target
+            safeTarget.permitsAutoSend = false
+            self.target = safeTarget
+            sessionHadBoundTarget = true
+            mayAcquireTarget = false
+            isWaitingForTarget = false
+            latestPreview = ""
+            lastInsertedText = ""
+            return pending
+        }
+    }
+
     /// Updates the waiting projection when the final-delivery path waits for a new target.
     internal func setWaitingForTarget(_ isWaiting: Bool) {
         lock.withLock { isWaitingForTarget = isWaiting }
+    }
+
+    internal func disableAutomaticTargetAcquisition() {
+        lock.withLock {
+            mayAcquireTarget = false
+            isWaitingForTarget = false
+        }
+    }
+
+    internal func configureFocusRecovery(_ enabled: Bool) {
+        lock.withLock { resumeAfterFocusLoss = enabled }
     }
 
     /// Stops retaining target or preview state when the active dictation session is cleaned up.
@@ -121,7 +151,7 @@ internal final class LiveTextDeliveryCoordinator {
         let preservingPrefixLength = currentState.target == nil
             ? 0
             : insertionService.streamingPreservedPrefixLength(
-                previousText: currentState.latestPreview,
+                previousText: lock.withLock { lastInsertedText },
                 newText: patchText,
                 maximumMutableCharacterCount: maximumMutableCharacterCount)
 
@@ -136,6 +166,19 @@ internal final class LiveTextDeliveryCoordinator {
                 preservingPrefixLength)
             recordSuccessfulInsertion(insertedTarget, text: patchText, operations: operations)
         } catch {
+            if lock.withLock({ resumeAfterFocusLoss }), !activeTarget.isFocused,
+               isRecoverableInsertionFailure(error) {
+                lock.withLock {
+                    var safeTarget = activeTarget
+                    safeTarget.permitsAutoSend = false
+                    target = safeTarget
+                    latestPreview = patchText
+                    isWaitingForTarget = true
+                }
+                operations.publishTranscript(patchText)
+                operations.scheduleRetry()
+                return
+            }
             updateTarget(nil)
             operations.updateTargetAvailability(nil)
             guard lock.withLock({ mayAcquireTarget }) else {
@@ -170,11 +213,18 @@ internal final class LiveTextDeliveryCoordinator {
     /// The caller performs that session check on the insertion queue before invoking this method.
     internal func retryPendingInsertion(operations: LiveTextDeliveryOperations) {
         let pendingState = state
-        guard pendingState.isWaitingForTarget,
-              !pendingState.latestPreview.isEmpty,
-              let resolvedTarget = operations.resolveAvailableTarget()
-        else {
-            return
+        guard pendingState.isWaitingForTarget, !pendingState.latestPreview.isEmpty else { return }
+        let resolvedTarget: LockedTextTarget
+        if let original = pendingState.target {
+            guard original.isFocused else { return }
+            guard original.isUnchanged else {
+                retainPreviewAfterBoundTargetLoss(pendingState.latestPreview, operations: operations)
+                return
+            }
+            resolvedTarget = original
+        } else {
+            guard let found = operations.resolveAvailableTarget() else { return }
+            resolvedTarget = found
         }
 
         do {
@@ -209,13 +259,14 @@ internal final class LiveTextDeliveryCoordinator {
         operations: LiveTextDeliveryOperations
     ) {
         var updatedTarget = target
-        updatedTarget.insertedLength = text.count
+        updatedTarget.insertedLength = text.utf16.count
         lock.withLock {
             self.target = updatedTarget
             sessionHadBoundTarget = true
             mayAcquireTarget = false
             isWaitingForTarget = false
             latestPreview = text
+            lastInsertedText = text
         }
         operations.updateTargetAvailability(updatedTarget)
         operations.publishTranscript(text)

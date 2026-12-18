@@ -7,10 +7,44 @@ import DictationOrchestrationCore
 import Foundation
 import SnippetCore
 import XCTest
+import TextTargetMac
 @testable import AppShellSupport
 
 @MainActor
 final class DictationRuntimeServicesTests: XCTestCase {
+    func testLiveAINonRetryableProviderFailurePausesUntilSessionReset() {
+        let coordinator = LiveAIResilienceCoordinator()
+        let start = Date(timeIntervalSince1970: 1_000)
+        coordinator.recordLiveOutcome(
+            .httpFailure(text: "Rohtext", modelID: "remote", status: 401), at: start)
+        XCTAssertFalse(coordinator.shouldAttemptLiveProcessing(at: start.addingTimeInterval(600)))
+        coordinator.reset()
+        XCTAssertTrue(coordinator.shouldAttemptLiveProcessing(at: start.addingTimeInterval(600)))
+    }
+
+    func testLiveAIStopsAfterThreeTransientFailuresWithoutSuccessUntilSessionReset() {
+        let coordinator = LiveAIResilienceCoordinator()
+        let start = Date(timeIntervalSince1970: 1_000)
+        let failure = AIProcessingOutcome.httpFailure(text: "Rohtext", modelID: "remote", status: 429)
+        XCTAssertFalse(coordinator.recordLiveOutcome(failure, at: start))
+        XCTAssertFalse(coordinator.recordLiveOutcome(failure, at: start.addingTimeInterval(8)))
+        XCTAssertTrue(coordinator.recordLiveOutcome(failure, at: start.addingTimeInterval(16)))
+        XCTAssertFalse(coordinator.shouldAttemptLiveProcessing(at: start.addingTimeInterval(600)))
+        coordinator.reset()
+        XCTAssertTrue(coordinator.shouldAttemptLiveProcessing(at: start.addingTimeInterval(600)))
+    }
+
+    func testSuccessfulLiveAIResetsTransientFailureCount() {
+        let coordinator = LiveAIResilienceCoordinator()
+        let start = Date(timeIntervalSince1970: 1_000)
+        let failure = AIProcessingOutcome.httpFailure(text: "Rohtext", modelID: "remote", status: 503)
+        coordinator.recordLiveOutcome(failure, at: start)
+        coordinator.recordLiveOutcome(failure, at: start.addingTimeInterval(8))
+        coordinator.recordLiveOutcome(.processed(text: "Text", modelID: "remote"), at: start.addingTimeInterval(16))
+        XCTAssertFalse(coordinator.recordLiveOutcome(failure, at: start.addingTimeInterval(17)))
+        XCTAssertTrue(coordinator.shouldAttemptLiveProcessing(at: start.addingTimeInterval(25)))
+    }
+
     func testLiveAIResilienceCoordinatorKeepsCooldownAndDiagnosticPolicy() {
         let coordinator = LiveAIResilienceCoordinator()
         let now = Date(timeIntervalSince1970: 1_000)
@@ -37,6 +71,10 @@ final class DictationRuntimeServicesTests: XCTestCase {
 
         XCTAssertTrue(coordinator.shouldAttemptLiveProcessing(at: now))
         XCTAssertTrue(coordinator.shouldEmitLiveFailureDiagnostic(message: "timeout", at: now))
+        coordinator.recordLiveOutcome(
+            .retryableFallback(text: "Rohtext", modelID: "remote-model", reason: "HTTP 429"), at: now)
+        XCTAssertFalse(coordinator.shouldAttemptLiveProcessing(at: now.addingTimeInterval(7)))
+        XCTAssertTrue(coordinator.shouldAttemptLiveProcessing(at: now.addingTimeInterval(8)))
     }
 
     func testAudioProcessingCoordinatorOwnsActivityAndPreprocessingLifecycle() {
@@ -84,8 +122,6 @@ final class DictationRuntimeServicesTests: XCTestCase {
         let service = FinalTranscriptDeliveryService()
         var copiedText: String?
         var waitingStates: [Bool] = []
-        var resolveCalls = 0
-        var waitCalls = 0
         var insertCalls = 0
 
         let outcome = await service.deliverFinalText(
@@ -99,14 +135,6 @@ final class DictationRuntimeServicesTests: XCTestCase {
             activeStreamingTarget: nil,
             sessionHadBoundTarget: false,
             isAccessibilityTrusted: { true },
-            resolveAvailableTextTarget: {
-                resolveCalls += 1
-                return nil
-            },
-            waitForAvailableTextTarget: { _ in
-                waitCalls += 1
-                return nil
-            },
             setWaitingForInsertionTarget: { waitingStates.append($0) },
             copyTranscriptToClipboard: { copiedText = $0 },
             insertFinalText: { _, _, _, _ in
@@ -119,15 +147,12 @@ final class DictationRuntimeServicesTests: XCTestCase {
                 return FinalInsertionMetrics(path: "unused", clipboardRestoreScheduled: false, autoSent: false)
             },
             publishDiagnostic: { _ in },
-            publishFinalDeliveryMetrics: { _ in },
-            pendingInsertionTimeoutNanoseconds: 1
+            publishFinalDeliveryMetrics: { _ in }
         )
 
         XCTAssertEqual(outcome, .copiedToClipboard)
         XCTAssertEqual(copiedText, "Hallo Welt")
         XCTAssertEqual(waitingStates, [false])
-        XCTAssertEqual(resolveCalls, 0)
-        XCTAssertEqual(waitCalls, 0)
         XCTAssertEqual(insertCalls, 0)
     }
 
@@ -155,8 +180,6 @@ final class DictationRuntimeServicesTests: XCTestCase {
             activeStreamingTarget: target,
             sessionHadBoundTarget: true,
             isAccessibilityTrusted: { true },
-            resolveAvailableTextTarget: { nil },
-            waitForAvailableTextTarget: { _ in nil },
             setWaitingForInsertionTarget: { _ in },
             copyTranscriptToClipboard: { _ in },
             insertFinalText: { _, _, _, _ in
@@ -172,8 +195,7 @@ final class DictationRuntimeServicesTests: XCTestCase {
                 return FinalInsertionMetrics(path: "axValueSet", clipboardRestoreScheduled: false, autoSent: false)
             },
             publishDiagnostic: { _ in },
-            publishFinalDeliveryMetrics: { _ in },
-            pendingInsertionTimeoutNanoseconds: 1
+            publishFinalDeliveryMetrics: { _ in }
         )
 
         XCTAssertEqual(outcome, .inserted)
@@ -200,8 +222,6 @@ final class DictationRuntimeServicesTests: XCTestCase {
                     activeStreamingTarget: target,
                     sessionHadBoundTarget: true,
                     isAccessibilityTrusted: { true },
-                    resolveAvailableTextTarget: { nil },
-                    waitForAvailableTextTarget: { _ in nil },
                     setWaitingForInsertionTarget: { _ in },
                     copyTranscriptToClipboard: { _ in },
                     insertFinalText: { _, _, _, _ in
@@ -215,8 +235,7 @@ final class DictationRuntimeServicesTests: XCTestCase {
                             path: "replace", clipboardRestoreScheduled: false, autoSent: false)
                     },
                     publishDiagnostic: { _ in },
-                    publishFinalDeliveryMetrics: { _ in },
-                    pendingInsertionTimeoutNanoseconds: 1
+                    publishFinalDeliveryMetrics: { _ in }
                 )
 
                 XCTAssertEqual(outcome, .inserted)
@@ -229,8 +248,6 @@ final class DictationRuntimeServicesTests: XCTestCase {
     func testFinalDeliveryDoesNotResolveOrWaitForAnotherTargetAfterBoundTargetFails() async {
         let service = FinalTranscriptDeliveryService()
         let activeTarget = makeTarget()
-        var resolveCalls = 0
-        var waitCalls = 0
         var replaceCalls = 0
         var copiedText: String?
 
@@ -245,8 +262,6 @@ final class DictationRuntimeServicesTests: XCTestCase {
             activeStreamingTarget: activeTarget,
             sessionHadBoundTarget: true,
             isAccessibilityTrusted: { true },
-            resolveAvailableTextTarget: { resolveCalls += 1; return makeTarget() },
-            waitForAvailableTextTarget: { _ in waitCalls += 1; return makeTarget() },
             setWaitingForInsertionTarget: { _ in },
             copyTranscriptToClipboard: { copiedText = $0 },
             insertFinalText: { _, _, _, _ in
@@ -258,15 +273,12 @@ final class DictationRuntimeServicesTests: XCTestCase {
                 throw FocusUnavailableError()
             },
             publishDiagnostic: { _ in },
-            publishFinalDeliveryMetrics: { _ in },
-            pendingInsertionTimeoutNanoseconds: 1
+            publishFinalDeliveryMetrics: { _ in }
         )
 
         XCTAssertEqual(outcome, .copiedToClipboard)
         XCTAssertEqual(copiedText, "final text")
         XCTAssertEqual(replaceCalls, 1)
-        XCTAssertEqual(resolveCalls, 0)
-        XCTAssertEqual(waitCalls, 0)
     }
 
     func testFinalDeliveryNoTargetMatrixKeepsTextSafeOrCopiesIt() async {
@@ -286,8 +298,6 @@ final class DictationRuntimeServicesTests: XCTestCase {
                 activeStreamingTarget: nil,
                 sessionHadBoundTarget: false,
                 isAccessibilityTrusted: { true },
-                resolveAvailableTextTarget: { nil },
-                waitForAvailableTextTarget: { _ in nil },
                 setWaitingForInsertionTarget: { waitingStates.append($0) },
                 copyTranscriptToClipboard: { copiedText = $0 },
                 insertFinalText: { _, _, _, _ in
@@ -299,8 +309,7 @@ final class DictationRuntimeServicesTests: XCTestCase {
                     return FinalInsertionMetrics(path: "unused", clipboardRestoreScheduled: false, autoSent: false)
                 },
                 publishDiagnostic: { _ in },
-                publishFinalDeliveryMetrics: { _ in },
-                pendingInsertionTimeoutNanoseconds: 1
+                publishFinalDeliveryMetrics: { _ in }
             )
 
             XCTAssertEqual(
@@ -308,14 +317,12 @@ final class DictationRuntimeServicesTests: XCTestCase {
                 fallbackToClipboard ? .copiedToClipboard : .historyOnlyNoTarget
             )
             XCTAssertEqual(copiedText, fallbackToClipboard ? "final text" : nil)
-            XCTAssertEqual(waitingStates, [true, false])
+            XCTAssertEqual(waitingStates, [false])
         }
     }
 
     func testPreviouslyBoundButLostTargetIsNotTreatedAsNoTargetAtStartup() async {
         let service = FinalTranscriptDeliveryService()
-        var resolveCalls = 0
-        var waitCalls = 0
         var copiedText: String?
 
         let outcome = await service.deliverFinalText(
@@ -328,8 +335,6 @@ final class DictationRuntimeServicesTests: XCTestCase {
             activeStreamingTarget: nil,
             sessionHadBoundTarget: true,
             isAccessibilityTrusted: { true },
-            resolveAvailableTextTarget: { resolveCalls += 1; return self.makeTarget() },
-            waitForAvailableTextTarget: { _ in waitCalls += 1; return self.makeTarget() },
             setWaitingForInsertionTarget: { _ in },
             copyTranscriptToClipboard: { copiedText = $0 },
             insertFinalText: { _, _, _, _ in
@@ -341,13 +346,10 @@ final class DictationRuntimeServicesTests: XCTestCase {
                 return FinalInsertionMetrics(path: "unused", clipboardRestoreScheduled: false, autoSent: false)
             },
             publishDiagnostic: { _ in },
-            publishFinalDeliveryMetrics: { _ in },
-            pendingInsertionTimeoutNanoseconds: 1)
+            publishFinalDeliveryMetrics: { _ in })
 
         XCTAssertEqual(outcome, .historyOnlyNoTarget)
         XCTAssertNil(copiedText)
-        XCTAssertEqual(resolveCalls, 0)
-        XCTAssertEqual(waitCalls, 0)
     }
 
     func testKeyboardDeliveryRequiresTheSameFocusedAccessibilityElement() {
@@ -401,25 +403,43 @@ final class DictationRuntimeServicesTests: XCTestCase {
             }
     }
 
-    func testResolveAvailableTextTargetDoesNotReuseAnOldTargetWhenFocusIsUnavailable() {
-        let service = FocusedTextTargetService()
-        let staleTarget = LockedTextTarget(
-            element: AXUIElementCreateSystemWide(),
-            insertionLocation: 0,
-            originalSelectedLength: 0,
-            fallbackBundleIdentifier: "com.example.previous-editor",
-            prefersKeyboardInsertion: false,
-            insertedLength: 0
-        )
+    func testInvalidFieldIdentityCannotReceiveOrReplaceText() {
+        let target = makeTarget()
+        XCTAssertFalse(target.isFocused)
+        XCTAssertFalse(target.isUnchanged)
+        XCTAssertThrowsError(try target.replacing("unsafe", allowPaste: true, restoreClipboard: true, preservingPrefixLength: 0))
+    }
 
-        let target = service.resolveAvailableTextTarget(
-            currentTarget: nil,
-            captureFocusedTextTarget: { throw FocusUnavailableError() },
-            captureFocusedTargetForPasteFallback: { nil },
-            refreshLockedTextTarget: { _ in staleTarget }
-        )
+    func testAXReplacementUsesUTF16AndRejectsSplitCharacters() throws {
+        let value = "👩‍💻e\u{301}A"
+        let selection = (value as NSString).range(of: "A")
+        let updated = try XCTUnwrap(TextReplacement(value: value, range: selection, text: "🚀"))
+        XCTAssertEqual(updated.value, "👩‍💻e\u{301}🚀")
+        XCTAssertEqual(updated.caret.location, updated.value.utf16.count)
+        XCTAssertNil(TextReplacement(value: value, range: NSRange(location: 1, length: 1), text: "oops"))
+        XCTAssertNil(TextReplacement(value: value, range: NSRange(location: 99, length: 0), text: "oops"))
+    }
 
-        XCTAssertNil(target)
+    func testStreamingPastePreservesOnlyIdenticalUTF16Prefix() throws {
+        let value = "vor 👩‍💻 hello world danach"
+        let inserted = (value as NSString).range(of: "👩‍💻 hello world")
+        let patch = try XCTUnwrap(StreamingTextReplacement(
+            value: value, insertedRange: inserted, text: "👩‍💻 hello brave world", requestedPrefix: 50))
+        XCTAssertEqual((value as NSString).substring(with: patch.range), "world")
+        XCTAssertEqual(patch.suffix, "brave world")
+        XCTAssertNil(StreamingTextReplacement(value: value, insertedRange: NSRange(location: 5, length: 1),
+                                               text: "x", requestedPrefix: 1))
+    }
+
+    func testKeyboardChunkBoundaryNeverSplitsSurrogatePairs() throws {
+        let service = StreamingTextInsertionService()
+        let text = String(repeating: "a", count: 47) + "🚀Ende"
+        var posted = ""
+        try service.postKeyboardTextChunks(Array(text.utf16), isTargetFocused: { true }) { chunk, mark in
+            posted += String(decoding: chunk, as: UTF16.self)
+            mark()
+        }
+        XCTAssertEqual(posted, text)
     }
 
     private func makeOptions(

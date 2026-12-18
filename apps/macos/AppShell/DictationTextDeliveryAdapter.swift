@@ -3,7 +3,6 @@ import Foundation
 /// Keeps macOS text target, clipboard, and insertion effects outside the dictation runtime.
 /// Session and presentation state remain owned by their callers and are supplied through ports.
 internal struct DictationTextDeliveryAdapter {
-    static let pendingInsertionTimeoutNanoseconds: UInt64 = 5_000_000_000
     static let pendingInsertionPollNanoseconds: UInt64 = 150_000_000
 
     private let focusedTargetService: FocusedTextTargetService
@@ -44,27 +43,12 @@ internal struct DictationTextDeliveryAdapter {
         self.publishDebug = publishDebug
     }
 
+    func resolveAvailableTextTarget() -> LockedTextTarget? {
+        focusedTargetService.resolveAvailableTextTarget()
+    }
+
     func captureFocusedTextTarget() throws -> LockedTextTarget {
         try focusedTargetService.captureFocusedTextTarget()
-    }
-
-    func resolveAvailableTextTarget() -> LockedTextTarget? {
-        focusedTargetService.resolveAvailableTextTarget(
-            currentTarget: liveDeliveryCoordinator.state.target,
-            captureFocusedTextTarget: { try captureFocusedTextTarget() },
-            captureFocusedTargetForPasteFallback: {
-                focusedTargetService.captureFocusedTargetForPasteFallback()
-            },
-            refreshLockedTextTarget: { try focusedTargetService.refreshLockedTextTarget($0) }
-        )
-    }
-
-    func waitForAvailableTextTarget(timeoutNanoseconds: UInt64) async -> LockedTextTarget? {
-        await focusedTargetService.waitForAvailableTextTarget(
-            timeoutNanoseconds: timeoutNanoseconds,
-            pollNanoseconds: Self.pendingInsertionPollNanoseconds,
-            resolveAvailableTextTarget: { resolveAvailableTextTarget() }
-        )
     }
 
     func deliverFinalText(_ finalText: String) async -> FinalTranscriptDeliveryOutcome {
@@ -74,10 +58,6 @@ internal struct DictationTextDeliveryAdapter {
             activeStreamingTarget: liveDeliveryCoordinator.state.target,
             sessionHadBoundTarget: liveDeliveryCoordinator.state.sessionHadBoundTarget,
             isAccessibilityTrusted: isAccessibilityTrusted,
-            resolveAvailableTextTarget: { resolveAvailableTextTarget() },
-            waitForAvailableTextTarget: { timeout in
-                await waitForAvailableTextTarget(timeoutNanoseconds: timeout)
-            },
             setWaitingForInsertionTarget: setWaitingForInsertionTarget,
             copyTranscriptToClipboard: copyTranscriptToClipboard,
             insertFinalText: { text, target, options, allowFallbackPaste in
@@ -95,8 +75,7 @@ internal struct DictationTextDeliveryAdapter {
                     allowFallbackPaste: allowFallbackPaste)
             },
             publishDiagnostic: publishDiagnostic,
-            publishFinalDeliveryMetrics: publishFinalDeliveryMetrics,
-            pendingInsertionTimeoutNanoseconds: Self.pendingInsertionTimeoutNanoseconds
+            publishFinalDeliveryMetrics: publishFinalDeliveryMetrics
         )
     }
 
@@ -164,7 +143,7 @@ internal struct DictationTextDeliveryAdapter {
             allowFallbackPaste: allowFallbackPaste,
             preservingPrefixLength: 0)
         var autoSent = false
-        if options.autoSendAfterPaste {
+        if options.autoSendAfterPaste && lockedTarget.permitsAutoSend {
             try insertionService.sendReturnKey(for: lockedTarget)
             autoSent = true
         }

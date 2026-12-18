@@ -4,6 +4,37 @@ import XCTest
 
 @MainActor
 final class LiveTextDeliveryCoordinatorTests: XCTestCase {
+    func testManualTargetDisablesAutoSendAndReturnsPendingPreview() {
+        let coordinator = makeCoordinator()
+        coordinator.begin(target: nil)
+        coordinator.disableAutomaticTargetAcquisition()
+        coordinator.insertLivePatch(
+            "Zwischentext",
+            maximumMutableCharacterCount: 72,
+            operations: makeOperations(resolve: { nil }, insert: { _, _, _, _ in
+                XCTFail("No target is bound")
+                return self.makeTarget()
+            }))
+
+        let pending = coordinator.bindManualTarget(makeTarget())
+        XCTAssertEqual(pending, "Zwischentext")
+        XCTAssertEqual(coordinator.state.target?.permitsAutoSend, false)
+        XCTAssertTrue(coordinator.state.sessionHadBoundTarget)
+    }
+    func testDisabledAutomaticTargetAcquisitionRetainsPreviewWithoutResolving() {
+        let coordinator = makeCoordinator()
+        coordinator.begin(target: nil)
+        coordinator.disableAutomaticTargetAcquisition()
+        coordinator.insertLivePatch(
+            "gesprochener Text",
+            maximumMutableCharacterCount: 72,
+            operations: makeOperations(
+                resolve: { XCTFail("Automatic target resolution is disabled"); return nil },
+                insert: { _, _, _, _ in XCTFail("No target is bound"); return self.makeTarget() }))
+        XCTAssertNil(coordinator.state.target)
+        XCTAssertFalse(coordinator.state.isWaitingForTarget)
+        XCTAssertEqual(coordinator.state.latestPreview, "gesprochener Text")
+    }
     func testMissingTargetRetainsLatestPreviewAndSchedulesRetry() {
         let coordinator = makeCoordinator()
         coordinator.begin(target: nil)
