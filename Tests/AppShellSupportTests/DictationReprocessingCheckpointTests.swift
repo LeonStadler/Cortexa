@@ -9,6 +9,14 @@ import XCTest
 @testable import AppShellSupport
 
 final class DictationReprocessingCheckpointTests: XCTestCase {
+    func testReprocessingModelRevisionCompatibility() {
+        XCTAssertTrue(DictationReprocessingAudioTranscriber.isCompatibleRevision(saved: nil, installed: "revision"))
+        XCTAssertTrue(DictationReprocessingAudioTranscriber.isCompatibleRevision(saved: nil, installed: nil))
+        XCTAssertTrue(DictationReprocessingAudioTranscriber.isCompatibleRevision(saved: "revision", installed: "revision"))
+        XCTAssertFalse(DictationReprocessingAudioTranscriber.isCompatibleRevision(saved: "revision", installed: "other"))
+        XCTAssertFalse(DictationReprocessingAudioTranscriber.isCompatibleRevision(saved: "revision", installed: nil))
+    }
+
     func testResumeUsesBoundRevisionAfterSelectionChangesEvenWithAudio() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

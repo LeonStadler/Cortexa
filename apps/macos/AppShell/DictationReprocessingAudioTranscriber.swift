@@ -38,11 +38,17 @@ final class DictationReprocessingAudioTranscriber: DictationReprocessingAudioTra
             throw JobPersistenceError.invalidData(
                 "Das gespeicherte Sprachmodell \(snapshot.modelID) ist nicht mehr im Modellkatalog verfügbar.")
         }
-        let modelURL = try speechModelArtifactLocator.resolve(
+        let artifact = try speechModelArtifactLocator.resolveArtifact(
             for: descriptor,
             modelFileName: modelFileName)
+        let modelURL = artifact.artifactURL
         guard FileManager.default.fileExists(atPath: modelURL.path) else {
             throw ASREngineError.modelNotLoaded
+        }
+        let installedRevision = try speechModelArtifactLocator.installedRevision(for: artifact)
+        guard Self.isCompatibleRevision(saved: snapshot.modelRevision, installed: installedRevision) else {
+            throw JobPersistenceError.invalidData(
+                "Die Modellrevision hat sich geändert. Bitte mit den aktuellen Einstellungen erneut transkribieren.")
         }
         let configuration = try SnapshotASRConfigurationResolver().resolve(
             snapshot: snapshot,
@@ -52,5 +58,10 @@ final class DictationReprocessingAudioTranscriber: DictationReprocessingAudioTra
         try await engine.prepare(modelAt: modelURL, config: configuration)
         try Task.checkCancellation()
         return try await engine.transcribeFile(url: audioURL, configuration: configuration)
+    }
+
+    static func isCompatibleRevision(saved: String?, installed: String?) -> Bool {
+        guard let saved else { return true }
+        return saved == installed
     }
 }
