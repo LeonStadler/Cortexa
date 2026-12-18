@@ -30,7 +30,7 @@ final class AppLifecycleSettingsControllerTests: XCTestCase {
 
         XCTAssertEqual(
             effects.events,
-            ["dock:true:persisted", "reopen-settings", "login:true:persisted", "updates:true:persisted"])
+            ["dock:true:persisted", "login:true:persisted", "updates:true:persisted"])
         XCTAssertEqual(
             controller.settings,
             AppLifecycleSettingsSnapshot(
@@ -76,10 +76,6 @@ private final class RecordingAppLifecycleSettingsEffects: AppLifecycleSettingsEf
         let persisted = userDefaults.object(forKey: MacAppPreferencesStore.Keys.showInDock) as? Bool
         events.append("dock:\(showInDock):\(persisted == showInDock ? "persisted" : "missing")")
         return activationPolicyResult
-    }
-
-    func scheduleSettingsReopenAfterDockPolicyChange() {
-        events.append("reopen-settings")
     }
 
     func syncLaunchOnLogin(isEnabled: Bool) {

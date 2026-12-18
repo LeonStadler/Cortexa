@@ -12,10 +12,7 @@ final class MacAppStateLifecycleAndContextFacadeTests: XCTestCase {
         )
         let facade = MacAppStateLifecyclePolicyFacade(
             appConfiguration: configuration,
-            appendDiagnostic: { _ in },
-            currentOpenSettingsHandler: { nil },
-            currentDockPolicySettingsReopenWorkItem: { nil },
-            setDockPolicySettingsReopenWorkItem: { _ in }
+            appendDiagnostic: { _ in }
         )
 
         let snapshot = facade.updaterStateSnapshot()
@@ -94,10 +91,7 @@ final class MacAppStateLifecycleAndContextFacadeTests: XCTestCase {
     {
         MacAppStateLifecyclePolicyFacade(
             appConfiguration: configuration,
-            appendDiagnostic: { _ in },
-            currentOpenSettingsHandler: { nil },
-            currentDockPolicySettingsReopenWorkItem: { nil },
-            setDockPolicySettingsReopenWorkItem: { _ in })
+            appendDiagnostic: { _ in })
     }
 }
 #endif

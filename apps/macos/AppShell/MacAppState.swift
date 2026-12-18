@@ -692,7 +692,6 @@ final class MacAppState: ObservableObject {
             appendDiagnostic: { [unowned self] message in
                 self.appendDiagnostic(message)
             }))
-    private var dockPolicySettingsReopenWorkItem: DispatchWorkItem?
     var checkForUpdatesHandler: (() -> Void)?
     var openSettingsHandler: (() -> Void)?
 
@@ -715,15 +714,6 @@ final class MacAppState: ObservableObject {
         appConfiguration: self.appConfiguration,
         appendDiagnostic: { [unowned self] line in
             self.appendDiagnostic(line)
-        },
-        currentOpenSettingsHandler: { [unowned self] in
-            self.openSettingsHandler
-        },
-        currentDockPolicySettingsReopenWorkItem: { [unowned self] in
-            self.dockPolicySettingsReopenWorkItem
-        },
-        setDockPolicySettingsReopenWorkItem: { [unowned self] workItem in
-            self.dockPolicySettingsReopenWorkItem = workItem
         }
     )
     lazy var hotkeyRegistrationFacade = MacAppStateHotkeyFacade(hotkeyManager: hotkeyManager)
@@ -1006,10 +996,6 @@ final class MacAppState: ObservableObject {
 
     func observeUpdaterStatus(_ updaterController: SparkleUpdaterController) {
         appShellObservationBridge.observe(updaterController.objectWillChange)
-    }
-
-    deinit {
-        dockPolicySettingsReopenWorkItem?.cancel()
     }
 
     func onboardingDidComplete() {

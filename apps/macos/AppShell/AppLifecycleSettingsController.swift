@@ -19,7 +19,6 @@ extension AppLifecycleSettingsSnapshot {
 @MainActor
 protocol AppLifecycleSettingsEffecting: AnyObject {
     func applyActivationPolicy(showInDock: Bool) -> Bool
-    func scheduleSettingsReopenAfterDockPolicyChange()
     func syncLaunchOnLogin(isEnabled: Bool)
     func syncAutomaticUpdateChecks(_ enabled: Bool)
 }
@@ -49,9 +48,7 @@ final class AppLifecycleSettingsController: ObservableObject {
         settings.showInDock = enabled
         preferencesStore.save(enabled, forKey: MacAppPreferencesStore.Keys.showInDock)
         guard let effects else { preconditionFailure("App lifecycle effects must be connected before settings change.") }
-        if effects.applyActivationPolicy(showInDock: enabled) {
-            effects.scheduleSettingsReopenAfterDockPolicyChange()
-        }
+        _ = effects.applyActivationPolicy(showInDock: enabled)
     }
 
     func setLaunchOnLoginEnabled(_ enabled: Bool) {
