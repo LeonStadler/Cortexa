@@ -226,6 +226,7 @@ final class DictationRuntime: @unchecked Sendable {
                         self?.sessionState.requestStart(sessionID: sessionID, mode: mode)
                             ?? .ignoredStaleSession
                     },
+                    invalidateASRCallbacks: { [weak self] _ in self?.invalidateASRCallbacks() },
                     beginSessionStatus: { [weak self] sessionID in
                         self?.eventPublisher.beginSession(sessionID: sessionID)
                     },
@@ -248,7 +249,6 @@ final class DictationRuntime: @unchecked Sendable {
                         return self.sessionStartAdmissionCoordinator.admit(options: options)
                     },
                     publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
-                    invalidateASRCallbacks: { [weak self] in self?.invalidateASRCallbacks() },
                     registerStartTask: { [weak self] sessionID, options, reprocessingTask in
                         guard let self else { return }
                         await self.sessionLifecycleCoordinator.registerStartTask(for: sessionID) { [weak self] in

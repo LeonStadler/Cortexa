@@ -4,7 +4,6 @@ struct DictationStartRequestOperations: Sendable {
     let cancelPendingUnloadAndWait: @Sendable () async -> Void
     let admit: @Sendable (DictationStartOptions) -> DictationSessionStartAdmission
     let publishDiagnostic: @Sendable (String) -> Void
-    let invalidateASRCallbacks: @Sendable () -> Void
     let registerStartTask: @Sendable (UUID, DictationStartOptions, Task<Void, Error>?) async -> Void
     let cancelReprocessingTask: @Sendable (Task<Void, Error>?) -> Void
 }
@@ -27,7 +26,6 @@ struct DictationStartRequestCoordinator: Sendable {
             return
         }
 
-        operations.invalidateASRCallbacks()
         await operations.registerStartTask(sessionID, options, reprocessingTask)
         operations.cancelReprocessingTask(reprocessingTask)
     }

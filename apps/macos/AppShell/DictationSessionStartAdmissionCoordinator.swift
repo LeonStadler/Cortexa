@@ -11,6 +11,7 @@ struct DictationSessionStartAdmissionOperations: Sendable {
     let beginAIProcessingSession: @Sendable (UUID) -> Bool
     let endAIProcessingSession: @Sendable (UUID) -> Void
     let applyStartRequested: @Sendable (UUID, SessionMode) -> SessionEventDisposition
+    let invalidateASRCallbacks: @Sendable (UUID) -> Void
     let beginSessionStatus: @Sendable (UUID) -> Void
     let currentReprocessingTask: @Sendable () -> Task<Void, Error>?
 }
@@ -56,6 +57,9 @@ struct DictationSessionStartAdmissionCoordinator: Sendable {
             return .rejected("Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden.")
         }
 
+        // Keep invalidation under the same lock as session admission. Otherwise a
+        // cancelled start could invalidate callbacks belonging to a newer session.
+        operations.invalidateASRCallbacks(sessionID)
         operations.beginSessionStatus(sessionID)
         return .accepted(
             sessionID: sessionID,

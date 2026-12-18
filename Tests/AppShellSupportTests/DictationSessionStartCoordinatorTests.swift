@@ -8,6 +8,49 @@ import XCTest
 @testable import AppShellSupport
 
 final class DictationSessionStartCoordinatorTests: XCTestCase {
+    func testCallbackInvalidationIsAtomicWithStartAdmission() {
+        let sessionState = DictationSessionOwner()
+        let trace = LockedStartAdmissionTrace()
+        let sessionLock = NSLock()
+        let invalidationEntered = DispatchSemaphore(value: 0)
+        let finishInvalidation = DispatchSemaphore(value: 0)
+        let competitorAttempted = DispatchSemaphore(value: 0)
+        let competitorAcquired = DispatchSemaphore(value: 0)
+        let admissionFinished = DispatchSemaphore(value: 0)
+        let coordinator = DictationSessionStartAdmissionCoordinator(
+            sessionLock: sessionLock,
+            sessionState: sessionState,
+            operations: DictationSessionStartAdmissionOperations(
+                hasBlockingOperation: { false },
+                beginAIProcessingSession: { trace.beginAISession($0) },
+                endAIProcessingSession: { trace.endAISession($0) },
+                applyStartRequested: { sessionState.requestStart(sessionID: $0, mode: $1) },
+                invalidateASRCallbacks: { _ in
+                    invalidationEntered.signal()
+                    finishInvalidation.wait()
+                },
+                beginSessionStatus: { trace.beginStatusSession($0) },
+                currentReprocessingTask: { nil }))
+        let options = makeOptions(muteMusicWhileDictating: false)
+        DispatchQueue.global().async {
+            _ = coordinator.admit(options: options)
+            admissionFinished.signal()
+        }
+        defer { finishInvalidation.signal() }
+        XCTAssertEqual(invalidationEntered.wait(timeout: .now() + 2), .success)
+        DispatchQueue.global().async {
+            competitorAttempted.signal()
+            sessionLock.lock()
+            competitorAcquired.signal()
+            sessionLock.unlock()
+        }
+        XCTAssertEqual(competitorAttempted.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(competitorAcquired.wait(timeout: .now() + 0.05), .timedOut)
+        finishInvalidation.signal()
+        XCTAssertEqual(admissionFinished.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(competitorAcquired.wait(timeout: .now() + 2), .success)
+    }
+
     func testActiveSessionContextRejectsAttemptForAnotherSession() {
         let sessionID = UUID()
         let options = makeOptions(muteMusicWhileDictating: false)
@@ -191,6 +234,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
         XCTAssertTrue(sessionState.snapshot().state.isStarting)
         XCTAssertEqual(trace.beginCount, 1)
         XCTAssertEqual(trace.activeAISessionID, admissions.first)
+        XCTAssertEqual(trace.invalidatedSessionIDs, admissions)
         XCTAssertEqual(trace.statusSessionIDs, admissions)
     }
 
@@ -218,6 +262,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
         XCTAssertEqual(trace.endedAISessionIDs, trace.begunAISessionIDs)
         XCTAssertNil(trace.activeAISessionID)
         XCTAssertTrue(trace.statusSessionIDs.isEmpty)
+        XCTAssertTrue(trace.invalidatedSessionIDs.isEmpty)
         XCTAssertNil(sessionState.snapshot().sessionID)
     }
 
@@ -749,6 +794,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
                 beginAIProcessingSession: { trace.beginAISession($0) },
                 endAIProcessingSession: { trace.endAISession($0) },
                 applyStartRequested: applyStartRequested,
+                invalidateASRCallbacks: { trace.invalidateCallbacks(for: $0) },
                 beginSessionStatus: { trace.beginStatusSession($0) },
                 currentReprocessingTask: { nil }))
     }
@@ -851,6 +897,7 @@ private final class LockedStartAdmissionTrace: @unchecked Sendable {
     private var storedBegunAISessionIDs: [UUID] = []
     private var storedEndedAISessionIDs: [UUID] = []
     private var storedStatusSessionIDs: [UUID] = []
+    private var storedInvalidatedSessionIDs: [UUID] = []
     private var storedActiveAISessionID: UUID?
 
     var beginCount: Int {
@@ -875,6 +922,18 @@ private final class LockedStartAdmissionTrace: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return storedStatusSessionIDs
+    }
+
+    var invalidatedSessionIDs: [UUID] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedInvalidatedSessionIDs
+    }
+
+    func invalidateCallbacks(for sessionID: UUID) {
+        lock.lock()
+        storedInvalidatedSessionIDs.append(sessionID)
+        lock.unlock()
     }
 
     var activeAISessionID: UUID? {

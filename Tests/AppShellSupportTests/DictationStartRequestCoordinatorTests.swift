@@ -33,7 +33,7 @@ final class DictationStartRequestCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(
             state.events,
-            ["unload.drain", "admission", "callbacks.invalidate", "start.register.begin"])
+            ["unload.drain", "admission", "start.register.begin"])
         XCTAssertFalse(reprocessingTask.isCancelled)
 
         state.completeRegistration()
@@ -41,7 +41,7 @@ final class DictationStartRequestCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(
             state.events,
-            ["unload.drain", "admission", "callbacks.invalidate", "start.register.begin", "start.register.end", "reprocess.cancel"])
+            ["unload.drain", "admission", "start.register.begin", "start.register.end", "reprocess.cancel"])
         XCTAssertTrue(reprocessingTask.isCancelled)
     }
 
@@ -57,7 +57,6 @@ final class DictationStartRequestCoordinatorTests: XCTestCase {
                     return admission
                 },
                 publishDiagnostic: { _ in state.append("diagnostic") },
-                invalidateASRCallbacks: { state.append("callbacks.invalidate") },
                 registerStartTask: { _, _, _ in
                     await state.waitForRegistration()
                 },
