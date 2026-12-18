@@ -26,7 +26,7 @@ struct DictationStartRequestCoordinator: Sendable {
             return
         }
 
-        await operations.registerStartTask(sessionID, options, reprocessingTask)
         operations.cancelReprocessingTask(reprocessingTask)
+        await operations.registerStartTask(sessionID, options, reprocessingTask)
     }
 }

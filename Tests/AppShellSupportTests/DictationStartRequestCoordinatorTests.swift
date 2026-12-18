@@ -14,7 +14,7 @@ final class DictationStartRequestCoordinatorTests: XCTestCase {
         XCTAssertEqual(state.events, ["unload.drain", "admission", "diagnostic"])
     }
 
-    func testAcceptedRequestRegistersStartTaskBeforeCancellingReprocessing() async throws {
+    func testAcceptedRequestCancelsReprocessingBeforeWaitingForRegistration() async throws {
         let state = DictationStartRequestTestState()
         let sessionID = UUID()
         let reprocessingTask: Task<Void, Error> = Task {
@@ -33,15 +33,15 @@ final class DictationStartRequestCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(
             state.events,
-            ["unload.drain", "admission", "start.register.begin"])
-        XCTAssertFalse(reprocessingTask.isCancelled)
+            ["unload.drain", "admission", "reprocess.cancel", "start.register.begin"])
+        XCTAssertTrue(reprocessingTask.isCancelled)
 
         state.completeRegistration()
         await startTask.value
 
         XCTAssertEqual(
             state.events,
-            ["unload.drain", "admission", "start.register.begin", "start.register.end", "reprocess.cancel"])
+            ["unload.drain", "admission", "reprocess.cancel", "start.register.begin", "start.register.end"])
         XCTAssertTrue(reprocessingTask.isCancelled)
     }
 
