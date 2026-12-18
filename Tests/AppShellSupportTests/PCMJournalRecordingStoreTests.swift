@@ -5,6 +5,26 @@ import XCTest
 @testable import AppShellSupport
 
 final class PCMJournalRecordingStoreTests: XCTestCase {
+    func testSecondStartCannotReplaceActiveJournalOrDiscardBufferedAudio() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PCMJournalRecordingStore(audioProcessingQueue: AudioProcessingQueue(
+            label: "pcm-journal-admission-test", qos: .userInitiated))
+        let session = UUID()
+        let first = root.appendingPathComponent("first.pcm")
+        let second = root.appendingPathComponent("second.pcm")
+        try store.start(jobID: UUID(), attemptID: UUID(), sessionID: session, journalURL: first,
+                        checkpointHandler: { _ in }, failureHandler: { _, _, _ in }, writerLease: nil)
+        try store.append(sessionID: session, samples: [0.25, -0.5])
+        XCTAssertThrowsError(try store.start(
+            jobID: UUID(), attemptID: UUID(), sessionID: UUID(), journalURL: second,
+            checkpointHandler: { _ in }, failureHandler: { _, _, _ in }, writerLease: nil))
+        try await store.finish()
+        XCTAssertEqual(try Data(contentsOf: first), encodedFloatSamples([0.25, -0.5]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: second.path))
+    }
+
     func testCaptureReservationStaysChargedThroughStoreBatchAndStalledCheckpoint() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("pcm-journal-budget-store-\(UUID().uuidString)", isDirectory: true)

@@ -36,37 +36,35 @@ final class PCMJournalRecordingStore: @unchecked Sendable {
         failureHandler: @escaping FailureHandler,
         writerLease: AudioJournalWriteLease?
     ) throws {
-        appendBuffer.clear()
-        withLock {
+        try withLock {
+            guard activeSessionID == nil, writer == nil, sessionFinishTask == nil else {
+                throw PCMJournalWriterError.invalidConfiguration("An audio journal session is already active or finishing.")
+            }
             activeJobID = jobID
             activeSessionID = sessionID
             writerFailure = nil
-        }
-        let newWriter: PCMJournalWriter
-        do {
-            newWriter = try PCMJournalWriter(
-                fileURL: journalURL,
-                confirmedSampleOffset: 0,
-                maximumPendingSamples: 16_000,
-                checkpointHandler: { checkpoint in
-                    try checkpointHandler(checkpoint.sampleOffset)
-                },
-                failureHandler: { [weak self] error in
-                    self?.recordFailure(error, jobID: jobID, sessionID: sessionID, handler: failureHandler)
-                })
-        } catch {
-            withLock {
-                guard activeJobID == jobID, activeSessionID == sessionID else { return }
+            appendBuffer.clear()
+            do {
+                // Initialization does not invoke callbacks. Publish the writer before
+                // finish can inspect the reservation.
+                writer = try PCMJournalWriter(
+                    fileURL: journalURL,
+                    confirmedSampleOffset: 0,
+                    maximumPendingSamples: 16_000,
+                    checkpointHandler: { checkpoint in
+                        try checkpointHandler(checkpoint.sampleOffset)
+                    },
+                    failureHandler: { [weak self] error in
+                        self?.recordFailure(error, jobID: jobID, sessionID: sessionID, handler: failureHandler)
+                    })
+                finishTask = nil
+                self.writerLease = writerLease
+            } catch {
                 activeJobID = nil
                 activeSessionID = nil
                 writerFailure = nil
+                throw error
             }
-            throw error
-        }
-        withLock {
-            finishTask = nil
-            writer = newWriter
-            self.writerLease = writerLease
         }
     }
 
@@ -192,9 +190,9 @@ final class PCMJournalRecordingStore: @unchecked Sendable {
         handler(error, jobID, sessionID)
     }
 
-    private func withLock<T>(_ operation: () -> T) -> T {
+    private func withLock<T>(_ operation: () throws -> T) rethrows -> T {
         lock.lock()
         defer { lock.unlock() }
-        return operation()
+        return try operation()
     }
 }
