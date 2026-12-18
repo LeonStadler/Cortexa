@@ -24,7 +24,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
         do {
             try await controller.prepare(
                 modelAt: URL(fileURLWithPath: "/models/standard.bin"),
-                config: makeConfig(modelID: "whisper.standard"),
+                config: Self.makeConfig(modelID: "whisper.standard"),
                 runtime: .whisperCpp,
                 sessionID: UUID(),
                 isSessionCurrent: { true },
@@ -43,7 +43,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
 
         try await controller.prepare(
             modelAt: URL(fileURLWithPath: "/models/standard.bin"),
-            config: makeConfig(modelID: "whisper.standard"),
+            config: Self.makeConfig(modelID: "whisper.standard"),
             runtime: .whisperCpp,
             sessionID: UUID(),
             isSessionCurrent: { true },
@@ -67,7 +67,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
         let prepare = Task {
             try await controller.prepare(
                 modelAt: URL(fileURLWithPath: "/models/standard.bin"),
-                config: makeConfig(modelID: "whisper.standard"),
+                config: Self.makeConfig(modelID: "whisper.standard"),
                 runtime: .whisperCpp,
                 sessionID: UUID(),
                 isSessionCurrent: { true },
@@ -90,7 +90,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
             engineFactory: { _ in RuntimeControllerTestEngine() })
         try await targetController.prepare(
             modelAt: URL(fileURLWithPath: "/models/standard.bin"),
-            config: makeConfig(modelID: "whisper.standard"),
+            config: Self.makeConfig(modelID: "whisper.standard"),
             runtime: .whisperCpp,
             sessionID: UUID(),
             isSessionCurrent: { true },
@@ -121,7 +121,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
             engineFactory: { _ in RuntimeControllerTestEngine() })
         try await unrelatedController.prepare(
             modelAt: URL(fileURLWithPath: "/models/pro.bin"),
-            config: makeConfig(modelID: "whisper.pro"),
+            config: Self.makeConfig(modelID: "whisper.pro"),
             runtime: .whisperCpp,
             sessionID: unrelatedSessionID,
             isSessionCurrent: { true },
@@ -157,7 +157,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
 
         try await controller.prepare(
             modelAt: URL(fileURLWithPath: "/models/pro.bin"),
-            config: makeConfig(modelID: "whisper.pro"),
+            config: Self.makeConfig(modelID: "whisper.pro"),
             runtime: .whisperCpp,
             sessionID: UUID(),
             isSessionCurrent: { true },
@@ -176,7 +176,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
             initialRuntime: .whisperCpp,
             engineFactory: { _ in RuntimeControllerTestEngine() }
         )
-        let config = makeConfig(modelID: "whisper.standard")
+        let config = Self.makeConfig(modelID: "whisper.standard")
         let sessionID = UUID()
         let first = Task {
             try await controller.prepare(
@@ -219,7 +219,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
         let receivedEvents = LockedRuntimeEvents()
         try await controller.prepare(
             modelAt: URL(fileURLWithPath: "/models/standard.bin"),
-            config: makeConfig(modelID: "whisper.standard"),
+            config: Self.makeConfig(modelID: "whisper.standard"),
             runtime: .whisperCpp,
             sessionID: originalSession,
             isSessionCurrent: { true },
@@ -228,7 +228,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
 
         try await controller.prepare(
             modelAt: URL(fileURLWithPath: "/models/phonon.mlmodelc"),
-            config: makeConfig(modelID: "fermion.phonon2"),
+            config: Self.makeConfig(modelID: "fermion.phonon2"),
             runtime: .fluidAudio,
             sessionID: UUID(),
             isSessionCurrent: { true },
@@ -256,7 +256,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
         let first = Task {
             try await controller.prepare(
                 modelAt: URL(fileURLWithPath: "/models/standard.bin"),
-                config: makeConfig(modelID: "whisper.standard"),
+                config: Self.makeConfig(modelID: "whisper.standard"),
                 runtime: .whisperCpp,
                 sessionID: UUID(),
                 isSessionCurrent: { true },
@@ -266,7 +266,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
         let second = Task {
             try await controller.prepare(
                 modelAt: URL(fileURLWithPath: "/models/phonon.mlmodelc"),
-                config: makeConfig(modelID: "fermion.phonon2"),
+                config: Self.makeConfig(modelID: "fermion.phonon2"),
                 runtime: .fluidAudio,
                 sessionID: UUID(),
                 isSessionCurrent: { true },
@@ -298,7 +298,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
         let warmup = Task {
             try await controller.prepare(
                 modelAt: URL(fileURLWithPath: "/models/standard.bin"),
-                config: makeConfig(modelID: "whisper.standard"),
+                config: Self.makeConfig(modelID: "whisper.standard"),
                 runtime: .whisperCpp,
                 sessionID: nil,
                 isSessionCurrent: { true },
@@ -319,7 +319,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
         let foregroundSessionID = UUID()
         try await controller.prepare(
             modelAt: URL(fileURLWithPath: "/models/phonon.mlmodelc"),
-            config: makeConfig(modelID: "fermion.phonon2"),
+            config: Self.makeConfig(modelID: "fermion.phonon2"),
             runtime: .fluidAudio,
             sessionID: foregroundSessionID,
             isSessionCurrent: { true },
@@ -576,7 +576,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
             soundFeedback: SoundFeedbackConfiguration(enabled: false, volume: 0))
     }
 
-    private func makeConfig(modelID: String) -> ASRConfig {
+    private static func makeConfig(modelID: String) -> ASRConfig {
         ASRConfig(
             languageHint: "en",
             modelID: modelID,

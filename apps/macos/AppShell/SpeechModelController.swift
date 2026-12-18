@@ -291,6 +291,7 @@ final class SpeechModelController: ObservableObject {
         _ descriptor: VoiceModelDescriptor,
         onInstalled: @escaping @MainActor () -> Void
     ) {
+        guard !AppUninstaller.isBusy else { return }
         guard voiceModelOperationState(for: descriptor) == nil else { return }
         guard descriptor.providerID == VoiceProviderID.whisperCpp.rawValue
                 || descriptor.providerID == VoiceProviderID.nvidiaParakeet.rawValue
@@ -357,6 +358,7 @@ final class SpeechModelController: ObservableObject {
     }
 
     func removeVoiceModel(_ descriptor: VoiceModelDescriptor) async {
+        guard !AppUninstaller.isBusy else { return }
         guard descriptor.providerID == VoiceProviderID.whisperCpp.rawValue
                 || descriptor.providerID == VoiceProviderID.nvidiaParakeet.rawValue
                 || descriptor.runtime == .fluidAudio else {

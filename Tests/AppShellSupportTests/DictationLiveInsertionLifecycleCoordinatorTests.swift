@@ -121,9 +121,10 @@ final class DictationLiveInsertionLifecycleCoordinatorTests: XCTestCase {
                 waitForInsertion: {
                     state.record("insertion-barrier-" + String(state.currentGeneration()))
                 },
-                cancelSpeech: {},
+                cancelSpeech: { _ in },
                 markInterrupted: { _ in },
                 stopAudioAndDrain: {},
+                waitForCaptureStartCompletion: { _ in },
                 flushAudioJournal: {},
                 cleanupSession: { _ in false },
                 finishJournal: { _ in },
@@ -167,7 +168,7 @@ final class DictationLiveInsertionLifecycleCoordinatorTests: XCTestCase {
                         insertionCoordinator,
                         invalidatedBefore: generation))
                 },
-                cancelStreamingAndWait: {},
+                cancelStreamingAndWait: { _ in },
                 resumePausedPlayback: {},
                 resetTranscriptStabilizer: {},
                 publishSessionActivity: { _ in },

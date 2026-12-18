@@ -24,6 +24,14 @@ extension TextDeliverySettingsSnapshot {
 final class TextDeliverySettingsController: ObservableObject {
     @Published private(set) var settings: TextDeliverySettingsSnapshot
 
+    @Published private(set) var targetPreferences: TextTargetPreferences
+    @Published private(set) var targetShortcut: HotkeyBinding
+
+    var activeTargetShortcut: HotkeyBinding? {
+        targetPreferences.live == .shortcut || targetPreferences.finalize == .shortcut
+            ? targetShortcut : nil
+    }
+
     private let preferencesStore: MacAppPreferencesStore
 
     init(
@@ -32,6 +40,20 @@ final class TextDeliverySettingsController: ObservableObject {
     ) {
         self.settings = initialSettings
         self.preferencesStore = preferencesStore
+        targetPreferences = preferencesStore.targetPreferences()
+        targetShortcut = preferencesStore.targetBindingShortcut()
+    }
+
+    func setTargetPreferences(_ value: TextTargetPreferences) {
+        targetPreferences = value
+        preferencesStore.save(value.live.rawValue, forKey: MacAppPreferencesStore.Keys.liveTextTarget)
+        preferencesStore.save(value.finalize.rawValue, forKey: MacAppPreferencesStore.Keys.finalTextTarget)
+        preferencesStore.save(value.resumeAfterFocusLoss, forKey: MacAppPreferencesStore.Keys.resumeAfterFocusLoss)
+    }
+
+    func setTargetShortcut(_ value: HotkeyBinding) {
+        targetShortcut = value
+        preferencesStore.save(value.rawValue, forKey: MacAppPreferencesStore.Keys.bindTargetShortcut)
     }
 
     func setFinalResultDeliveryMode(_ mode: FinalResultDeliveryMode) {
@@ -61,5 +83,26 @@ final class TextDeliverySettingsController: ObservableObject {
     func setAutoSendAfterPaste(_ enabled: Bool) {
         settings.autoSendAfterPaste = enabled
         preferencesStore.save(enabled, forKey: MacAppPreferencesStore.Keys.autoSendAfterPaste)
+    }
+}
+
+extension MacAppState {
+    var textTargetPreferences: TextTargetPreferences {
+        get { textDeliverySettingsController.targetPreferences }
+        set {
+            let previous = textDeliverySettingsController.activeTargetShortcut
+            textDeliverySettingsController.setTargetPreferences(newValue)
+            if previous != textDeliverySettingsController.activeTargetShortcut {
+                registerSelectedHotkey(force: true)
+            }
+        }
+    }
+
+    var targetBindingShortcut: HotkeyBinding {
+        get { textDeliverySettingsController.targetShortcut }
+        set {
+            textDeliverySettingsController.setTargetShortcut(newValue)
+            registerSelectedHotkey(force: true)
+        }
     }
 }

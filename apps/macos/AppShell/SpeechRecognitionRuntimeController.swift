@@ -12,7 +12,7 @@ final class SpeechRecognitionRuntimeController: @unchecked Sendable {
     typealias EngineFactory = @Sendable (VoiceModelRuntime) throws -> any SpeechRecognitionEngine
     typealias EventHandler = @Sendable (SpeechRecognitionRuntimeEvent) -> Void
 
-    private struct PrepareRequest: Equatable {
+    private struct PrepareRequest: Equatable, Sendable {
         let path: URL
         let config: ASRConfig
         let runtime: VoiceModelRuntime

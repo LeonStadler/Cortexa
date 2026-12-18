@@ -8,6 +8,7 @@ import CapabilityCore
 import Carbon
 import Combine
 import Foundation
+import JobPersistence
 import ServiceManagement
 import SnippetCore
 import SwiftUI
@@ -315,7 +316,7 @@ final class MacAppState: ObservableObject {
     let appLifecycleSettingsController: AppLifecycleSettingsController
     let soundFeedbackSettingsController: SoundFeedbackSettingsController
     private let menuBarPresentationSettingsController: MenuBarPresentationSettingsController
-    private let hotkeyManager: GlobalHotkeyRegistering
+    let hotkeyManager: GlobalHotkeyRegistering
     let dictationRuntime: DictationRuntimeControlling
     let dictationJobs: DictationJobPersistenceControlling
     let dictationReprocessor: DictationReprocessingControlling
@@ -340,38 +341,50 @@ final class MacAppState: ObservableObject {
         self?.objectWillChange.send()
     }
 
-    private lazy var dictationStartOptionsProvider = DictationStartOptionsProvider(
-        settingsSnapshot: { [unowned self] in
-            SessionConfigurationSettingsSnapshot(
-                streamingEnabled: self.streamingEnabled,
-                selectedLanguage: self.selectedLanguage,
-                translationOutputMode: self.translationOutputMode,
-                performanceProfile: self.performanceProfile,
-                selectedVoiceProviderID: self.selectedVoiceProviderID,
-                selectedVoiceModelID: self.selectedVoiceModelID,
-                voiceLanguageOverrides: self.voiceLanguageOverrides,
-                voiceModels: self.voiceModels,
-                installedVoiceModelFileNames: self.installedVoiceModelFileNames,
-                liveRewriteScope: self.liveRewriteScope,
-                snippetRules: self.snippetRules,
-                finalResultDeliveryMode: self.finalResultDeliveryMode,
-                clipboardFallbackWhenNoTarget: self.clipboardFallbackWhenNoTarget,
-                simulateKeypresses: self.simulateKeypresses,
-                restoreClipboardAfterPaste: self.restoreClipboardAfterPaste,
-                autoSendAfterPaste: self.autoSendAfterPaste,
-                muteMusicWhileDictating: self.muteMusicWhileDictating,
-                dictionaryTerms: self.dictionaryTerms,
-                contextAwarenessMode: self.contextAwarenessMode,
-                aiProcessing: self.aiProcessingConfiguration,
-                audioProcessing: self.audioProcessingConfiguration,
-                soundFeedback: self.soundFeedbackConfiguration)
-        },
-        focusedContextText: { [unowned self] maxLength in
-            self.bestEffortFocusedContextText(maxLength: maxLength)
-        },
-        dictionaryHintPrompt: { [unowned self] in
-            self.buildDictionaryHintPrompt()
-        })
+    private func currentDictationStartOptions(reprocessing: Bool = false) -> DictationStartOptions {
+        let preferences = textDeliverySettingsController.targetPreferences
+        let target = !reprocessing && accessibilityPermissionStatus == .granted && !isSessionActive
+            && preferences.policy(for: streamingEnabled ? .streaming : .finalize) != .shortcut
+            ? FocusedTextTargetService().resolveAvailableTextTarget() : nil
+        let provider = DictationStartOptionsProvider(
+            settingsSnapshot: { [unowned self] in
+                SessionConfigurationSettingsSnapshot(
+                    streamingEnabled: self.streamingEnabled,
+                    selectedLanguage: self.selectedLanguage,
+                    translationOutputMode: self.translationOutputMode,
+                    performanceProfile: self.performanceProfile,
+                    selectedVoiceProviderID: self.selectedVoiceProviderID,
+                    selectedVoiceModelID: self.selectedVoiceModelID,
+                    voiceLanguageOverrides: self.voiceLanguageOverrides,
+                    voiceModels: self.voiceModels,
+                    installedVoiceModelFileNames: self.installedVoiceModelFileNames,
+                    liveRewriteScope: self.liveRewriteScope,
+                    snippetRules: self.snippetRules,
+                    finalResultDeliveryMode: self.finalResultDeliveryMode,
+                    clipboardFallbackWhenNoTarget: self.clipboardFallbackWhenNoTarget,
+                    simulateKeypresses: self.simulateKeypresses,
+                    restoreClipboardAfterPaste: self.restoreClipboardAfterPaste,
+                    autoSendAfterPaste: self.autoSendAfterPaste,
+                    muteMusicWhileDictating: self.muteMusicWhileDictating,
+                    dictionaryTerms: self.dictionaryTerms,
+                    contextAwarenessMode: self.contextAwarenessMode,
+                    aiProcessing: self.aiProcessingConfiguration,
+                    audioProcessing: self.audioProcessingConfiguration,
+                    soundFeedback: self.soundFeedbackConfiguration)
+            },
+            focusedContextText: { maxLength in
+                guard let target else { return nil }
+                return MacAppStateContextSuggestionFacade.contextWindow(
+                    in: target.expectedValue, cursorLocation: target.insertionLocation, maxLength: maxLength)
+            },
+            dictionaryHintPrompt: { [unowned self] in
+                self.buildDictionaryHintPrompt()
+            })
+        var options = reprocessing ? provider.currentReprocessingOptions() : provider.currentStartOptions()
+        options.targetPreferences = preferences
+        options.startTarget = target
+        return options
+    }
 
     private lazy var speechRuntimeSettingsController = SpeechRuntimeSettingsController(
         voiceModelActiveDuration: initialVoiceModelActiveDuration,
@@ -415,43 +428,22 @@ final class MacAppState: ObservableObject {
         }
     )
     private lazy var operationalRefreshCoordinator = AppOperationalRefreshCoordinator(
-        registerSelectedHotkey: { [weak self] force in
-            self?.registerSelectedHotkey(force: force)
-        },
-        updateCapabilitySummary: { [weak self] in
-            self?.updateCapabilitySummary()
-        },
-        rebuildAIProcessingStack: { [weak self] reason in
-            self?.rebuildAIProcessingStack(reason: reason)
-        },
+        revalidateHotkeys: { [weak self] in self?.registerSelectedHotkey(force: false) },
+        updateCapabilitySummary: { [weak self] in self?.updateCapabilitySummary() },
         refreshPermissionsAfterExternalEvent: { [weak self] reason in
-            self?.permissionCoordinator.refreshPermissionsAfterExternalEvent(reason: reason)
+            self?.permissionCoordinator.refreshPermissionsAfterExternalEvent(reason: reason) ?? false
         },
-        prepareRuntime: { [weak self] in
-            self?.dictationRuntime.prepareRuntime()
-        },
-        prepareRuntimeIfModelAvailable: { [weak self] in
-            self?.dictationRuntime.prepareRuntimeIfModelAvailable()
-        },
-        appendAudit: { [weak self] entry in
-            self?.appendAudit(entry)
-        }
+        appendAudit: { [weak self] entry in self?.appendAudit(entry) }
     )
     private lazy var appLifecycleCoordinator = AppLifecycleCoordinator(
-        onRefreshPermissionStates: { [weak self] in
-            self?.refreshPermissionStates()
-        },
-        onRefreshPermissionsAfterExternalEvent: { [weak self] reason in
-            self?.permissionCoordinator.refreshPermissionsAfterExternalEvent(reason: reason)
-        },
-        onRefreshOperationalState: { [weak self] reason in
-            self?.refreshOperationalState(reason: reason)
-        }
+        workspaceNotificationCenter: NSWorkspace.shared.notificationCenter,
+        notificationCenter: .default,
+        onRefresh: { [weak self] event in self?.operationalRefreshCoordinator.refresh(event) }
     )
     lazy var sessionEntryController = SessionEntryController(
         dictationRuntime: dictationRuntime,
         currentStartOptions: { [weak self] in
-            self?.dictationStartOptionsProvider.currentStartOptions()
+            self?.currentDictationStartOptions()
                 ?? DictationStartOptions(
                     mode: .finalize,
                     language: .german,
@@ -479,15 +471,6 @@ final class MacAppState: ObservableObject {
         refreshPermissionStates: { [weak self] in
             self?.refreshPermissionStates()
         },
-        dictationCapabilityAllowsDirectInsertion: { [weak self] in
-            self?.dictationCapability.allowsDirectInsertion ?? false
-        },
-        lastExternalApplication: { [weak self] in
-            self?.appLifecycleCoordinator.lastExternalApplication
-        },
-        activateApplication: { application in
-            application.activate(options: [.activateAllWindows])
-        },
         appendAudit: { [weak self] line in
             self?.appendAudit(line)
         },
@@ -502,9 +485,6 @@ final class MacAppState: ObservableObject {
         },
         currentPerformanceProfileRawValue: { [weak self] in
             self?.performanceProfile.rawValue ?? DictationPerformance.auto.rawValue
-        },
-        currentDictationCapability: { [weak self] in
-            self?.dictationCapability ?? .unavailable
         },
         canStartDictation: { [weak self] in
             guard let self else { return false }
@@ -523,7 +503,8 @@ final class MacAppState: ObservableObject {
             self?.holdToDictateEnabled ?? false
         }
     )
-    private lazy var transcriptHistoryLoader = TranscriptHistoryLoader(
+    lazy var transcriptHistoryLoader = TranscriptHistoryLoader(
+        browser: dictationJobs.historyBrowser,
         historyStore: historyStore,
         loadPersistentHistory: { [jobs = dictationJobs] in
             try jobs.loadCompletedHistoryEntries()
@@ -550,6 +531,7 @@ final class MacAppState: ObservableObject {
         },
         historyDeletionApplied: { [weak self] deletedJobIDs, remainingEntries in
             guard let self else { return }
+            self.historyDeletionConfirmed(deletedJobIDs)
             self.dictationStatusProjectionController.clearTranscriptIfDeletedHistoryMatches(
                 deletedJobIDs: deletedJobIDs,
                 remainingEntries: remainingEntries
@@ -564,7 +546,10 @@ final class MacAppState: ObservableObject {
     )
     lazy var recoverableDictationsCoordinator = RecoverableDictationsCoordinator(
         loadRecoverableDictations: { [jobs = dictationJobs] in
-            try jobs.loadRecoverableDictations()
+            if let browser = jobs.historyBrowser {
+                return try browser.recoveryPage(limit: TranscriptHistoryLoader.pageSize + 1, offset: 0)
+            }
+            return try jobs.loadRecoverableDictations()
         },
         reprocessDictation: { [weak self] jobID in
             guard let self else { throw CancellationError() }
@@ -573,6 +558,7 @@ final class MacAppState: ObservableObject {
         deleteDictation: { [weak self] jobID in
             guard let self else { throw CancellationError() }
             try self.dictationJobs.deleteHistoryJob(id: jobID)
+            self.transcriptHistoryController.applyDeletion(jobID)
         },
         currentHistory: { [weak self] in self?.transcriptHistory ?? [] },
         reloadHistory: { [weak self] in await self?.transcriptHistoryController.loadHistory() },
@@ -659,25 +645,30 @@ final class MacAppState: ObservableObject {
             }
         )
     }()
-    lazy var speechModelController = SpeechModelController(
-        voiceModelInstaller: voiceModelInstaller,
-        removalOperations: SpeechModelRemovalOperations(
-            removeWhisperModel: { [voiceModelInstaller] descriptor in
-                _ = try await voiceModelInstaller.remove(descriptor)
-            },
-            removeNativeModel: { [voiceModelInstaller] descriptor in
-                try await voiceModelInstaller.removeNativeModel(descriptor)
-            },
-            refreshInstalledFileNames: { [voiceModelInstaller] in
-                try await voiceModelInstaller.installedVoiceModelFileNames()
-            }),
-        initialSelectionSettings: initialSpeechModelSelection,
-        preferencesStore: preferencesStore,
-        initialState: .empty(),
-        appendDiagnostic: { [weak self] line in
-            self?.appendDiagnostic(line)
-        }
-    )
+    lazy var speechModelController = makeSpeechModelController()
+
+    private func makeSpeechModelController() -> SpeechModelController {
+        return SpeechModelController(
+            voiceModelInstaller: voiceModelInstaller,
+            removalOperations: SpeechModelRemovalOperations(
+                removeWhisperModel: { [voiceModelInstaller] descriptor in
+                    _ = try await voiceModelInstaller.remove(descriptor)
+                },
+                removeNativeModel: { [voiceModelInstaller] descriptor in
+                    try await voiceModelInstaller.removeNativeModel(descriptor)
+                },
+                refreshInstalledFileNames: { [voiceModelInstaller] in
+                    try await voiceModelInstaller.installedVoiceModelFileNames()
+                }),
+            initialSelectionSettings: initialSpeechModelSelection,
+            preferencesStore: preferencesStore,
+            initialState: .empty(),
+            appendDiagnostic: { [weak self] line in
+                self?.appendDiagnostic(line)
+            }
+        )
+    }
+
     lazy var speechModelRemovalActionCoordinator = SpeechModelRemovalActionCoordinator(
         operations: SpeechModelRemovalActionOperations(
             begin: { [unowned self] modelID in
@@ -694,10 +685,6 @@ final class MacAppState: ObservableObject {
             }))
     var checkForUpdatesHandler: (() -> Void)?
     var openSettingsHandler: (() -> Void)?
-
-    func bindMicrophonePermissionCompletionHandler(_ handler: @escaping () -> Void) {
-        permissionCoordinator.onMicrophonePermissionStepCompleted = handler
-    }
 
     lazy var persistenceFacade = MacAppStatePersistenceFacade(
         loadSnippets: { [unowned self] in
@@ -905,6 +892,9 @@ final class MacAppState: ObservableObject {
         hotkeyManager.onCancel = { [weak self] in
             self?.cancelTranscriptionFromUI()
         }
+        hotkeyManager.onBindTarget = { [weak self] in
+            self?.dictationRuntime.bindFocusedTarget()
+        }
         hotkeyManager.onModeSwitch = { [weak self] in
             self?.toggleDictationModeFromShortcut()
         }
@@ -919,6 +909,9 @@ final class MacAppState: ObservableObject {
         appLifecycleSettingsController.connect(effects: lifecyclePolicyFacade)
         registerSelectedHotkey(force: true)
 
+        // Apply the persisted policy before presenting any window. Switching
+        // regular/accessory policy during a system prompt can change focus.
+        if !skipStartupSystemHooks { applyActivationPolicy() }
         startApplication(mode: skipStartupSystemHooks ? .isolatedTest : .standard)
     }
 
@@ -951,16 +944,7 @@ final class MacAppState: ObservableObject {
                     }),
                 lifecycle: AppStartupLifecycleOperations(
                     installControllerObservations: { self.observeStartupControllers() },
-                    refreshPermissionStates: { self.refreshPermissionStates() },
-                    beginPermissionLaunchStabilization: {
-                        self.permissionCoordinator.beginLaunchPermissionStabilization()
-                    },
-                    schedulePermissionRefresh: { [weak self] in
-                        DispatchQueue.main.async { [weak self] in
-                            self?.refreshPermissionStates()
-                        }
-                    },
-                    applyActivationPolicy: { self.applyActivationPolicy() },
+                    refreshPermissionStates: { self.permissionCoordinator.refreshPermissionStates() },
                     syncLaunchOnLogin: { self.syncLaunchOnLogin() },
                     startAppLifecycle: { self.appLifecycleCoordinator.start() })))
 
@@ -1049,12 +1033,55 @@ final class MacAppState: ObservableObject {
         snippetController.exportSnippetsToJSON()
     }
 
+    func retranscribe(_ jobID: UUID) {
+        processAgain(jobID, intent: .retranscribe(currentDictationStartOptions(reprocessing: true)))
+    }
+
+    func reprocessText(_ jobID: UUID) {
+        processAgain(jobID, intent: .processText(currentDictationStartOptions(reprocessing: true)))
+    }
+
+    private func processAgain(_ jobID: UUID, intent: ReprocessingRequest.Intent) {
+        recoverableDictationsCoordinator.perform(jobID) { [weak self] id in
+            guard let self else { throw CancellationError() }
+            try await self.dictationReprocessor.reprocessDictation(ReprocessingRequest(jobID: id, intent: intent))
+        }
+    }
+
+    private func historyDeletionConfirmed(_ ids: Set<UUID>) {
+        recoverableDictationsCoordinator.applyDeletion(ids)
+    }
+
     func copyHistoryEntry(_ entry: TranscriptHistoryEntry) {
         transcriptHistoryController.copyHistoryEntry(entry)
     }
 
     func reloadTranscriptHistory() {
         transcriptHistoryController.requestHistoryReload()
+    }
+
+    func loadMoreTranscriptHistory() {
+        transcriptHistoryController.loadMoreHistory()
+    }
+
+    var latestStoredHistoryText: String {
+        transcriptHistoryController.latestHistoryEntry?.text ?? ""
+    }
+
+    func searchTranscriptHistory(_ query: String) {
+        transcriptHistoryController.searchHistory(query)
+    }
+
+    var canLoadMoreTranscriptHistory: Bool {
+        transcriptHistoryController.hasMoreHistory && !transcriptHistoryController.isLoadingMoreHistory
+    }
+
+    func resultRevisions(for jobID: UUID) async throws -> [DictationResultRevision] {
+        try await transcriptHistoryController.resultRevisions(for: jobID)
+    }
+
+    func activateResultRevision(jobID: UUID, revisionID: UUID) async throws {
+        try await transcriptHistoryController.activateResultRevision(jobID: jobID, revisionID: revisionID)
     }
 
     func copyAllHistoryToClipboard() {
@@ -1109,22 +1136,7 @@ final class MacAppState: ObservableObject {
     }
 
     func refreshPermissionStates() {
-        permissionCoordinator.refreshPermissionStates()
-    }
-
-    /// Für UI-Einstiegspunkte (Settings/Menu): sofort + kurz verzögert neu lesen,
-    /// weil TCC-Änderungen manchmal erst mit leichter Verzögerung sichtbar werden.
-    func refreshPermissionStatesWithStabilization() {
-        permissionCoordinator.refreshPermissionStatesAfterUserFacingPermissionStep()
-    }
-
-    private func refreshPermissionsAfterExternalEvent(reason: String) {
-        permissionCoordinator.refreshPermissionsAfterExternalEvent(reason: reason)
-    }
-
-    /// TCC aktualisiert manchmal verzögert – einmal sofort und einmal kurz danach erneut lesen.
-    private func refreshPermissionStatesAfterUserFacingPermissionStep() {
-        permissionCoordinator.refreshPermissionStatesAfterUserFacingPermissionStep()
+        permissionCoordinator.refreshPermissionsAfterExternalEvent(reason: "ui")
     }
 
     /// Aus den Einstellungen: System-Mikrofondialog oder Privacy-Panel.
@@ -1147,14 +1159,6 @@ final class MacAppState: ObservableObject {
 
     func appendAudit(_ line: String) {
         diagnosticsController.appendAudit(line)
-    }
-
-    private func refreshOperationalState(reason: String) {
-        operationalRefreshCoordinator.refresh(
-            reason: reason,
-            selectedModelRuntime: selectedVoiceModel?.runtime,
-            onboardingIsComplete: onboardingStore.isComplete
-        )
     }
 
     private func rebuildAIProcessingStack(reason: String) {

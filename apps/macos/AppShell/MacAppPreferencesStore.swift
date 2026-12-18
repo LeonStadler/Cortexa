@@ -69,6 +69,18 @@ struct MacAppPreferencesStore {
         self.userDefaults = userDefaults
     }
 
+    func targetPreferences() -> TextTargetPreferences {
+        TextTargetPreferences(
+            live: enumValue(Keys.liveTextTarget, default: .startOrFirst),
+            finalize: enumValue(Keys.finalTextTarget, default: .startOrFirst),
+            resumeAfterFocusLoss: bool(Keys.resumeAfterFocusLoss, default: true))
+    }
+
+    func targetBindingShortcut() -> HotkeyBinding {
+        hotkeyValue(Keys.bindTargetShortcut, default: HotkeyBinding(
+            keyCode: UInt32(kVK_ANSI_T), carbonModifiers: UInt32(optionKey | shiftKey)))
+    }
+
     func loadInitialState(currentLaunchOnLoginEnabled: @autoclosure () -> Bool) -> MacAppPreferencesSnapshot {
         let remoteProviders = loadRemoteProviders()
         return MacAppPreferencesSnapshot(
@@ -282,6 +294,10 @@ struct MacAppPreferencesStore {
         static let cancelShortcut = "wispr.settings.cancelShortcut"
         static let modeSwitchShortcutEnabled = "wispr.settings.modeSwitchShortcutEnabled"
         static let modeSwitchShortcut = "wispr.settings.modeSwitchShortcut"
+        static let liveTextTarget = "wispr.settings.liveTextTarget"
+        static let finalTextTarget = "wispr.settings.finalTextTarget"
+        static let resumeAfterFocusLoss = "wispr.settings.resumeAfterFocusLoss"
+        static let bindTargetShortcut = "wispr.settings.bindTargetShortcut"
         static let finalResultDeliveryMode = "wispr.settings.finalResultDeliveryMode"
         static let clipboardFallbackWhenNoTarget = "wispr.settings.clipboardFallbackWhenNoTarget"
         static let liveRewriteScope = "wispr.settings.liveRewriteScope"

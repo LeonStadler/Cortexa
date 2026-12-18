@@ -172,7 +172,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             nativeModelURL: root.appendingPathComponent("unused-fluid-model"),
             installedNemoModelURL: missingNemoURL,
             nemoRuntimeAvailable: true,
-            prepareOperation: { self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
+            prepareOperation: { Self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
 
         let preparation = try await registry.resolve(request(
             options: makeOptions(modelID: "parakeet.multilingual"),
@@ -197,7 +197,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             nativeModelURL: root.appendingPathComponent("unused-fluid-model"),
             installedNemoModelURL: installedNemoURL,
             nemoRuntimeAvailable: false,
-            prepareOperation: { self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
+            prepareOperation: { Self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
 
         let preparation = try await registry.resolve(request(
             options: makeOptions(modelID: "parakeet.multilingual"),
@@ -216,7 +216,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
         let modelsDirectoryURL = root.appendingPathComponent("models", isDirectory: true)
         try FileManager.default.createDirectory(at: modelsDirectoryURL, withIntermediateDirectories: true)
         try Data().write(to: modelsDirectoryURL.appendingPathComponent("ggml-base.bin"))
-        let runtime = makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL)
+        let runtime = Self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL)
         let registry = SpeechModelRuntimeAdapterRegistry(
             configurationResolver: SpeechRuntimeConfigurationResolver(
                 capabilityProfiler: CapabilityProfiler()),
@@ -253,7 +253,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             nativeModelURL: root.appendingPathComponent("unused-fluid-model"),
             installedNemoModelURL: nil,
             nemoRuntimeAvailable: true,
-            prepareOperation: { self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
+            prepareOperation: { Self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
 
         let preparation = try await registry.resolve(request(
             options: makeOptions(modelID: LocalVoiceModelCatalog.defaultModelID),
@@ -276,7 +276,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             nativeModelURL: root.appendingPathComponent("unused-fluid-model"),
             installedNemoModelURL: nil,
             nemoRuntimeAvailable: true,
-            prepareOperation: { self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
+            prepareOperation: { Self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
         let options = makeOptions(modelID: "whisper.pro")
         let request = SpeechModelRuntimeAdapterRequest(
             options: options,
@@ -305,7 +305,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
             nativeModelURL: root.appendingPathComponent("unused-fluid-model"),
             installedNemoModelURL: nil,
             nemoRuntimeAvailable: true,
-            prepareOperation: { self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
+            prepareOperation: { Self.makeWhisperRuntime(modelsDirectoryURL: modelsDirectoryURL) })
         let unsupportedModel = VoiceModelDescriptor(
             id: "unknown-runtime-model",
             providerID: "future-provider",
@@ -428,7 +428,7 @@ final class SpeechRuntimeAdapterTests: XCTestCase {
         return directoryURL
     }
 
-    private func makeWhisperRuntime(modelsDirectoryURL: URL) -> InstalledWhisperRuntime {
+    private static func makeWhisperRuntime(modelsDirectoryURL: URL) -> InstalledWhisperRuntime {
         InstalledWhisperRuntime(
             rootDirectoryURL: modelsDirectoryURL.deletingLastPathComponent(),
             cliURL: modelsDirectoryURL.deletingLastPathComponent().appendingPathComponent("whisper-cli"),

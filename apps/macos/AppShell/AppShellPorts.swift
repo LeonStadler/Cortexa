@@ -7,6 +7,7 @@ struct SpeechModelRemovalLease: Equatable, Sendable {
 }
 
 protocol DictationJobPersistenceControlling: AnyObject, Sendable {
+    var historyBrowser: (any HistoryBrowsing)? { get }
     func deleteHistoryJob(id: UUID) throws
     func markOrphanedJobsInterrupted() throws -> [UUID]
     func loadRecoverableDictations() throws -> [RecoverableDictationSummary]
@@ -17,11 +18,24 @@ protocol DictationJobPersistenceControlling: AnyObject, Sendable {
     func cleanupOrphanedAudioArtifacts() throws -> Int
 }
 
-protocol DictationReprocessingControlling: AnyObject {
-    func reprocessDictation(jobID: UUID) async throws
+extension DictationJobPersistenceControlling {
+    var historyBrowser: (any HistoryBrowsing)? { nil }
 }
 
-protocol DictationRuntimeControlling: AnyObject {
+protocol DictationReprocessingControlling: AnyObject, Sendable {
+    @MainActor func reprocessDictation(jobID: UUID) async throws
+    @MainActor func reprocessDictation(_ request: ReprocessingRequest) async throws
+}
+
+extension DictationReprocessingControlling {
+    @MainActor func reprocessDictation(_ request: ReprocessingRequest) async throws {
+        guard case .resume = request.intent else { throw CocoaError(.featureUnsupported) }
+        try await reprocessDictation(jobID: request.jobID)
+    }
+}
+
+protocol DictationRuntimeControlling: AnyObject, Sendable {
+    func bindFocusedTarget()
     var isSessionRunning: Bool { get }
     var onStatus: ((DictationRuntimeStatus) -> Void)? { get set }
     var onDiagnostic: ((String) -> Void)? { get set }
@@ -57,6 +71,9 @@ protocol GlobalHotkeyRegistering: AnyObject {
     var onHoldRelease: (() -> Void)? { get set }
     var onCancel: (() -> Void)? { get set }
     var onModeSwitch: (() -> Void)? { get set }
+    var onBindTarget: (() -> Void)? { get set }
+
+    func registerBindTargetShortcut(_ shortcut: HotkeyBinding?) -> Bool
 
     @discardableResult
     func register(

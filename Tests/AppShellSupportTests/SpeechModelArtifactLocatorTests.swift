@@ -2,6 +2,13 @@ import ASRCore
 import XCTest
 @testable import AppShellSupport
 
+private final class RecordedString: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: String?
+    func set(_ value: String) { lock.lock(); defer { lock.unlock() }; stored = value }
+    var value: String? { lock.lock(); defer { lock.unlock() }; return stored }
+}
+
 final class SpeechModelArtifactLocatorTests: XCTestCase {
     func testWhisperArtifactUsesResolvedRuntimeModelDirectory() throws {
         let whisperDirectory = URL(fileURLWithPath: "/tmp/cortexa-test/models", isDirectory: true)
@@ -24,11 +31,11 @@ final class SpeechModelArtifactLocatorTests: XCTestCase {
 
     func testManagedNeMoArtifactUsesItsInstalledModelProvider() throws {
         let expectedURL = URL(fileURLWithPath: "/tmp/cortexa-test/nemo/model.gguf")
-        var requestedFileName: String?
+        let requestedFileName = RecordedString()
         let locator = SpeechModelArtifactLocator(
             whisperModelsDirectoryProvider: { XCTFail("Whisper runtime should not be resolved."); return expectedURL },
             parakeetModelURLProvider: { fileName in
-                requestedFileName = fileName
+                requestedFileName.set(fileName)
                 return expectedURL
             },
             nativeModelURLProvider: { _ in XCTFail("Native locator should not run."); return expectedURL })
@@ -41,17 +48,17 @@ final class SpeechModelArtifactLocatorTests: XCTestCase {
                 fileName: "model.gguf"))
 
         XCTAssertEqual(artifact, expectedURL)
-        XCTAssertEqual(requestedFileName, "model.gguf")
+        XCTAssertEqual(requestedFileName.value, "model.gguf")
     }
 
     func testFluidArtifactUsesModelIDWithoutResolvingWhisperRuntime() throws {
         let expectedURL = URL(fileURLWithPath: "/tmp/cortexa-test/native/model.bundle", isDirectory: true)
-        var requestedModelID: String?
+        let requestedModelID = RecordedString()
         let locator = SpeechModelArtifactLocator(
             whisperModelsDirectoryProvider: { XCTFail("Whisper runtime should not be resolved."); return expectedURL },
             parakeetModelURLProvider: { _ in XCTFail("Parakeet locator should not run."); return expectedURL },
             nativeModelURLProvider: { modelID in
-                requestedModelID = modelID
+                requestedModelID.set(modelID)
                 return expectedURL
             })
 
@@ -63,7 +70,7 @@ final class SpeechModelArtifactLocatorTests: XCTestCase {
                 fileName: nil))
 
         XCTAssertEqual(artifact, expectedURL)
-        XCTAssertEqual(requestedModelID, "fermion.phonon2")
+        XCTAssertEqual(requestedModelID.value, "fermion.phonon2")
     }
 
     func testWhisperArtifactRequiresAnInstalledFileName() {

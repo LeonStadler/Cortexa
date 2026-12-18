@@ -127,6 +127,15 @@ enum SpeechModelManagementMatcher {
 }
 
 extension SettingsView {
+    private func targetPicker(_ title: String, _ selection: Binding<TextTargetPolicy>) -> some View {
+        Picker(title, selection: selection) {
+            Text(text("Startfeld oder erstes Feld während der Aufnahme",
+                      "Initial or first field during recording")).tag(TextTargetPolicy.startOrFirst)
+            Text(text("Nur Startfeld", "Initial field only")).tag(TextTargetPolicy.startOnly)
+            Text(text("Per Kurzbefehl", "By shortcut")).tag(TextTargetPolicy.shortcut)
+        }
+    }
+
     @ViewBuilder
     var speechModelSelectionContent: some View {
         if speechHasMatches {
@@ -774,6 +783,24 @@ extension SettingsView {
                         "Uses the clipboard as a fallback when macOS does not currently report a directly writable text target."
                     )
                 )
+            }
+            .disabled(appState.finalResultDeliveryMode == .clipboardOnly)
+
+            Group {
+                targetPicker(text("Live-Textziel", "Live text target"), $appState.textTargetPreferences.live)
+                Toggle(text("Bei Rückkehr zum unveränderten Feld Live-Text nachholen",
+                            "Catch up when returning to the unchanged field"),
+                       isOn: $appState.textTargetPreferences.resumeAfterFocusLoss)
+                targetPicker(text("Textziel nach Aufnahme", "Finalize target"), $appState.textTargetPreferences.finalize)
+                if appState.textDeliverySettingsController.activeTargetShortcut != nil {
+                    LabeledContent(text("Textfeld festlegen", "Bind text field")) {
+                        HotkeyRecorderField(
+                            hotkey: $appState.targetBindingShortcut,
+                            label: text("Textfeld festlegen", "Bind text field"),
+                            language: effectiveLanguage)
+                            .frame(width: 260)
+                    }
+                }
             }
             .disabled(appState.finalResultDeliveryMode == .clipboardOnly)
 

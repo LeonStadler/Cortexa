@@ -133,20 +133,15 @@ extension SettingsView {
                         systemImage: "trash"
                     )
                 }
-                .disabled(appState.isSessionActive || !voiceModelOperationStore.states.isEmpty)
+                .disabled(uninstallBlockedByOperations)
                 .help(
                     text(
                         "Löscht lokale App-Daten und Modelle, setzt Zugriffsfreigaben zurück und verschiebt Cortexa in den Papierkorb.",
                         "Deletes local app data and models, resets permissions, and moves Cortexa to the Trash."
                     )
                 )
-                if appState.isSessionActive || !voiceModelOperationStore.states.isEmpty {
-                    Text(
-                        text(
-                            "Beende zuerst das aktive Diktat und alle Modellvorgänge.",
-                            "Finish the active dictation and model operations first."
-                        )
-                    )
+                if uninstallBlockedByOperations {
+                    Text(uninstallBlockedMessage)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 }

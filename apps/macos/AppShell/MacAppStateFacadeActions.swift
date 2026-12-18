@@ -17,11 +17,7 @@ extension MacAppState {
     }
 
     func openSettingsWindow() {
-        if let openSettingsHandler {
-            openSettingsHandler()
-        } else {
-            NSApplication.shared.activate(ignoringOtherApps: true)
-        }
+        openSettingsHandler?()
     }
 
     func openHistorySettingsWindow() {
@@ -39,7 +35,6 @@ extension MacAppState {
     }
 
     func cancelTranscriptionFromUI() {
-        sessionEntryController.cancelPendingRestoreStart()
         appendAudit("session.cancel")
         sessionEntryController.cancelRuntime()
     }
@@ -65,7 +60,6 @@ extension MacAppState {
     }
 
     func saveDictationAndPrepareForTermination() async {
-        sessionEntryController.cancelPendingRestoreStart()
         await dictationRuntime.saveDictationAndPrepareForTermination()
     }
 

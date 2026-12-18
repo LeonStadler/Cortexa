@@ -19,9 +19,9 @@ struct SpeechModelArtifactResolution: Equatable {
     let artifactURL: URL
 }
 
-struct SpeechModelArtifactLocator {
-    typealias WhisperModelsDirectoryProvider = () throws -> URL
-    typealias ManagedModelURLProvider = (String) throws -> URL
+struct SpeechModelArtifactLocator: Sendable {
+    typealias WhisperModelsDirectoryProvider = @Sendable () throws -> URL
+    typealias ManagedModelURLProvider = @Sendable (String) throws -> URL
 
     private let whisperModelsDirectoryProvider: WhisperModelsDirectoryProvider
     private let installedWhisperModelsDirectoryProvider: WhisperModelsDirectoryProvider

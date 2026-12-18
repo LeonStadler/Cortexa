@@ -127,6 +127,19 @@ extension MacAppState {
                 self?.appendAudit(line)
             }
         )
+        let requested = textDeliverySettingsController.activeTargetShortcut
+        let conflicts = requested.map { shortcut in
+            (settings.toggleShortcutEnabled && shortcut == settings.selectedHotkey)
+                || (settings.holdToDictateEnabled && shortcut == settings.holdShortcut)
+                || (settings.cancelShortcutEnabled && shortcut == settings.cancelShortcut)
+                || (settings.modeSwitchShortcutEnabled && shortcut == settings.modeSwitchShortcut)
+        } ?? false
+        if conflicts {
+            _ = hotkeyManager.registerBindTargetShortcut(nil)
+            appendDiagnostic("Zielauswahl-Shortcut wegen Konflikt nicht registriert.")
+        } else if !hotkeyManager.registerBindTargetShortcut(requested) {
+            appendDiagnostic("Zielauswahl-Shortcut konnte nicht registriert werden.")
+        }
     }
 
     private func hotkeyRegistrationState(settings: HotkeySettingsSnapshot) -> HotkeyRegistrationState {

@@ -2,6 +2,7 @@ import ASRCore
 import AppKit
 import Foundation
 
+@MainActor
 struct VoiceModelCapabilityPromptPresenter {
     func presentModelSelection(
         _ request: VoiceModelSelectionPromptRequest
@@ -47,7 +48,7 @@ struct VoiceModelCapabilityPromptPresenter {
                 alternativesInstalled ? "Use compatible model" : "Download compatible model"))
         }
         alert.addButton(withTitle: request.language.text("Abbrechen", "Cancel"))
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate()
         let modalResponse = alert.runModal()
 
         return Self.resolveModelSelection(
@@ -85,7 +86,7 @@ struct VoiceModelCapabilityPromptPresenter {
             first.isInstalled ? "Modell übernehmen" : "Herunterladen und übernehmen",
             first.isInstalled ? "Use model" : "Download and use model"))
         alert.addButton(withTitle: request.language.text("Abbrechen", "Cancel"))
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate()
         let modalResponse = alert.runModal()
 
         return Self.resolveCapabilityChange(
@@ -102,11 +103,11 @@ struct VoiceModelCapabilityPromptPresenter {
             "No compatible speech model is currently available for this option.")
         alert.addButton(withTitle: language.text("Modellverwaltung öffnen", "Open model management"))
         alert.addButton(withTitle: language.text("Abbrechen", "Cancel"))
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate()
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    static func resolveModelSelection(
+    nonisolated static func resolveModelSelection(
         modalResponse: NSApplication.ModalResponse,
         selectedModelID: String,
         selectedAlternativeID: String?,
@@ -126,7 +127,7 @@ struct VoiceModelCapabilityPromptPresenter {
             shouldAutoResolve: shouldAutoResolve)
     }
 
-    static func resolveCapabilityChange(
+    nonisolated static func resolveCapabilityChange(
         modalResponse: NSApplication.ModalResponse,
         selectedModelID: String?,
         shouldAutoResolve: Bool

@@ -55,8 +55,9 @@ struct SpeechRuntimePreparationCoordinator {
 
             let configuration = operations.makeBootstrapConfiguration()
             guard operations.isSessionIdle() else { return }
+            let isSessionIdle = operations.isSessionIdle
             try await operations.prepareBootstrapModel(modelURL, configuration) {
-                operations.isSessionIdle()
+                isSessionIdle()
             }
             operations.publishDiagnostic("ASR runtime ready (standard model loaded).")
             operations.publishDebug("runtime.prepare.ready model=\(modelURL.lastPathComponent)")

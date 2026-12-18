@@ -288,11 +288,13 @@ final class GlobalHotkeyManager {
     var onHoldRelease: (() -> Void)?
     var onCancel: (() -> Void)?
     var onModeSwitch: (() -> Void)?
+    var onBindTarget: (() -> Void)?
 
     private var toggleHotKeyRef: EventHotKeyRef?
     private var holdHotKeyRef: EventHotKeyRef?
     private var cancelHotKeyRef: EventHotKeyRef?
     private var modeHotKeyRef: EventHotKeyRef?
+    private var bindTargetHotKeyRef: EventHotKeyRef?
     private var isRegistered = false
     private var isHandlerInstalled = false
     private(set) var currentShortcut: HotkeyBinding = .optionSpace
@@ -303,6 +305,19 @@ final class GlobalHotkeyManager {
     private let holdHotKeyIdentifier: UInt32 = 2
     private let cancelHotKeyIdentifier: UInt32 = 3
     private let modeHotKeyIdentifier: UInt32 = 4
+    private let bindTargetHotKeyIdentifier: UInt32 = 5
+
+    @discardableResult
+    func registerBindTargetShortcut(_ shortcut: HotkeyBinding?) -> Bool {
+        if let bindTargetHotKeyRef {
+            UnregisterEventHotKey(bindTargetHotKeyRef)
+            self.bindTargetHotKeyRef = nil
+        }
+        guard let shortcut else { return true }
+        let identifier = EventHotKeyID(signature: OSType(0x57535052), id: bindTargetHotKeyIdentifier)
+        return RegisterEventHotKey(shortcut.keyCode, shortcut.carbonModifiers, identifier,
+                                   GetApplicationEventTarget(), 0, &bindTargetHotKeyRef) == noErr
+    }
 
     @discardableResult
     func registerDefaultShortcut(force: Bool = false) -> Bool {
@@ -451,6 +466,8 @@ final class GlobalHotkeyManager {
                     manager.onCancel?()
                 case manager.modeHotKeyIdentifier where eventKind == UInt32(kEventHotKeyPressed):
                     manager.onModeSwitch?()
+                case manager.bindTargetHotKeyIdentifier where eventKind == UInt32(kEventHotKeyPressed):
+                    manager.onBindTarget?()
                 default:
                     break
                 }
@@ -464,6 +481,10 @@ final class GlobalHotkeyManager {
     }
 
     func unregisterDefaultShortcut() {
+        if let bindTargetHotKeyRef {
+            UnregisterEventHotKey(bindTargetHotKeyRef)
+            self.bindTargetHotKeyRef = nil
+        }
         if let toggleHotKeyRef {
             UnregisterEventHotKey(toggleHotKeyRef)
             self.toggleHotKeyRef = nil

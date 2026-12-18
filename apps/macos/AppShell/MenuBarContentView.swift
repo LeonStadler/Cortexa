@@ -705,7 +705,7 @@ struct MenuBarContentView: View {
         .clipped()
         .controlSize(.small)
         .onAppear {
-            appState.refreshPermissionStatesWithStabilization()
+            appState.refreshPermissionStates()
         }
     }
 

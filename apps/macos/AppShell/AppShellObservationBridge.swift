@@ -1,11 +1,12 @@
 import Combine
 import Foundation
 
+@MainActor
 final class AppShellObservationBridge {
-    private let publishChange: () -> Void
+    private let publishChange: @MainActor @Sendable () -> Void
     private var subscriptions = Set<AnyCancellable>()
 
-    init(publishChange: @escaping () -> Void) {
+    init(publishChange: @escaping @MainActor @Sendable () -> Void) {
         self.publishChange = publishChange
     }
 

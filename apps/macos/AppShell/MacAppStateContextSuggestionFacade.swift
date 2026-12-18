@@ -1,6 +1,6 @@
-import ApplicationServices
 import Foundation
 
+@MainActor
 enum MacAppStateContextSuggestionFacade {
     private static var rejectedCandidateBackoffUntil: [String: Date] = [:]
     private static let rejectedCandidateCooldown: TimeInterval = 60 * 60 * 12
@@ -131,68 +131,6 @@ enum MacAppStateContextSuggestionFacade {
         }
 
         return result == "Preferred terms: " ? nil : result
-    }
-
-    static func bestEffortFocusedContextText(
-        accessibilityPermissionStatus: PermissionStatus,
-        maxLength: Int
-    ) -> String? {
-        guard accessibilityPermissionStatus == .granted else { return nil }
-
-        let systemWide = AXUIElementCreateSystemWide()
-        var focusedRef: CFTypeRef?
-        let focusedResult = AXUIElementCopyAttributeValue(
-            systemWide,
-            kAXFocusedUIElementAttribute as CFString,
-            &focusedRef
-        )
-
-        guard focusedResult == .success, let focusedRef else {
-            return nil
-        }
-        let focusedElement = focusedRef as! AXUIElement
-
-        var valueRef: CFTypeRef?
-        guard
-            AXUIElementCopyAttributeValue(
-                focusedElement,
-                kAXValueAttribute as CFString,
-                &valueRef
-            ) == .success,
-            let fullText = valueRef as? String
-        else {
-            return nil
-        }
-
-        let trimmed = fullText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        var selectedRangeRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(
-            focusedElement,
-            kAXSelectedTextRangeAttribute as CFString,
-            &selectedRangeRef
-        ) == .success,
-            let axValue = selectedRangeRef,
-            CFGetTypeID(axValue) == AXValueGetTypeID()
-        {
-            let selectedRangeValue = axValue as! AXValue
-            var range = CFRange(location: 0, length: 0)
-            if AXValueGetType(selectedRangeValue) == .cfRange,
-                AXValueGetValue(selectedRangeValue, .cfRange, &range)
-            {
-                return contextWindow(
-                    in: fullText,
-                    cursorLocation: max(0, range.location),
-                    maxLength: maxLength
-                )
-            }
-        }
-
-        if trimmed.count <= maxLength {
-            return trimmed
-        }
-        return String(trimmed.suffix(maxLength))
     }
 
     static func contextWindow(in text: String, cursorLocation: Int, maxLength: Int) -> String? {
@@ -378,10 +316,4 @@ extension MacAppState {
         )
     }
 
-    func bestEffortFocusedContextText(maxLength: Int) -> String? {
-        MacAppStateContextSuggestionFacade.bestEffortFocusedContextText(
-            accessibilityPermissionStatus: accessibilityPermissionStatus,
-            maxLength: maxLength
-        )
-    }
 }

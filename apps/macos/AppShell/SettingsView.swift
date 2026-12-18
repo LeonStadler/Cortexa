@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State var newSnippetTrigger: String = ""
     @State var newSnippetReplacement: String = ""
     @State private var searchText: String = ""
+    @State var historySearchText: String = ""
     @State var nemoRuntimeStatus: NemoSpeechRuntimeStatus?
     @State private var splitColumnVisibility: NavigationSplitViewVisibility = .all
     @AppStorage("cortexa.settings.selected-tab") private var persistedSettingsTabID = SettingsTab.general.persistenceID
@@ -22,6 +23,7 @@ struct SettingsView: View {
     @State var speechModelAvailabilityFilter: SpeechModelAvailabilityFilter = .all
     @State var speechModelProviderFilter: String = SpeechModelProviderFilter.allProvidersID
     @State var speechModelLanguageFilter: SpeechModelLanguageFilter = .all
+    @State private var uninstallInProgress = false
     @State var showsUninstallConfirmation = false
     @State var showsUninstallError = false
     @State var uninstallErrorMessage = ""
@@ -214,7 +216,7 @@ struct SettingsView: View {
     }
 
     var compactHistoryEntries: [TranscriptHistoryEntry] {
-        Array(appState.transcriptHistory.prefix(12))
+        appState.transcriptHistory
     }
 
     var filteredSnippets: [SnippetRule] {
@@ -294,9 +296,10 @@ struct SettingsView: View {
             accessibilityReduceMotion: accessibilityReduceMotion,
             toolbarAccessoryContent: settingsToolbarAccessoryContent,
             onRefreshPermissionStates: {
-                appState.refreshPermissionStatesWithStabilization()
+                appState.refreshPermissionStates()
             }
         )
+        .disabled(uninstallInProgress)
         .confirmationDialog(
             text("Cortexa vollständig deinstallieren?", "Completely uninstall Cortexa?"),
             isPresented: $showsUninstallConfirmation,
@@ -333,20 +336,35 @@ struct SettingsView: View {
         }
     }
 
+    var uninstallBlockedByOperations: Bool {
+        appState.isSessionActive || appState.reprocessingDictationID != nil
+            || !voiceModelOperationStore.states.isEmpty
+    }
+
+    var uninstallBlockedMessage: String {
+        text(
+            "Beende zuerst aktive Diktate, Nachverarbeitungen und Modellvorgänge.",
+            "Finish active dictations, reprocessing and model operations first."
+        )
+    }
+
     private func beginUninstall() {
-        guard !appState.isSessionActive, voiceModelOperationStore.states.isEmpty else {
-            uninstallErrorMessage = text(
-                "Beende zuerst das aktive Diktat und alle Modellvorgänge.",
-                "Finish the active dictation and model operations first."
-            )
-            showsUninstallError = true
-            return
-        }
-        do {
-            try AppUninstaller.begin()
-        } catch {
-            uninstallErrorMessage = error.localizedDescription
-            showsUninstallError = true
+        guard !uninstallInProgress else { return }
+        uninstallInProgress = true
+        Task { @MainActor in
+            do {
+                try await AppUninstaller.begin {
+                    await appState.waitForStartup()
+                    guard !uninstallBlockedByOperations else {
+                        throw AppUninstallerError.activeOperations(uninstallBlockedMessage)
+                    }
+                    await appState.saveDictationAndPrepareForTermination()
+                }
+            } catch {
+                uninstallInProgress = false
+                uninstallErrorMessage = error.localizedDescription
+                showsUninstallError = true
+            }
         }
     }
 

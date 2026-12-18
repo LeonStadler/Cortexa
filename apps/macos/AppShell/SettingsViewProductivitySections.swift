@@ -323,6 +323,8 @@ extension SettingsView {
 
     @ViewBuilder
     var historyEntriesContent: some View {
+        TextField(text("Verlauf durchsuchen", "Search history"), text: $historySearchText)
+            .onChange(of: historySearchText) { _, value in appState.searchTranscriptHistory(value) }
         if filteredHistory.isEmpty {
             Text(text("Keine Transkripte gefunden.", "No transcripts found."))
                 .foregroundStyle(.secondary)
@@ -355,6 +357,7 @@ extension SettingsView {
                 }
                 TableColumn("") { entry in
                     HStack(spacing: 6) {
+                        HistoryVersionsButton(appState: appState, jobID: entry.id, language: effectiveLanguage)
                         Button {
                             appState.copyHistoryEntry(entry)
                         } label: {
@@ -378,6 +381,11 @@ extension SettingsView {
                 .width(ideal: 72)
             }
             .frame(minHeight: 200)
+
+            Button(text("Weitere Diktate laden", "Load more dictations")) {
+                appState.loadMoreTranscriptHistory()
+            }
+            .disabled(!appState.canLoadMoreTranscriptHistory)
 
             if !isSearching, filteredHistory.count > compactHistoryEntries.count {
                 Text(
@@ -781,4 +789,58 @@ extension SettingsView {
         }
     }
 
+}
+
+private struct HistoryVersionsButton: View {
+    @ObservedObject var appState: MacAppState
+    let jobID: UUID
+    let language: AppLanguage
+    @State private var showing = false
+    @State private var revisions: [DictationResultRevision] = []
+    @State private var error: String?
+    @State private var isWorking = false
+
+    var body: some View {
+        Button { showing = true } label: { Image(systemName: "clock.arrow.circlepath") }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(language.text("Versionen vergleichen", "Compare versions"))
+            .popover(isPresented: $showing) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(language.text("Ergebnisversionen", "Result versions")).font(.headline)
+                    if let error { Text(error).foregroundStyle(.red) }
+                    if isWorking { ProgressView() }
+                    ScrollView {
+                        ForEach(revisions, id: \.id) { revision in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Version \(revision.version)" + (revision.isActive ? " ✓" : ""))
+                                    .font(.subheadline.bold())
+                                Text(revision.transcript).textSelection(.enabled)
+                                if !revision.isActive {
+                                    Button(language.text("Version übernehmen", "Use version")) {
+                                        Task { await activate(revisionID: revision.id) }
+                                    }.disabled(isWorking)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+                        }
+                    }.frame(maxHeight: 420)
+                }.padding().frame(width: 440).task { await reload() }
+            }
+    }
+
+    private func reload() async {
+        isWorking = true
+        defer { isWorking = false }
+        do { revisions = try await appState.resultRevisions(for: jobID); error = nil }
+        catch { self.error = error.localizedDescription }
+    }
+
+    private func activate(revisionID: UUID) async {
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await appState.activateResultRevision(jobID: jobID, revisionID: revisionID)
+            revisions = try await appState.resultRevisions(for: jobID)
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
 }

@@ -1121,6 +1121,7 @@ private final class StubPermissionController: PermissionControlling {
 }
 
 private final class StubDictationRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling, @unchecked Sendable {
+    func bindFocusedTarget() {}
     var isSessionRunning = false
     var onStatus: ((DictationRuntimeStatus) -> Void)?
     var onDiagnostic: ((String) -> Void)?
@@ -1320,6 +1321,8 @@ private final class SpyDictationRuntimeEventBridge: DictationRuntimeEventBridgin
 }
 
 private final class StubGlobalHotkeyManager: GlobalHotkeyRegistering {
+    var onBindTarget: (() -> Void)?
+    func registerBindTargetShortcut(_ shortcut: HotkeyBinding?) -> Bool { true }
     var onToggle: (() -> Void)?
     var onHoldPress: (() -> Void)?
     var onHoldRelease: (() -> Void)?

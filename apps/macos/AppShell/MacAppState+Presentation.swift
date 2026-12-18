@@ -28,7 +28,7 @@ extension MacAppState {
     }
 
     var latestDictationText: String {
-        transcriptHistory.first?.text ?? lastTranscript
+        latestStoredHistoryText
     }
 
     var dictationCapability: DictationCapability {
