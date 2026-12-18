@@ -5,6 +5,19 @@ import XCTest
 @testable import AppShellSupport
 
 final class DictationSessionTargetBindingCoordinatorTests: XCTestCase {
+    func testManualBindingDoesNotReplaceExistingTarget() {
+        let sessionLock = NSLock()
+        let sessionState = DictationSessionOwner()
+        let sessionID = UUID()
+        let delivery = LiveTextDeliveryCoordinator(insertionService: StreamingTextInsertionService())
+        delivery.begin(target: makeTarget(insertionLocation: 1))
+        XCTAssertEqual(sessionState.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert)), .applied)
+        XCTAssertEqual(sessionState.handle(.targetAvailabilityChanged(sessionID: sessionID, bindingID: UUID())), .applied)
+        XCTAssertEqual(sessionState.handle(.recordingStarted(sessionID: sessionID)), .applied)
+        let coordinator = makeCoordinator(sessionLock: sessionLock, sessionState: sessionState, delivery: delivery)
+        XCTAssertNil(coordinator.bindFirstTarget(makeTarget(insertionLocation: 2), sessionID: sessionID))
+        XCTAssertEqual(delivery.state.target?.insertionLocation, 1)
+    }
     func testAcceptedBindUpdatesDeliveryTargetAndPreservesSessionBindingID() {
         let sessionLock = NSLock()
         let sessionState = DictationSessionOwner()

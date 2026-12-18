@@ -22,6 +22,7 @@ final class AppShellTestPermissionController: PermissionControlling {
 }
 
 final class AppShellTestDictationRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling, @unchecked Sendable {
+    func bindFocusedTarget() {}
     var isSessionRunning = false
     var onStatus: ((DictationRuntimeStatus) -> Void)?
     var onDiagnostic: ((String) -> Void)?
@@ -135,7 +136,7 @@ final class AppShellTestDictationJobPersistence: DictationJobPersistenceControll
 
 }
 
-final class AppShellTestDictationReprocessor: DictationReprocessingControlling {
+final class AppShellTestDictationReprocessor: DictationReprocessingControlling, @unchecked Sendable {
     private(set) var reprocessCalls: [UUID] = []
 
     func reprocessDictation(jobID: UUID) async throws {

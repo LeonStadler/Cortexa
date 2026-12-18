@@ -6,6 +6,39 @@ import XCTest
 @testable import AppShellSupport
 
 final class DictationAudioIngestionCoordinatorTests: XCTestCase {
+    func testSessionBindingSurvivesProviderChangeAndRejectsStaleCleanup() async throws {
+        let sessionID = UUID()
+        let first = RecordingSpeechRecognitionEngine()
+        let second = RecordingSpeechRecognitionEngine()
+        let provider = TestEngineSelection(first)
+        let coordinator = DictationAudioIngestionCoordinator(
+            captureCoordinator: AudioCaptureSessionCoordinator(
+                capture: RecordingAudioCapture(),
+                processingQueue: AudioProcessingQueue(label: "asr-binding-test", qos: .userInitiated),
+                maximumBufferedFrames: 2_000),
+            audioJournalStore: RecordingAudioJournalStore(appendError: nil),
+            audioProcessingCoordinator: DictationAudioProcessingCoordinator(),
+            sessionState: makeRunningSession(sessionID: sessionID),
+            audioConfigurationProvider: { AudioProcessingConfiguration() },
+            engineProvider: { provider.current },
+            abortHandler: { _, _ in XCTFail("Unexpected abort") })
+        try coordinator.prepareStreaming(sessionID: sessionID)
+        provider.current = second
+        let bound = try coordinator.engine(for: sessionID)
+        XCTAssertTrue(bound === first)
+        XCTAssertThrowsError(try coordinator.engine(for: UUID()))
+        await coordinator.cancelStreaming(sessionID: UUID())
+        XCTAssertTrue(try coordinator.engine(for: sessionID) === first)
+        await coordinator.cancelStreaming(sessionID: sessionID)
+        XCTAssertThrowsError(try coordinator.engine(for: sessionID))
+        let nextID = UUID()
+        try coordinator.prepareStreaming(sessionID: nextID)
+        XCTAssertTrue(try coordinator.engine(for: nextID) === second)
+        await coordinator.cancelStreaming(sessionID: sessionID)
+        XCTAssertTrue(try coordinator.engine(for: nextID) === second)
+        await coordinator.cancelStreaming(sessionID: nextID)
+    }
+
     func testCaptureChunkIsJournaledBeforePreprocessedAudioReachesASR() async throws {
         let sessionID = UUID()
         let sessionState = DictationSessionOwner()
@@ -38,7 +71,8 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
             engineProvider: { engine },
             abortHandler: { _, _ in XCTFail("Unexpected audio ingestion abort") })
 
-        try coordinator.start(sessionID: sessionID)
+        try coordinator.prepareStreaming(sessionID: sessionID)
+        try coordinator.start(sessionID: sessionID, permit: AudioCaptureStartPermit(sessionID: sessionID))
         let samples = [Float](repeating: 0.25, count: 800)
         capture.emit(
             AudioChunk(
@@ -83,7 +117,8 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
                 abortRequested.fulfill()
             })
 
-        try coordinator.start(sessionID: sessionID)
+        try coordinator.prepareStreaming(sessionID: sessionID)
+        try coordinator.start(sessionID: sessionID, permit: AudioCaptureStartPermit(sessionID: sessionID))
         capture.emit(makeChunk())
         try await coordinator.stopAndDrain()
         await fulfillment(of: [abortRequested], timeout: 2)
@@ -116,7 +151,8 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
                 abortRequested.fulfill()
             })
 
-        try coordinator.start(sessionID: sessionID)
+        try coordinator.prepareStreaming(sessionID: sessionID)
+        try coordinator.start(sessionID: sessionID, permit: AudioCaptureStartPermit(sessionID: sessionID))
         capture.interrupt(.routeChanged(description: "route changed"))
         await fulfillment(of: [abortRequested], timeout: 2)
     }
@@ -140,7 +176,9 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
             sessionState: sessionState,
             abortHandler: { _, _ in XCTFail("A stale chunk must not abort the current session.") })
 
-        try coordinator.start(sessionID: UUID())
+        try coordinator.prepareStreaming(sessionID: activeSessionID)
+        let staleSessionID = UUID()
+        try coordinator.start(sessionID: staleSessionID, permit: AudioCaptureStartPermit(sessionID: staleSessionID))
         capture.emit(makeChunk())
         try await coordinator.stopAndDrain()
 
@@ -175,7 +213,8 @@ final class DictationAudioIngestionCoordinatorTests: XCTestCase {
             engineProvider: { engine },
             abortHandler: { _, _ in XCTFail("A stop race must not abort the session.") })
 
-        try coordinator.start(sessionID: sessionID)
+        try coordinator.prepareStreaming(sessionID: sessionID)
+        try coordinator.start(sessionID: sessionID, permit: AudioCaptureStartPermit(sessionID: sessionID))
         capture.emit(makeChunk())
         try await coordinator.stopAndDrain()
         await fulfillment(of: [chunkProcessed], timeout: 2)
@@ -284,6 +323,14 @@ private final class RecordingAudioJournalStore: DictationAudioJournalControlling
 
 private enum AudioJournalTestError: Error {
     case writeFailed
+}
+
+private final class TestEngineSelection: @unchecked Sendable {
+    var current: RecordingSpeechRecognitionEngine
+
+    init(_ current: RecordingSpeechRecognitionEngine) {
+        self.current = current
+    }
 }
 
 private final class RecordingSpeechRecognitionEngine: SpeechRecognitionEngine, @unchecked Sendable {

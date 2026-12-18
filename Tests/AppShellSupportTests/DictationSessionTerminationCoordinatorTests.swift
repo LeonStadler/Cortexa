@@ -109,9 +109,10 @@ final class DictationSessionTerminationCoordinatorTests: XCTestCase {
                 sessionIsCurrent: { _ in true },
                 invalidateLiveInsertion: {},
                 waitForInsertion: {},
-                cancelSpeech: {},
+                cancelSpeech: { _ in },
                 markInterrupted: { _ in },
                 stopAudioAndDrain: {},
+                waitForCaptureStartCompletion: { _ in },
                 flushAudioJournal: {},
                 cleanupSession: { _ in
                     trace.append("cancel-cleanup")

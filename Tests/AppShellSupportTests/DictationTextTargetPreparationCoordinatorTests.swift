@@ -18,12 +18,11 @@ final class DictationTextTargetPreparationCoordinatorTests: XCTestCase {
             resolvedTarget: makeTarget(),
             trace: trace)
 
-        try coordinator.prepare(
-            sessionID: sessionID,
-            options: makeOptions(mode: .streaming, deliveryMode: .insert),
-            accessibilityGranted: true)
+        var options = makeOptions(mode: .streaming, deliveryMode: .insert)
+        options.startTarget = target
+        try coordinator.prepare(sessionID: sessionID, options: options, accessibilityGranted: true)
 
-        XCTAssertEqual(trace.events, ["capture", "bind:target"])
+        XCTAssertEqual(trace.events, ["bind:target"])
     }
 
     func testFallbackResolutionRunsWhenFocusedTargetCaptureFails() throws {
@@ -40,7 +39,7 @@ final class DictationTextTargetPreparationCoordinatorTests: XCTestCase {
             options: makeOptions(mode: .streaming, deliveryMode: .insert),
             accessibilityGranted: true)
 
-        XCTAssertEqual(trace.events, ["capture", "resolve", "bind:target"])
+        XCTAssertEqual(trace.events, ["bind:none", "diagnostic", "retry"])
     }
 
     func testMissingTargetPublishesDiagnosticAndSchedulesRetryAfterBinding() throws {
@@ -55,10 +54,10 @@ final class DictationTextTargetPreparationCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(
             trace.events,
-            ["capture", "resolve", "bind:none", "diagnostic", "retry"])
+            ["bind:none", "diagnostic", "retry"])
         XCTAssertEqual(
             trace.diagnostics,
-            ["Kein Textfeld aktiv. Das Diktat startet trotzdem und wartet auf ein fokussiertes Ziel."])
+            ["Kein Textfeld aktiv. Das Diktat startet und wartet auf ein fokussiertes Ziel."])
     }
 
     func testMissingAccessibilityClearsTargetWithoutDirectInsertionDiagnostic() throws {
@@ -116,7 +115,7 @@ final class DictationTextTargetPreparationCoordinatorTests: XCTestCase {
             XCTAssertTrue(error is CancellationError)
         }
 
-        XCTAssertEqual(trace.events, ["capture", "resolve", "stale-bind"])
+        XCTAssertEqual(trace.events, ["stale-bind"])
         XCTAssertTrue(trace.diagnostics.isEmpty)
     }
 

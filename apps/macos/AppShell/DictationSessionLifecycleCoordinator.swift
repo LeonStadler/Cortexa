@@ -14,9 +14,10 @@ struct DictationSessionLifecycleOperations: Sendable {
     let sessionIsCurrent: @Sendable (UUID) -> Bool
     let invalidateLiveInsertion: @Sendable () -> Void
     let waitForInsertion: @Sendable () async -> Void
-    let cancelSpeech: @Sendable () -> Void
+    let cancelSpeech: @Sendable (UUID) -> Void
     let markInterrupted: @Sendable (UUID) throws -> Void
     let stopAudioAndDrain: @Sendable () async throws -> Void
+    let waitForCaptureStartCompletion: @Sendable (UUID) async -> Void
     let flushAudioJournal: @Sendable () throws -> Void
     let cleanupSession: @Sendable (UUID) async -> Bool
     let finishJournal: @Sendable (UUID) -> Void
@@ -175,7 +176,7 @@ actor DictationSessionLifecycleCoordinator {
         operations.invalidateLiveInsertion()
         await operations.waitForInsertion()
         let hadStartTask = cancelStartTask(for: sessionID)
-        operations.cancelSpeech()
+        operations.cancelSpeech(sessionID)
 
         let waitedForDurableJobStart = await operations.waitForDurableJobStart(sessionID)
         if waitedForDurableJobStart, !operations.sessionIsCurrent(sessionID) {
@@ -197,6 +198,9 @@ actor DictationSessionLifecycleCoordinator {
             operations.publishDiagnostic(
                 "Audioaufnahme konnte nicht vollständig abgeschlossen werden: \(error.localizedDescription)")
         }
+
+        await operations.waitForCaptureStartCompletion(sessionID)
+        guard operations.sessionIsCurrent(sessionID) else { return true }
 
         do {
             try operations.flushAudioJournal()

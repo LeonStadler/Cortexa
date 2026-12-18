@@ -16,6 +16,9 @@ final class DictationAudioIngestionCoordinator: @unchecked Sendable {
     private let audioConfigurationProvider: AudioConfigurationProvider
     private let engineProvider: EngineProvider
     private let abortHandler: AbortHandler
+    private let engineLock = NSLock()
+    private var boundEngine: (sessionID: UUID, engine: any SpeechRecognitionEngine)?
+    private var engineDrain: Task<Void, Never>?
 
     init(
         captureCoordinator: AudioCaptureSessionCoordinator,
@@ -35,10 +38,59 @@ final class DictationAudioIngestionCoordinator: @unchecked Sendable {
         self.abortHandler = abortHandler
     }
 
-    func start(sessionID: UUID) throws {
+    /// Bind once before starting the stream. Model selection changes cannot redirect an
+    /// existing session's audio or final transcription to a different engine.
+    func prepareStreaming(sessionID: UUID) throws {
+        let engine = try engineProvider()
+        try engineLock.withLock {
+            guard boundEngine == nil else { throw ASREngineError.engineAlreadyRunning }
+            try engine.startStreamingForFileTranscription()
+            boundEngine = (sessionID, engine)
+        }
+    }
+
+    func engine(for sessionID: UUID) throws -> any SpeechRecognitionEngine {
+        try engineLock.withLock {
+            guard let boundEngine, boundEngine.sessionID == sessionID, engineDrain == nil else {
+                throw CancellationError()
+            }
+            return boundEngine.engine
+        }
+    }
+
+    /// Keep ownership while draining so a new session cannot reuse the engine early.
+    func cancelStreaming(sessionID: UUID) async {
+        let task = engineLock.withLock { () -> Task<Void, Never>? in
+            guard let boundEngine, boundEngine.sessionID == sessionID else { return nil }
+            if let engineDrain { return engineDrain }
+            let task = Task { [self] in
+                await boundEngine.engine.cancelStreamingAndWait()
+                engineLock.withLock {
+                    if self.boundEngine?.sessionID == sessionID {
+                        self.boundEngine = nil
+                        engineDrain = nil
+                    }
+                }
+            }
+            engineDrain = task
+            return task
+        }
+        await task?.value
+    }
+
+    func invalidateStreaming(sessionID: UUID) {
+        engineLock.withLock {
+            guard let boundEngine, boundEngine.sessionID == sessionID else { return }
+            boundEngine.engine.cancelStreaming()
+        }
+    }
+
+    func start(sessionID: UUID, permit: AudioCaptureStartPermit) throws {
         let sampleBudget = PCMJournalSampleBudget(maximumSamples: 16_000)
         try captureCoordinator.start(
             sampleBudget: sampleBudget,
+            permit: permit,
+            sessionID: sessionID,
             handleChunk: { [weak self] queuedChunk in
                 guard let self else { return }
                 guard self.sessionState.snapshot().sessionID == sessionID else {
@@ -116,7 +168,7 @@ final class DictationAudioIngestionCoordinator: @unchecked Sendable {
             guard sessionState.recordAudioChunk(sessionID: sessionID) == .applied else {
                 return
             }
-            try engineProvider().pushAudioPCM16kMono(
+            try engine(for: sessionID).pushAudioPCM16kMono(
                 processed.samples,
                 frameCount: processed.samples.count)
         } catch {

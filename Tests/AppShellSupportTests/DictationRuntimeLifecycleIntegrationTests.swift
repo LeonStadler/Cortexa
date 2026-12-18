@@ -208,18 +208,17 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
         let firstRecording = expectation(description: "Runtime reaches recording for the failed attempt")
         let journalFailure = expectation(description: "Checkpoint persistence failure reaches runtime error status")
         let retryRecording = expectation(description: "Runtime can start a new session after journal failure")
-        var recordingCount = 0
-        var diagnostics: [String] = []
+        let observations = LockedCheckpointFailureObservations()
         runtime.onStatus = { status in
             if status == .recording {
-                recordingCount += 1
+                let recordingCount = observations.incrementRecordingCount()
                 if recordingCount == 1 { firstRecording.fulfill() }
                 if recordingCount == 2 { retryRecording.fulfill() }
             } else if status == .error {
                 journalFailure.fulfill()
             }
         }
-        runtime.onDiagnostic = { diagnostics.append($0) }
+        runtime.onDiagnostic = { observations.appendDiagnostic($0) }
 
         await runtime.start(options: Self.startOptions())
         await fulfillment(of: [firstRecording], timeout: 5)
@@ -245,7 +244,7 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
 
         XCTAssertTrue(capture.didStop)
         XCTAssertFalse(infrastructure.durableJobCoordinator.hasActiveJobOrJournal)
-        XCTAssertTrue(diagnostics.contains { $0.contains("Audio journal checkpoint could not be persisted") })
+        XCTAssertTrue(observations.diagnostics.contains { $0.contains("Audio journal checkpoint could not be persisted") })
 
         let recovered = try XCTUnwrap(runtime.jobMaintenanceStore.loadRecoverableDictations().first)
         XCTAssertEqual(recovered.id, activeIdentity.jobID)
@@ -272,7 +271,7 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
         await fulfillment(of: [retryRecording], timeout: 5)
         await runtime.cancel()
         await runtime.saveDictationAndPrepareForTermination()
-        XCTAssertEqual(recordingCount, 2)
+        XCTAssertEqual(observations.recordingCount, 2)
     }
 
     func testJournalWriterCreationFailureReleasesOwnershipAndAllowsANewSession() async throws {
@@ -910,6 +909,37 @@ private final class RuntimeLifecycleTestEngine: SpeechRecognitionEngine, @unchec
 
     func emitFailure() {
         onFailure?(NSError(domain: "RuntimeLifecycleTestEngine", code: 1))
+    }
+}
+
+private final class LockedCheckpointFailureObservations: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private var messages: [String] = []
+
+    func incrementRecordingCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        count += 1
+        return count
+    }
+
+    func appendDiagnostic(_ message: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        messages.append(message)
+    }
+
+    var recordingCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+
+    var diagnostics: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return messages
     }
 }
 

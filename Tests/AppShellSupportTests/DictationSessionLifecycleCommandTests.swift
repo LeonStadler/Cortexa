@@ -307,9 +307,10 @@ final class DictationSessionLifecycleCommandTests: XCTestCase {
                 sessionIsCurrent: { _ in true },
                 invalidateLiveInsertion: { probe.record(.liveInsertionInvalidated) },
                 waitForInsertion: { probe.record(.insertionBarrier) },
-                cancelSpeech: { probe.record(.speechCancelled) },
+                cancelSpeech: { _ in probe.record(.speechCancelled) },
                 markInterrupted: { _ in probe.record(.interruptedPersisted) },
                 stopAudioAndDrain: { probe.record(.audioStopped) },
+                waitForCaptureStartCompletion: { _ in },
                 flushAudioJournal: { probe.record(.journalFlushed) },
                 cleanupSession: { _ in
                     probe.record(.sessionCleaned)

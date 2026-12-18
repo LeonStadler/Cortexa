@@ -8,6 +8,8 @@ enum DictationSessionStartAdmission: Sendable {
 
 struct DictationSessionStartAdmissionOperations: Sendable {
     let hasBlockingOperation: @Sendable () -> Bool
+    let reserveCaptureStart: @Sendable (UUID) -> Bool
+    let releaseCaptureStart: @Sendable (UUID) -> Void
     let beginAIProcessingSession: @Sendable (UUID) -> Bool
     let endAIProcessingSession: @Sendable (UUID) -> Void
     let applyStartRequested: @Sendable (UUID, SessionMode) -> SessionEventDisposition
@@ -49,11 +51,16 @@ struct DictationSessionStartAdmissionCoordinator: Sendable {
 
         let sessionID = UUID()
         let mode: SessionMode = options.mode == .streaming ? .streamingInsert : .finalizeInsert
+        guard operations.reserveCaptureStart(sessionID) else {
+            return .rejected("Eine vorherige Audioaufnahme wird noch abgeschlossen.")
+        }
         guard operations.beginAIProcessingSession(sessionID) else {
+            operations.releaseCaptureStart(sessionID)
             return .rejected("Eine vorherige AI-Verarbeitungssitzung wird noch abgeschlossen.")
         }
         guard operations.applyStartRequested(sessionID, mode) == .applied else {
             operations.endAIProcessingSession(sessionID)
+            operations.releaseCaptureStart(sessionID)
             return .rejected("Diktat kann aufgrund eines ungültigen Sitzungszustands nicht gestartet werden.")
         }
 

@@ -165,6 +165,7 @@ final class DictationRuntime: @unchecked Sendable {
         initialService: AIProcessingService())
     private let soundFeedbackPlayer = SoundFeedbackPlayer()
     private let sessionLock = NSLock()
+    private let captureStartGate = DictationCaptureStartGate()
     private let speechModelRemovalCoordinatorStore =
         SynchronizedLazyValue<SpeechModelRemovalCoordinator>()
     private var speechModelRemovalCoordinator: SpeechModelRemovalCoordinator {
@@ -215,6 +216,13 @@ final class DictationRuntime: @unchecked Sendable {
                         return self.jobOperationCoordinator.audioCleanupReservationIsActiveWhileSessionLocked
                             || self.sessionCleanupGate.isActive
                             || self.sessionState.hasAbortAdmission
+                    },
+                    reserveCaptureStart: { [weak self] sessionID in
+                        self?.captureStartGate.begin(sessionID: sessionID) != nil
+                    },
+                    releaseCaptureStart: { [weak self] sessionID in
+                        guard let self, let token = self.captureStartGate.invalidate(sessionID: sessionID) else { return }
+                        _ = self.captureStartGate.finishCleanup(token)
                     },
                     beginAIProcessingSession: { [weak self] sessionID in
                         self?.aiProcessingServiceSessionStore.beginSession(id: sessionID) ?? false
@@ -454,8 +462,8 @@ final class DictationRuntime: @unchecked Sendable {
                 sessionState: sessionState,
                 activeJobID: { [weak self] in self?.activeJobID },
                 activeReprocessJobID: { [weak self] in self?.activeReprocessJobID },
-                startReprocessing: { [weak self] jobID in
-                    self?.reprocessingCoordinator.start(jobID: jobID)
+                startReprocessing: { [weak self] request in
+                    self?.reprocessingCoordinator.start(request)
                 })
         }
     }
@@ -548,7 +556,13 @@ final class DictationRuntime: @unchecked Sendable {
                             guard self.sessionState.snapshot().sessionID == sessionID,
                                   !self.sessionCleanupGate.isActive,
                                   !self.sessionState.hasAbortAdmission else { return false }
-                            return self.sessionState.requestCancellation(sessionID: sessionID) == .applied
+                            guard self.sessionState.requestCancellation(sessionID: sessionID) == .applied else {
+                                return false
+                            }
+                            if let token = self.captureStartGate.invalidate(sessionID: sessionID) {
+                                _ = self.captureStartGate.finishIfNeverActivated(token)
+                            }
+                            return true
                         }
                     },
                     waitForDurableJobStart: { [weak self] sessionID in
@@ -559,8 +573,8 @@ final class DictationRuntime: @unchecked Sendable {
                     },
                     invalidateLiveInsertion: { [weak self] in self?.invalidateLiveInsertionTasks() },
                     waitForInsertion: { [weak self] in await self?.waitForInsertionQueue() },
-                    cancelSpeech: { [weak self] in
-                        self?.speechEngineConfigurationCoordinator.currentEngine().cancelStreaming()
+                    cancelSpeech: { [weak self] sessionID in
+                        self?.audioIngestionCoordinator.invalidateStreaming(sessionID: sessionID)
                     },
                     markInterrupted: { [weak self] sessionID in
                         guard let self else { throw CancellationError() }
@@ -573,6 +587,12 @@ final class DictationRuntime: @unchecked Sendable {
                     stopAudioAndDrain: { [weak self] in
                         guard let self else { throw CancellationError() }
                         try await self.stopAudioCaptureAndDrain()
+                    },
+                    waitForCaptureStartCompletion: { [weak self] sessionID in
+                        guard let self, let token = self.withSessionLock({
+                            self.captureStartGate.token(sessionID: sessionID)
+                        }) else { return }
+                        await self.captureStartGate.waitForCompletion(token)
                     },
                     flushAudioJournal: { [weak self] in
                         guard let self else { throw CancellationError() }
@@ -608,9 +628,13 @@ final class DictationRuntime: @unchecked Sendable {
                             || self.activeJobID != nil || self.activeAttemptID != nil
                             || self.audioJournalStore.hasActiveJobOrJournal,
                               let sessionID = session.sessionID else { return nil }
-                        return self.sessionState.reserveAbort(
+                        guard let admission = self.sessionState.reserveAbort(
                             sessionID: sessionID,
-                            condition: condition)
+                            condition: condition) else { return nil }
+                        if let token = self.captureStartGate.invalidate(sessionID: sessionID) {
+                            _ = self.captureStartGate.finishIfNeverActivated(token)
+                        }
+                        return admission
                     }
                 },
                 abortStillOwnsSession: { [weak self] admission in
@@ -650,8 +674,8 @@ final class DictationRuntime: @unchecked Sendable {
                         attemptState: .failed,
                         failureMessage: reason)
                 },
-                cancelSpeech: { [weak self] in
-                    self?.speechEngineConfigurationCoordinator.currentEngine().cancelStreaming()
+                cancelSpeech: { [weak self] sessionID in
+                    self?.audioIngestionCoordinator.invalidateStreaming(sessionID: sessionID)
                 },
                 publishErrorStatus: { [weak self] sessionID in
                     self?.publishStatus(.error, forSessionID: sessionID)
@@ -783,9 +807,9 @@ final class DictationRuntime: @unchecked Sendable {
             FinalizeAudioCoordinator(
                 jobStore: finalizationJobAccess,
                 audioArtifacts: audioJournalArtifactAccess,
-                engineProvider: { [weak self] in
+                sessionEngineProvider: { [weak self] sessionID in
                     guard let self else { throw CancellationError() }
-                    return self.speechEngineConfigurationCoordinator.currentEngine()
+                    return try self.audioIngestionCoordinator.engine(for: sessionID)
                 },
                 transcriptionService: JournalFinalTranscriptionService(),
                 asrConfigurationProvider: { [weak self] in
@@ -826,10 +850,9 @@ final class DictationRuntime: @unchecked Sendable {
                         guard let self else { throw CancellationError() }
                         try self.ensureStartTaskActive(sessionID: sessionID)
                     },
-                    prepareStreamingTranscription: { [weak self] in
+                    prepareStreamingTranscription: { [weak self] sessionID in
                         guard let self else { throw CancellationError() }
-                        try self.speechEngineConfigurationCoordinator.currentEngine()
-                            .startStreamingForFileTranscription()
+                        try self.audioIngestionCoordinator.prepareStreaming(sessionID: sessionID)
                     },
                     prepareAudioCapture: { [weak self] in
                         guard let self else { return }
@@ -898,9 +921,8 @@ final class DictationRuntime: @unchecked Sendable {
                     invalidateLiveInsertion: { [weak self] generation in
                         self?.notifyLiveCoordinatorOfInvalidation(before: generation)
                     },
-                    cancelStreamingAndWait: { [weak self] in
-                        await self?.speechEngineConfigurationCoordinator.currentEngine()
-                            .cancelStreamingAndWait()
+                    cancelStreamingAndWait: { [weak self] sessionID in
+                        await self?.audioIngestionCoordinator.cancelStreaming(sessionID: sessionID)
                     },
                     resumePausedPlayback: { [weak self] in
                         guard let self else { return }
@@ -966,6 +988,10 @@ final class DictationRuntime: @unchecked Sendable {
             },
             finishJournal: { [weak self] sessionID in
                 self?.finishJournalAndClearSession(sessionID: sessionID)
+            },
+            finishCaptureStart: { [weak self] sessionID in
+                guard let self else { return }
+                self.withSessionLock { self.captureStartGate.finishStartTask(sessionID: sessionID) }
             },
             sessionIsCurrent: { [weak self] sessionID in
                 self?.sessionState.snapshot().sessionID == sessionID
@@ -1437,11 +1463,11 @@ final class DictationRuntime: @unchecked Sendable {
         publishDiagnostic(message)
     }
 
-    func makeReprocessingController() -> DictationReprocessingController {
+    @MainActor func makeReprocessingController() -> DictationReprocessingController {
         DictationReprocessingController(
             coordinator: reprocessingCoordinator,
-            admit: { jobID in
-                self.jobOperationCoordinator.startReprocessingIfAllowed(jobID: jobID)
+            admit: { request in
+                self.jobOperationCoordinator.startReprocessingIfAllowed(request)
             })
     }
 
@@ -1551,10 +1577,28 @@ final class DictationRuntime: @unchecked Sendable {
             sessionID: sessionID,
             options: options,
             accessibilityGranted: accessibilityGranted)
+        liveTextDeliveryCoordinator.configureFocusRecovery(options.targetPreferences.resumeAfterFocusLoss)
+        if options.targetPreferences.policy(for: options.mode) != .startOrFirst {
+            liveTextDeliveryCoordinator.disableAutomaticTargetAcquisition()
+        }
     }
 
     private func bindTextTarget(_ target: LockedTextTarget?, sessionID: UUID) -> Bool {
         sessionTargetBindingCoordinator.bind(target, sessionID: sessionID)
+    }
+
+    func bindFocusedTarget() {
+        let session = sessionState.snapshot()
+        guard let sessionID = session.sessionID, session.state.isRunning,
+              let target = try? captureFocusedTextTarget() else { return }
+        insertionQueue.enqueue { [weak self] in
+            guard let self, self.sessionState.snapshot().sessionID == sessionID,
+                  self.sessionState.snapshot().state.isRunning,
+                  let pending = self.sessionTargetBindingCoordinator.bindFirstTarget(target, sessionID: sessionID)
+            else { return }
+            self.publishDiagnostic("Textfeld für das laufende Diktat ausgewählt.")
+            if !pending.isEmpty { self.insertLivePatch(pending) }
+        }
     }
 
     private func clearTextTarget(sessionID: UUID) -> Bool {
@@ -1566,7 +1610,12 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func markRecordingStarted(sessionID: UUID) -> Bool {
-        sessionState.markRecordingStarted(sessionID: sessionID) == .applied
+        withSessionLock {
+            guard let token = captureStartGate.token(sessionID: sessionID),
+                  captureStartGate.isValid(token),
+                  sessionState.markRecordingStarted(sessionID: sessionID) == .applied else { return false }
+            return captureStartGate.completeActivation(token) == .accepted
+        }
     }
 
     private func publishRecordingStarted(attempt: EffectiveDictationAttempt) {
@@ -1668,7 +1717,22 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     private func startAudioCapture(sessionID: UUID) throws {
-        try audioIngestionCoordinator.start(sessionID: sessionID)
+        let activation: (DictationCaptureStartGate.Token, AudioCaptureStartPermit)? = withSessionLock {
+            guard let token = captureStartGate.token(sessionID: sessionID),
+                  let permit = captureStartGate.permit(sessionID: sessionID),
+                  captureStartGate.beginActivation(token) else { return nil }
+            return (token, permit)
+        }
+        guard let (token, permit) = activation else { throw CancellationError() }
+        do {
+            try audioIngestionCoordinator.start(sessionID: sessionID, permit: permit)
+            _ = captureStartGate.activationReturned(token)
+        } catch {
+            _ = captureStartGate.activationReturned(token)
+            // Capture coordinator has returned and completed its failed-start rollback.
+            _ = captureStartGate.finishCleanup(token)
+            throw error
+        }
         publishDebug("audio.capture.started sampleRate=16000 channels=1")
     }
 
@@ -1777,7 +1841,9 @@ final class DictationRuntime: @unchecked Sendable {
         _ event: SoundFeedbackEvent, settings: SoundFeedbackConfiguration?
     ) {
         guard let settings, settings.enabled else { return }
-        soundFeedbackPlayer.play(event: event, volume: settings.volume)
+        Task { @MainActor in
+            soundFeedbackPlayer.play(event: event, volume: settings.volume)
+        }
     }
 
     private func enqueueLivePatchInsertion(_ result: LiveInsertionResult) async {

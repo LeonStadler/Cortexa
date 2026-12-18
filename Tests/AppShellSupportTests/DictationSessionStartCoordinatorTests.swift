@@ -17,11 +17,16 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
         let competitorAttempted = DispatchSemaphore(value: 0)
         let competitorAcquired = DispatchSemaphore(value: 0)
         let admissionFinished = DispatchSemaphore(value: 0)
+        let captureGate = DictationCaptureStartGate()
         let coordinator = DictationSessionStartAdmissionCoordinator(
             sessionLock: sessionLock,
             sessionState: sessionState,
             operations: DictationSessionStartAdmissionOperations(
                 hasBlockingOperation: { false },
+                reserveCaptureStart: { captureGate.begin(sessionID: $0) != nil },
+                releaseCaptureStart: { sessionID in
+                    if let token = captureGate.invalidate(sessionID: sessionID) { _ = captureGate.finishCleanup(token) }
+                },
                 beginAIProcessingSession: { trace.beginAISession($0) },
                 endAIProcessingSession: { trace.endAISession($0) },
                 applyStartRequested: { sessionState.requestStart(sessionID: $0, mode: $1) },
@@ -326,7 +331,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
                     XCTAssertEqual(receivedID, sessionID)
                     steps.append("ensure-active")
                 },
-                prepareStreamingTranscription: { steps.append("prepare-asr") },
+                prepareStreamingTranscription: { _ in steps.append("prepare-asr") },
                 prepareAudioCapture: { steps.append("prepare-capture") },
                 mutePlayback: { steps.append("mute-playback") },
                 startAudioCapture: { receivedID in
@@ -353,7 +358,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
                     if steps.snapshot().contains("prepare-capture") { throw CancellationError() }
                     steps.append("ensure-active")
                 },
-                prepareStreamingTranscription: { steps.append("prepare-asr") },
+                prepareStreamingTranscription: { _ in steps.append("prepare-asr") },
                 prepareAudioCapture: { steps.append("prepare-capture") },
                 mutePlayback: { steps.append("mute-playback") },
                 startAudioCapture: { _ in steps.append("start-capture") }))
@@ -379,7 +384,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
             operations: DictationSessionStartOperations(
                 beginDurableJob: { _ in steps.append("begin-job") },
                 ensureStartTaskActive: { _ in steps.append("ensure-active") },
-                prepareStreamingTranscription: {
+                prepareStreamingTranscription: { _ in
                     steps.append("prepare-asr")
                     throw CancellationError()
                 },
@@ -408,7 +413,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
             operations: DictationSessionStartOperations(
                 beginDurableJob: { _ in steps.append("begin-job") },
                 ensureStartTaskActive: { _ in steps.append("ensure-active") },
-                prepareStreamingTranscription: { steps.append("prepare-asr") },
+                prepareStreamingTranscription: { _ in steps.append("prepare-asr") },
                 prepareAudioCapture: { steps.append("prepare-capture") },
                 mutePlayback: { steps.append("mute-playback") },
                 startAudioCapture: { _ in steps.append("start-capture") }))
@@ -427,7 +432,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
             operations: DictationSessionStartOperations(
                 beginDurableJob: { _ in steps.append("begin-job") },
                 ensureStartTaskActive: { _ in steps.append("ensure-active") },
-                prepareStreamingTranscription: { steps.append("prepare-asr") },
+                prepareStreamingTranscription: { _ in steps.append("prepare-asr") },
                 prepareAudioCapture: { steps.append("prepare-capture") },
                 mutePlayback: { steps.append("mute-playback") },
                 startAudioCapture: { _ in steps.append("start-capture") }))
@@ -488,6 +493,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
                     steps.append("publish-recording")
                 },
                 finishJournal: { _ in steps.append("finish-journal") },
+                finishCaptureStart: { _ in },
                 sessionIsCurrent: { _ in true },
                 stopAudioCapture: {},
                 markInterrupted: { _ in },
@@ -644,7 +650,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
             operations: DictationSessionStartOperations(
                 beginDurableJob: { _ in steps.append("begin-job") },
                 ensureStartTaskActive: { _ in steps.append("ensure-active") },
-                prepareStreamingTranscription: { steps.append("prepare-asr") },
+                prepareStreamingTranscription: { _ in steps.append("prepare-asr") },
                 prepareAudioCapture: { steps.append("prepare-capture") },
                 mutePlayback: { steps.append("mute-playback") },
                 startAudioCapture: { _ in steps.append("start-capture") }))
@@ -688,6 +694,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
                 },
                 publishRecordingStarted: { _ in steps.append("publish-recording") },
                 finishJournal: { _ in steps.append("finish-journal") },
+                finishCaptureStart: { _ in },
                 sessionIsCurrent: { _ in true },
                 stopAudioCapture: {},
                 markInterrupted: { _ in },
@@ -711,7 +718,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
             operations: DictationSessionStartOperations(
                 beginDurableJob: { _ in },
                 ensureStartTaskActive: { _ in },
-                prepareStreamingTranscription: {},
+                prepareStreamingTranscription: { _ in },
                 prepareAudioCapture: {},
                 mutePlayback: {},
                 startAudioCapture: { _ in }))
@@ -744,6 +751,7 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
                 markRecordingStarted: { _ in XCTFail("Cancelled preparation cannot record."); return false },
                 publishRecordingStarted: { _ in XCTFail("Cancelled preparation cannot publish recording.") },
                 finishJournal: { _ in steps.append("finish-journal") },
+                finishCaptureStart: { _ in },
                 sessionIsCurrent: { _ in
                     steps.append("check-current")
                     return sessionIsCurrent
@@ -786,11 +794,16 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
         hasBlockingOperation: @escaping @Sendable () -> Bool,
         applyStartRequested: @escaping @Sendable (UUID, SessionMode) -> SessionEventDisposition
     ) -> DictationSessionStartAdmissionCoordinator {
-        DictationSessionStartAdmissionCoordinator(
+        let captureGate = DictationCaptureStartGate()
+        return DictationSessionStartAdmissionCoordinator(
             sessionLock: sessionLock,
             sessionState: sessionState,
             operations: DictationSessionStartAdmissionOperations(
                 hasBlockingOperation: hasBlockingOperation,
+                reserveCaptureStart: { captureGate.begin(sessionID: $0) != nil },
+                releaseCaptureStart: { sessionID in
+                    if let token = captureGate.invalidate(sessionID: sessionID) { _ = captureGate.finishCleanup(token) }
+                },
                 beginAIProcessingSession: { trace.beginAISession($0) },
                 endAIProcessingSession: { trace.endAISession($0) },
                 applyStartRequested: applyStartRequested,

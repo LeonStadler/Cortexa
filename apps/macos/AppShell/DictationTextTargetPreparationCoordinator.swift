@@ -26,13 +26,18 @@ struct DictationTextTargetPreparationCoordinator {
             return
         }
 
-        let target = operations.captureFocusedTarget() ?? operations.resolveAvailableTarget()
+        let target = options.startTarget
         guard operations.bindTarget(target, sessionID) else { throw CancellationError() }
         guard target == nil else { return }
 
-        operations.publishDiagnostic(
-            "Kein Textfeld aktiv. Das Diktat startet trotzdem und wartet auf ein fokussiertes Ziel.")
-        operations.schedulePendingTargetRetry()
+        if options.targetPreferences.policy(for: options.mode) == .startOrFirst {
+            operations.publishDiagnostic(
+                "Kein Textfeld aktiv. Das Diktat startet und wartet auf ein fokussiertes Ziel.")
+            operations.schedulePendingTargetRetry()
+        } else {
+            operations.publishDiagnostic(
+                "Kein Textfeld beim Start gebunden. Das Diktat bleibt im Verlauf verfügbar.")
+        }
     }
 }
 

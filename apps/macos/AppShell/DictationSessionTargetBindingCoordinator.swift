@@ -30,6 +30,19 @@ struct DictationSessionTargetBindingCoordinator {
         return true
     }
 
+    func bindFirstTarget(_ target: LockedTextTarget, sessionID: UUID) -> String? {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        let snapshot = sessionState.snapshot()
+        guard snapshot.sessionID == sessionID, snapshot.state.isRunning,
+              snapshot.targetBindingID == nil,
+              !liveTextDeliveryCoordinator.state.sessionHadBoundTarget else { return nil }
+        guard sessionState.setTargetAvailability(sessionID: sessionID, bindingID: UUID()) == .applied else {
+            return nil
+        }
+        return liveTextDeliveryCoordinator.bindManualTarget(target)
+    }
+
     func clear(sessionID: UUID) -> Bool {
         sessionLock.lock()
         defer { sessionLock.unlock() }

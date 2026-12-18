@@ -4,7 +4,7 @@ import Foundation
 struct DictationSessionStartOperations {
     let beginDurableJob: (EffectiveDictationAttempt) throws -> Void
     let ensureStartTaskActive: (UUID) throws -> Void
-    let prepareStreamingTranscription: () throws -> Void
+    let prepareStreamingTranscription: (UUID) throws -> Void
     let prepareAudioCapture: () async -> Void
     let mutePlayback: () -> Void
     let startAudioCapture: (UUID) throws -> Void
@@ -26,6 +26,7 @@ struct DictationSessionStartTaskOperations {
     let markRecordingStarted: (UUID) -> Bool
     let publishRecordingStarted: (EffectiveDictationAttempt) -> Void
     let finishJournal: (UUID) -> Void
+    let finishCaptureStart: (UUID) -> Void
     let sessionIsCurrent: (UUID) -> Bool
     let stopAudioCapture: () async throws -> Void
     let markInterrupted: (UUID) throws -> Void
@@ -44,7 +45,7 @@ struct DictationSessionStartCoordinator {
     func start(attempt: EffectiveDictationAttempt) async throws {
         try operations.beginDurableJob(attempt)
         try operations.ensureStartTaskActive(attempt.sessionID)
-        try operations.prepareStreamingTranscription()
+        try operations.prepareStreamingTranscription(attempt.sessionID)
         try operations.ensureStartTaskActive(attempt.sessionID)
         await operations.prepareAudioCapture()
         try operations.ensureStartTaskActive(attempt.sessionID)
@@ -61,6 +62,7 @@ struct DictationSessionStartCoordinator {
         reprocessTask: Task<Void, Error>?,
         taskOperations: DictationSessionStartTaskOperations
     ) async {
+        defer { taskOperations.finishCaptureStart(sessionID) }
         guard canContinueStartTask(sessionID, taskOperations: taskOperations) else {
             taskOperations.finishJournal(sessionID)
             return

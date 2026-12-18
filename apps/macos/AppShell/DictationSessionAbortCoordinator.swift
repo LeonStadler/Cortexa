@@ -10,7 +10,7 @@ struct DictationSessionAbortOperations: Sendable {
     let currentSoundFeedback: @Sendable () -> SoundFeedbackConfiguration?
     let markFailed: @Sendable (UUID, String) -> Void
     let persistFailed: @Sendable (UUID, String) throws -> Void
-    let cancelSpeech: @Sendable () -> Void
+    let cancelSpeech: @Sendable (UUID) -> Void
     let publishErrorStatus: @Sendable (UUID) -> Void
     let cleanupSession: @Sendable (UUID) async -> Bool
     let finishJournal: @Sendable (UUID) -> Void
@@ -65,7 +65,7 @@ struct DictationSessionAbortCoordinator: Sendable {
             operations.publishDiagnostic(
                 "Fehlerstatus konnte nicht gespeichert werden: \(error.localizedDescription)")
         }
-        operations.cancelSpeech()
+        operations.cancelSpeech(sessionID)
         operations.publishErrorStatus(sessionID)
 
         guard await operations.cleanupSession(sessionID) else {

@@ -12,7 +12,7 @@ final class FinalizeAudioCoordinator {
 
     private let jobStore: any DictationFinalizationJobAccessing
     private let audioArtifacts: any AudioJournalArtifactAccessing
-    private let engineProvider: () throws -> any SpeechRecognitionEngine
+    private let sessionEngineProvider: (UUID) throws -> any SpeechRecognitionEngine
     private let transcriptionService: JournalFinalTranscriptionService
     private let asrConfigurationProvider: ASRConfigurationProvider
     private let languageFallbackProvider: LanguageFallbackProvider
@@ -22,7 +22,7 @@ final class FinalizeAudioCoordinator {
     init(
         jobStore: any DictationFinalizationJobAccessing,
         audioArtifacts: any AudioJournalArtifactAccessing,
-        engineProvider: @escaping () throws -> any SpeechRecognitionEngine,
+        sessionEngineProvider: @escaping (UUID) throws -> any SpeechRecognitionEngine,
         transcriptionService: JournalFinalTranscriptionService,
         asrConfigurationProvider: @escaping ASRConfigurationProvider,
         languageFallbackProvider: @escaping LanguageFallbackProvider,
@@ -31,7 +31,7 @@ final class FinalizeAudioCoordinator {
     ) {
         self.jobStore = jobStore
         self.audioArtifacts = audioArtifacts
-        self.engineProvider = engineProvider
+        self.sessionEngineProvider = sessionEngineProvider
         self.transcriptionService = transcriptionService
         self.asrConfigurationProvider = asrConfigurationProvider
         self.languageFallbackProvider = languageFallbackProvider
@@ -67,7 +67,7 @@ final class FinalizeAudioCoordinator {
 
         let savedAudio = attempt.configuration.audioProcessing
         let final = try await transcriptionService.transcribe(
-            engine: try engineProvider(),
+            engine: try sessionEngineProvider(sessionID),
             journalURL: journalURL,
             confirmedSampleCount: attempt.checkpointOffset,
             temporaryWAVURL: temporaryWAVURL,

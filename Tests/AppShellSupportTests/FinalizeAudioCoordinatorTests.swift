@@ -94,7 +94,7 @@ final class FinalizeAudioCoordinatorTests: XCTestCase {
         FinalizeAudioCoordinator(
             jobStore: fixture.durableJobs,
             audioArtifacts: fixture.durableJobs.audioJournalArtifactStore,
-            engineProvider: { engine },
+            sessionEngineProvider: { _ in engine },
             transcriptionService: JournalFinalTranscriptionService(),
             asrConfigurationProvider: {
                 ASRConfig(languageHint: "de", modelID: "test-model", latencyProfile: .quality)
@@ -192,7 +192,7 @@ final class FinalizeAudioCoordinatorTests: XCTestCase {
     }
 }
 
-private final class FinalizeAudioTestEngine: SpeechRecognitionEngine {
+private final class FinalizeAudioTestEngine: SpeechRecognitionEngine, @unchecked Sendable {
     var onFailure: ((Error) -> Void)?
     var onDiagnostic: ((String) -> Void)?
     var onPartial: ((PartialTranscript) -> Void)?

@@ -136,6 +136,7 @@ final class DictationRuntimeEventBridgeTests: XCTestCase {
 }
 
 private final class BridgeTestRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling, @unchecked Sendable {
+    func bindFocusedTarget() {}
     var isSessionRunning = false
     var onStatus: ((DictationRuntimeStatus) -> Void)?
     var onDiagnostic: ((String) -> Void)?

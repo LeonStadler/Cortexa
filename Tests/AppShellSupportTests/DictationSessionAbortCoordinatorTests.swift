@@ -250,7 +250,7 @@ final class DictationSessionAbortCoordinatorTests: XCTestCase {
                 if let persistenceFailure { throw persistenceFailure }
                 trace.append("persist-failed")
             },
-            cancelSpeech: { trace.append("cancel-speech") },
+            cancelSpeech: { _ in trace.append("cancel-speech") },
             publishErrorStatus: { _ in trace.append("error-status") },
             cleanupSession: { requestedSessionID in
                 guard requestedSessionID == sessionID else { return false }

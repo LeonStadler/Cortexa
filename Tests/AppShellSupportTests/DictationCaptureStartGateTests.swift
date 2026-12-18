@@ -3,6 +3,19 @@ import XCTest
 @testable import AppShellSupport
 
 final class DictationCaptureStartGateTests: XCTestCase {
+    func testInvalidationCancelsTheExactSessionPermit() throws {
+        let gate = DictationCaptureStartGate()
+        let session = UUID()
+        let token = try XCTUnwrap(gate.begin(sessionID: session))
+        let permit = try XCTUnwrap(gate.permit(sessionID: session))
+        XCTAssertEqual(permit.sessionID, session)
+        XCTAssertNil(gate.permit(sessionID: UUID()))
+        XCTAssertEqual(gate.invalidate(sessionID: session), token)
+        XCTAssertTrue(permit.isCancelled)
+        XCTAssertNil(gate.permit(sessionID: session))
+        XCTAssertTrue(gate.finishCleanup(token))
+    }
+
     func testInvalidatedStartBlocksNewStartsUntilActivationAndCleanupFinish() async throws {
         let gate = DictationCaptureStartGate()
         let session = UUID()
@@ -14,6 +27,7 @@ final class DictationCaptureStartGateTests: XCTestCase {
         let starter = Task {
             for await _ in activation.stream { break }
             activationReturned.fulfill()
+            XCTAssertTrue(gate.activationReturned(token))
             switch gate.completeActivation(token) {
             case .cleanupRequired:
                 for await _ in cleanup.stream { break }
@@ -62,12 +76,14 @@ final class DictationCaptureStartGateTests: XCTestCase {
         XCTAssertNil(gate.invalidate(sessionID: UUID()))
         XCTAssertTrue(gate.isValid(old))
         XCTAssertTrue(gate.beginActivation(old))
+        XCTAssertTrue(gate.activationReturned(old))
         XCTAssertEqual(gate.completeActivation(old), .accepted)
         let current = try XCTUnwrap(gate.begin(sessionID: UUID()))
         XCTAssertEqual(gate.completeActivation(old), .stale)
         XCTAssertNil(gate.invalidate(sessionID: oldSession))
         XCTAssertTrue(gate.isValid(current))
         XCTAssertTrue(gate.beginActivation(current))
+        XCTAssertTrue(gate.activationReturned(current))
         XCTAssertEqual(gate.completeActivation(current), .accepted)
     }
 
@@ -79,6 +95,7 @@ final class DictationCaptureStartGateTests: XCTestCase {
         XCTAssertEqual(gate.invalidate(sessionID: session), token)
         XCTAssertFalse(gate.finishCleanup(token))
         XCTAssertNil(gate.begin(sessionID: UUID()))
+        XCTAssertTrue(gate.activationReturned(token))
         XCTAssertEqual(gate.completeActivation(token), .cleanupRequired)
         XCTAssertTrue(gate.finishCleanup(token))
         XCTAssertNotNil(gate.begin(sessionID: UUID()))
@@ -99,7 +116,7 @@ final class DictationCaptureStartGateTests: XCTestCase {
         let token = try XCTUnwrap(gate.begin(sessionID: UUID()))
         XCTAssertTrue(gate.beginActivation(token))
         XCTAssertFalse(gate.finishCleanup(token))
-        XCTAssertTrue(gate.activationFailed(token))
+        XCTAssertTrue(gate.activationReturned(token))
         XCTAssertFalse(gate.beginActivation(token))
         XCTAssertTrue(gate.finishCleanup(token))
     }

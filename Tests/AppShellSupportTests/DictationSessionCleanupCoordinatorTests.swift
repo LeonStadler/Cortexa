@@ -1,7 +1,7 @@
 import XCTest
 @testable import AppShellSupport
 
-final class DictationSessionCleanupCoordinatorTests: XCTestCase {
+@MainActor final class DictationSessionCleanupCoordinatorTests: XCTestCase {
     func testCleanupRunsOrderedResourceReleaseAndContinuesAfterCaptureStopError() async {
         let sessionID = UUID()
         let steps = CleanupSteps()
@@ -124,7 +124,7 @@ final class DictationSessionCleanupCoordinatorTests: XCTestCase {
                 cancelStartTask: { _ in steps.append("cancel-start-task") },
                 cancelPendingStreamingInsertion: { steps.append("cancel-pending-insertion") },
                 invalidateLiveInsertion: { _ in steps.append("invalidate-live-insertion") },
-                cancelStreamingAndWait: {
+                cancelStreamingAndWait: { _ in
                     steps.append("cancel-drain-streaming-engine")
                     await drainStreaming()
                 },
