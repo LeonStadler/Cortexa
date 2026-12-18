@@ -71,7 +71,7 @@ Anschließend `apps/macos/AppShell/Resources/Runtime` ins Xcode-Target einbinden
 
 1. Am schnellsten direkt per Script starten:
    ```bash
-   ./scripts/smoke_test_macos_app.sh
+   ./scripts/smoke_test_macos_app.sh --use-user-profile
    ```
 2. Runtime wie oben vorbereiten, dann:
    ```bash
@@ -147,16 +147,16 @@ Bundle prüfen:
 
 ## macOS: Smoke-Test
 
-```bash
-./scripts/smoke_test_macos_app.sh
+```bash --skip-launch
+./scripts/smoke_test_macos_app.sh --skip-launch
 ```
 
-Prüft u. a. Debug-Build, Bundle, `whisper-cli`, Modelle, kurzer Lauf; optional UI-Aktivierung. Varianten: `--keep-running`, `--skip-build`, `--no-ui`, `--skip-launch`.
+Prüft Debug-Build, Bundle, `whisper-cli` und Modelle. `--skip-launch` beendet die Prüfung vor dem App-Start. Ein App-Start verwendet echte Cortexa-Daten und Einstellungen und erfordert deshalb ausdrücklich `--use-user-profile`. Weitere Optionen sind `--keep-running`, `--skip-build` und `--no-ui`.
 
 Schneller Dev-Loop ohne Rebuild (TCC-Einträge bleiben stabil):
 
 ```bash
-./scripts/smoke_test_macos_app.sh --skip-build --keep-running
+./scripts/smoke_test_macos_app.sh --skip-build --keep-running --use-user-profile
 ```
 
 ## iOS / iPadOS

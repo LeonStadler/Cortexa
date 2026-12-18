@@ -85,7 +85,7 @@ require_pattern 'Logo 5 Dark\.svg' "${ICON_COMPOSER_FILE}" "Cortexa.icon referen
 log "Preflight erfolgreich"
 log "Runtime-Modelle: ${MODEL_COUNT}"
 log "Nächste Schritte:"
-log "  1. ./scripts/smoke_test_macos_app.sh --keep-running"
+log "  1. ./scripts/smoke_test_macos_app.sh --keep-running --use-user-profile"
 log "  2. DEVELOPMENT_TEAM=... CODE_SIGN_IDENTITY=\"Developer ID Application\" ./scripts/archive_macos_release.sh"
 log "  3. DEVELOPMENT_TEAM=... ./scripts/export_macos_release.sh"
 log "  4. CODE_SIGN_IDENTITY=\"Developer ID Application: ...\" ./scripts/create_macos_dmg.sh"

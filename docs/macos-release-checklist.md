@@ -27,7 +27,7 @@ Das Skript baut Runtime und Release-App ohne Apple-Anmeldedaten und schreibt DMG
 ## 3. Debug-Smoke-Test
 
 ```bash
-./scripts/smoke_test_macos_app.sh --keep-running
+./scripts/smoke_test_macos_app.sh --keep-running --use-user-profile
 ```
 
 Erwartung:
