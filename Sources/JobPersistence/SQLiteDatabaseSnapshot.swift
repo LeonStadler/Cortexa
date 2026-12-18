@@ -236,7 +236,7 @@ enum SQLiteDatabaseSnapshot {
             throw JobPersistenceError.invalidData("Database snapshot has no schema version.")
         }
         let version = Int(sqlite3_column_int(versionStatement, 0))
-        guard version > 0, version <= 10 else {
+        guard version > 0, version <= 11 else {
             throw JobPersistenceError.invalidData("Database snapshot has unsupported schema version \(version).")
         }
     }

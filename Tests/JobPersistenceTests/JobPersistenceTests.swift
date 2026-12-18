@@ -10,7 +10,7 @@ final class JobPersistenceTests: XCTestCase {
         let attempt = makeAttempt(jobID: job.id)
         let missing = makeJob()
         let future = makeJob()
-        let futureDate = Date().addingTimeInterval(86_400)
+        let futureDate = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) + 86_400)
         let revisionDate = Date(timeIntervalSince1970: 1_700_000_010)
         do {
             let repository = try SQLiteDictationJobRepository(databaseURL: url)
@@ -28,7 +28,7 @@ final class JobPersistenceTests: XCTestCase {
         var handle: OpaquePointer?
         XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
         let database = try XCTUnwrap(handle)
-        XCTAssertEqual(sqlite3_exec(database, "UPDATE jobs SET state = 'completed', first_completed_at = 1700000010; PRAGMA user_version = 9;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN source_result_revision_id; UPDATE jobs SET state = 'completed', first_completed_at = 1700000010; PRAGMA user_version = 9;", nil, nil, nil), SQLITE_OK)
         XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
         let audio = url.deletingLastPathComponent().appendingPathComponent("\(job.id.uuidString).f32")
         try Data([0, 0, 0, 0]).write(to: audio)
@@ -61,12 +61,56 @@ final class JobPersistenceTests: XCTestCase {
         var handle: OpaquePointer?
         XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
         let database = try XCTUnwrap(handle)
-        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE jobs DROP COLUMN first_completed_at; PRAGMA user_version = 8;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN source_result_revision_id; ALTER TABLE jobs DROP COLUMN first_completed_at; PRAGMA user_version = 8;", nil, nil, nil), SQLITE_OK)
         XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
         let beforeMigration = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
         let migrated = try SQLiteDictationJobRepository(databaseURL: url)
         let completion = try XCTUnwrap(migrated.completedAt(jobID: job.id))
         XCTAssertGreaterThanOrEqual(completion, beforeMigration)
+    }
+
+    func testSourceRevisionPersistsAndRejectsOtherJobsAndCascades() throws {
+        let url = try temporaryDatabaseURL()
+        let repository = try SQLiteDictationJobRepository(databaseURL: url)
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        try repository.createJobAndAttempt(job: job, attempt: attempt)
+        let original = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
+            transcript: "original", createdAt: Date())
+        let other = makeJob()
+        let otherAttempt = makeAttempt(jobID: other.id)
+        try repository.createJobAndAttempt(job: other, attempt: otherAttempt)
+        var invalid = makeAttempt(jobID: other.id)
+        invalid.sourceResultRevisionID = original.id
+        XCTAssertThrowsError(try repository.beginAttempt(invalid, updatedAt: Date()))
+        var processing = makeAttempt(jobID: job.id)
+        processing.sourceResultRevisionID = original.id
+        try repository.beginAttempt(processing, updatedAt: Date())
+        let reopened = try SQLiteDictationJobRepository(databaseURL: url)
+        XCTAssertEqual(try reopened.attempt(id: processing.id).sourceResultRevisionID, original.id)
+        try reopened.beginJobDeletion(id: job.id, updatedAt: Date())
+        try reopened.deleteJob(id: job.id)
+        XCTAssertThrowsError(try reopened.attempt(id: processing.id))
+        XCTAssertTrue(try reopened.resultRevisions(jobID: job.id).isEmpty)
+        XCTAssertEqual(try reopened.job(id: other.id).id, other.id)
+    }
+
+    func testSchemaV10MigrationAddsNullableSourceRevision() throws {
+        let url = try temporaryDatabaseURL()
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        do {
+            let repository = try SQLiteDictationJobRepository(databaseURL: url)
+            try repository.createJobAndAttempt(job: job, attempt: attempt)
+        }
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN source_result_revision_id; PRAGMA user_version = 10;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+        let migrated = try SQLiteDictationJobRepository(databaseURL: url)
+        XCTAssertNil(try migrated.attempt(id: attempt.id).sourceResultRevisionID)
+        XCTAssertEqual(try databaseSchemaVersion(at: url), 11)
     }
 
     func testCheckpointStageValuesRemainStableForPersistedRows() {
@@ -93,7 +137,7 @@ final class JobPersistenceTests: XCTestCase {
         var handle: OpaquePointer?
         XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
         let database = try XCTUnwrap(handle)
-        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail; ALTER TABLE result_revisions DROP COLUMN delivery_status; ALTER TABLE jobs DROP COLUMN first_completed_at; PRAGMA user_version = 7;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN source_result_revision_id; ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail; ALTER TABLE result_revisions DROP COLUMN delivery_status; ALTER TABLE jobs DROP COLUMN first_completed_at; PRAGMA user_version = 7;", nil, nil, nil), SQLITE_OK)
         XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
 
         let migratedRepository = try SQLiteDictationJobRepository(databaseURL: url)
@@ -125,6 +169,7 @@ final class JobPersistenceTests: XCTestCase {
             ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail;
             ALTER TABLE result_revisions DROP COLUMN delivery_status;
             ALTER TABLE result_revisions ADD COLUMN delivery_failure_detail TEXT;
+            ALTER TABLE attempts DROP COLUMN source_result_revision_id;
             ALTER TABLE jobs DROP COLUMN first_completed_at; PRAGMA user_version = 7;
             """
         XCTAssertEqual(sqlite3_exec(database, prepareFailedMigration, nil, nil, nil), SQLITE_OK)
@@ -156,7 +201,7 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(retriedAttempt.configuration, attempt.configuration)
         XCTAssertEqual(retriedAttempt.checkpointOffset, attempt.checkpointOffset)
         XCTAssertEqual(retriedAttempt.state, .succeeded)
-        XCTAssertEqual(try databaseSchemaVersion(at: url), 10)
+        XCTAssertEqual(try databaseSchemaVersion(at: url), 11)
     }
 
     func testPendingDeliveryRevisionCanBeFinalizedIdempotentlyButNotConflicting() throws {
@@ -249,6 +294,7 @@ final class JobPersistenceTests: XCTestCase {
             let database = try XCTUnwrap(handle)
             let dropResults = version == 1 ? "DROP TABLE result_revisions;" : ""
             let sql = """
+                ALTER TABLE attempts DROP COLUMN source_result_revision_id;
                 ALTER TABLE jobs DROP COLUMN first_completed_at;
                 ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail;
                 ALTER TABLE result_revisions DROP COLUMN delivery_status;
@@ -486,7 +532,7 @@ final class JobPersistenceTests: XCTestCase {
         let repository = try SQLiteDictationJobRepository(databaseURL: url)
         XCTAssertEqual(try repository.job(id: job.id), job)
         XCTAssertEqual(try repository.attempt(id: attempt.id), attempt)
-        XCTAssertEqual(try databaseSchemaVersion(at: url), 10)
+        XCTAssertEqual(try databaseSchemaVersion(at: url), 11)
 
         let backupDirectory = url.deletingLastPathComponent().appendingPathComponent("sqlite-schema-backups")
         let backupArtifacts = try FileManager.default.contentsOfDirectory(
@@ -1081,7 +1127,7 @@ final class JobPersistenceTests: XCTestCase {
         var handle: OpaquePointer?
         XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
         let database = try XCTUnwrap(handle)
-        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail; ALTER TABLE result_revisions DROP COLUMN delivery_status; ALTER TABLE attempts DROP COLUMN recognized_language_code; ALTER TABLE attempts DROP COLUMN asr_transcript; ALTER TABLE jobs DROP COLUMN first_completed_at; PRAGMA user_version = 4;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN source_result_revision_id; ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail; ALTER TABLE result_revisions DROP COLUMN delivery_status; ALTER TABLE attempts DROP COLUMN recognized_language_code; ALTER TABLE attempts DROP COLUMN asr_transcript; ALTER TABLE jobs DROP COLUMN first_completed_at; PRAGMA user_version = 4;", nil, nil, nil), SQLITE_OK)
         XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
 
         let migrated = try SQLiteDictationJobRepository(databaseURL: url)
@@ -1231,6 +1277,7 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
         let database = try XCTUnwrap(handle)
         let sql = """
+            ALTER TABLE attempts DROP COLUMN source_result_revision_id;
             ALTER TABLE jobs DROP COLUMN first_completed_at;
             ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail;
             ALTER TABLE result_revisions DROP COLUMN delivery_status;

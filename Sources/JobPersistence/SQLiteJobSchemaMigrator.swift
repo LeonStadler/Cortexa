@@ -18,7 +18,7 @@ struct SQLiteJobSchemaMigrator {
             guard sqlite3_step(statement) == SQLITE_ROW else { throw databaseError("read schema version") }
             return Int(sqlite3_column_int(statement, 0))
         }()
-        guard version <= 10 else {
+        guard version <= 11 else {
             throw JobPersistenceError.invalidData("Database schema version \(version) is newer than this app supports.")
         }
         try verifyDatabaseIntegrity()
@@ -26,7 +26,7 @@ struct SQLiteJobSchemaMigrator {
         try execute("PRAGMA foreign_keys = ON", operation: "enable foreign keys")
         try verifyForeignKeyIntegrity()
 
-        if version > 0 && version < 10 {
+        if version > 0 && version < 11 {
             let directory = schemaBackupStore.schemaMigrationBackupDirectory()
             let backupURL = directory.appendingPathComponent("schema-v\(version)-\(UUID().uuidString).sqlite")
             let pendingBackupURL = backupURL.appendingPathExtension("pending")
@@ -229,6 +229,15 @@ struct SQLiteJobSchemaMigrator {
                 PRAGMA user_version = 10;
                 COMMIT;
                 """, operation: "migrate jobs v10")
+            version = 10
+        }
+        if version == 10 {
+            try execute("""
+                BEGIN IMMEDIATE;
+                ALTER TABLE attempts ADD COLUMN source_result_revision_id TEXT;
+                PRAGMA user_version = 11;
+                COMMIT;
+                """, operation: "migrate jobs v11")
         }
     }
 

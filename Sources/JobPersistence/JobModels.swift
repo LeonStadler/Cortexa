@@ -446,6 +446,8 @@ public struct DictationProcessingAttempt: Equatable, Sendable {
     public var failureMessage: String?
     public var asrTranscript: String?
     public var recognizedLanguageCode: String?
+    /// Stable text-processing input revision.
+    public var sourceResultRevisionID: UUID?
 
     public init(
         id: UUID,
@@ -471,6 +473,7 @@ public struct DictationProcessingAttempt: Equatable, Sendable {
         self.failureMessage = failureMessage
         self.asrTranscript = nil
         self.recognizedLanguageCode = nil
+        self.sourceResultRevisionID = nil
     }
 }
 
