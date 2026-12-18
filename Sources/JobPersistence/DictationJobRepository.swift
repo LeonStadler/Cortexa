@@ -10,8 +10,11 @@ public protocol DictationJobRepository: Sendable {
     func listJobs(limit: Int) throws -> [DictationJob]
     func listJobIDs() throws -> Set<UUID>
     func listJobIDs(state: DictationJobState) throws -> [UUID]
-    func completedAt(jobID: UUID) throws -> Date?
     func listCompletedAudioRetentionCandidates() throws -> [CompletedAudioRetentionCandidate]
+    func completedAt(jobID: UUID) throws -> Date?
+    func recoveryAttempts(limit: Int, offset: Int) throws -> [(DictationJob, DictationProcessingAttempt)]
+    func historyPage(limit: Int, offset: Int, search: String) throws -> [StoredHistoryResult]
+    func activateResultRevision(jobID: UUID, revisionID: UUID) throws
     func listRecoveryJobs() throws -> [DictationJob]
     func activeHistoryJobIDs() throws -> Set<UUID>
     func listActiveHistoryResults() throws -> [StoredHistoryResult]
@@ -92,6 +95,23 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
         do {
             try SecurePersistence.hardenFileIfPresent(at: databaseURL)
+            let functionResult = sqlite3_create_function_v2(
+                handle, "cortexa_contains", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil,
+                { context, count, values in
+                    guard count == 2, let values,
+                          let haystack = sqlite3_value_text(values[0]),
+                          let needle = sqlite3_value_text(values[1]) else {
+                        sqlite3_result_int(context, 0)
+                        return
+                    }
+                    let text = String(cString: haystack)
+                    let query = String(cString: needle)
+                    sqlite3_result_int(context, text.range(of: query, options: .caseInsensitive) == nil ? 0 : 1)
+                }, nil, nil, nil)
+            guard functionResult == SQLITE_OK else {
+                throw JobPersistenceError.database(code: functionResult,
+                    message: String(cString: sqlite3_errmsg(handle)), operation: "register history search")
+            }
             try migrate()
         } catch {
             sqlite3_close(handle)
@@ -306,6 +326,58 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         }
     }
 
+    public func completedAt(jobID: UUID) throws -> Date? {
+        try withLock {
+            let query = try prepare("SELECT first_completed_at FROM jobs WHERE id = ? AND state = 'completed'")
+            defer { sqlite3_finalize(query) }
+            try bind(jobID.uuidString, at: 1, to: query, operation: "find completion date")
+            switch sqlite3_step(query) {
+            case SQLITE_DONE: return nil
+            case SQLITE_ROW:
+                guard sqlite3_column_type(query, 0) != SQLITE_NULL else { return nil }
+                return Date(timeIntervalSince1970: sqlite3_column_double(query, 0))
+            default: throw databaseError("read completion date")
+            }
+        }
+    }
+
+    /// Resolve the most recent attempt in the same read snapshot, including its checkpoint.
+    public func recoveryAttempts(limit: Int, offset: Int) throws -> [(DictationJob, DictationProcessingAttempt)] {
+        try withLock {
+            let query = try prepare("""
+                SELECT a.id, a.job_id, a.pipeline, a.state, a.config_snapshot, a.created_at, a.updated_at,
+                    a.checkpoint_stage, a.checkpoint_offset, a.failure_message, a.asr_transcript,
+                    a.recognized_language_code, j.created_at, j.updated_at, j.state, r.id, a.source_result_revision_id
+                FROM jobs AS j JOIN attempts AS a ON a.id = (
+                    SELECT id FROM attempts WHERE job_id = j.id
+                    ORDER BY updated_at DESC, created_at DESC, id LIMIT 1
+                )
+                LEFT JOIN result_revisions AS r
+                    ON r.id = j.active_result_revision_id AND r.job_id = j.id AND r.is_active = 1
+                WHERE j.state IN ('interrupted', 'failed', 'readyForReview', 'completed')
+                ORDER BY j.created_at DESC, j.id LIMIT ? OFFSET ?
+                """)
+            defer { sqlite3_finalize(query) }
+            sqlite3_bind_int64(query, 1, Int64(limit))
+            sqlite3_bind_int64(query, 2, Int64(offset))
+            var rows: [(DictationJob, DictationProcessingAttempt)] = []
+            while true {
+                let code = sqlite3_step(query)
+                if code == SQLITE_DONE { return rows }
+                guard code == SQLITE_ROW, let state = text(query, column: 14).flatMap(DictationJobState.init(rawValue:))
+                else { throw databaseError("read recovery page") }
+                var attempt = try decodeAttempt(query)
+                attempt.sourceResultRevisionID = uuid(query, column: 15)
+                rows.append((DictationJob(
+                    id: attempt.jobID,
+                    createdAt: Date(timeIntervalSince1970: sqlite3_column_double(query, 12)),
+                    updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(query, 13)),
+                    state: state,
+                    activeResultRevisionID: uuid(query, column: 15)), attempt))
+            }
+        }
+    }
+
     public func listRecoveryJobs() throws -> [DictationJob] {
         try withLock {
             let statement = try prepare("""
@@ -327,20 +399,6 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
 
     /// Reads only the identifiers and completion timestamps needed by audio retention.
     /// A completed job without a valid active result remains visible with a nil timestamp.
-    public func completedAt(jobID: UUID) throws -> Date? {
-        try withLock {
-            let query = try prepare("SELECT first_completed_at FROM jobs WHERE id = ? AND state = 'completed'")
-            defer { sqlite3_finalize(query) }
-            try bind(jobID.uuidString, at: 1, to: query, operation: "find completion date")
-            let result = sqlite3_step(query)
-            if result == SQLITE_DONE { return nil }
-            guard result == SQLITE_ROW else { throw databaseError("read completion date") }
-            guard sqlite3_column_type(query, 0) != SQLITE_NULL else { return nil }
-            let timestamp = sqlite3_column_double(query, 0)
-            return timestamp.isFinite ? Date(timeIntervalSince1970: timestamp) : nil
-        }
-    }
-
     public func listCompletedAudioRetentionCandidates() throws -> [CompletedAudioRetentionCandidate] {
         try withLock {
             let statement = try prepare("""
@@ -405,6 +463,10 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
     }
 
     public func listActiveHistoryResults() throws -> [StoredHistoryResult] {
+        try historyPage(limit: -1, offset: 0, search: "")
+    }
+
+    public func historyPage(limit: Int, offset: Int, search: String) throws -> [StoredHistoryResult] {
         try withLock {
             let statement = try prepare("""
                 SELECT jobs.id, result_revisions.created_at, result_revisions.transcript,
@@ -415,9 +477,14 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                     AND result_revisions.job_id = jobs.id AND result_revisions.is_active = 1
                 LEFT JOIN attempts ON attempts.id = result_revisions.attempt_id
                 WHERE jobs.state != 'deleting'
+                  AND (?1 = '' OR cortexa_contains(result_revisions.transcript, ?1) = 1)
                 ORDER BY jobs.created_at DESC, jobs.id
+                LIMIT ?2 OFFSET ?3
                 """)
             defer { sqlite3_finalize(statement) }
+            try bind(search, at: 1, to: statement, operation: "history search")
+            sqlite3_bind_int64(statement, 2, Int64(limit))
+            sqlite3_bind_int64(statement, 3, Int64(offset))
             var entries: [StoredHistoryResult] = []
             while true {
                 let result = sqlite3_step(statement)
@@ -774,15 +841,12 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
                           activeID == job.activeResultRevisionID else {
                         throw JobPersistenceError.invalidData("Die aktive Ergebnisreferenz ist inkonsistent.")
                     }
-                    let nextActiveStep = sqlite3_step(activeStatement)
-                    guard nextActiveStep == SQLITE_ROW || nextActiveStep == SQLITE_DONE else {
-                        throw databaseError("verify unique active result")
-                    }
-                    guard nextActiveStep == SQLITE_DONE else {
+                    let nextStep = sqlite3_step(activeStatement)
+                    guard nextStep == SQLITE_DONE else {
+                        if nextStep != SQLITE_ROW { throw databaseError("verify active result") }
                         throw JobPersistenceError.invalidData("Mehrere aktive Ergebnisrevisionen gefunden.")
                     }
                 }
-
                 // A failed live stop may still save its last stable text. It must remain recoverable.
                 let partial = deliveryStatus == .pending && job.state == .failed
                 let isActive = version == 1
@@ -919,6 +983,40 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         try stepDone(updateAttempt, operation: "complete result attempt")
         guard sqlite3_changes(database) == 1 else {
             throw JobPersistenceError.notFound(entity: "attempt for job", id: attemptID)
+        }
+    }
+
+    public func activateResultRevision(jobID: UUID, revisionID: UUID) throws {
+        try withLock {
+            try execute("BEGIN IMMEDIATE", operation: "begin result selection")
+            do {
+                let statements = [
+                    "UPDATE jobs SET active_result_revision_id = ?2 WHERE id = ?1 AND state NOT IN ('deleting', 'processing', 'capturing')",
+                    "UPDATE result_revisions SET is_active = 0 WHERE job_id = ?1 AND is_active = 1",
+                    "UPDATE result_revisions SET is_active = 1 WHERE job_id = ?1 AND id = ?2"
+                ]
+                for sql in statements {
+                    let statement = try prepare(sql)
+                    defer { sqlite3_finalize(statement) }
+                    try bind(jobID.uuidString, at: 1, to: statement, operation: "select job")
+                    if sqlite3_bind_parameter_count(statement) == 2 {
+                        try bind(revisionID.uuidString, at: 2, to: statement, operation: "select revision")
+                    }
+                    try stepDone(statement, operation: "select active revision")
+                    guard sqlite3_changes(database) == 1 else {
+                        throw JobPersistenceError.notFound(entity: "selectable revision for job", id: revisionID)
+                    }
+                }
+                try execute("COMMIT", operation: "commit result selection")
+            } catch let operationError {
+                do {
+                    try execute("ROLLBACK", operation: "rollback result selection")
+                } catch {
+                    throw JobPersistenceError.transactionRollbackFailed(
+                        originalError: String(describing: operationError), rollbackError: String(describing: error))
+                }
+                throw operationError
+            }
         }
     }
 
@@ -1161,7 +1259,7 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         sqlite3_bind_double(result, 5, record.createdAt.timeIntervalSince1970)
         try stepDone(result, operation: "insert legacy result")
 
-        let update = try prepare("UPDATE jobs SET active_result_revision_id = ?1, first_completed_at = created_at WHERE id = ?2")
+        let update = try prepare("UPDATE jobs SET active_result_revision_id = ?, first_completed_at = created_at WHERE id = ?")
         defer { sqlite3_finalize(update) }
         try bind(revisionID.uuidString, at: 1, to: update, operation: "set legacy active result")
         try bind(record.id.uuidString, at: 2, to: update, operation: "find legacy job")
@@ -1211,7 +1309,9 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
         )
         attempt.asrTranscript = text(statement, column: 10)
         attempt.recognizedLanguageCode = text(statement, column: 11)
-        attempt.sourceResultRevisionID = uuid(statement, column: 12)
+        if sqlite3_column_count(statement) == 13 {
+            attempt.sourceResultRevisionID = uuid(statement, column: 12)
+        }
         return attempt
     }
 
@@ -1247,11 +1347,9 @@ public final class SQLiteDictationJobRepository: DictationJobRepository, @unchec
             defer { sqlite3_finalize(source) }
             try bind(sourceID.uuidString, at: 1, to: source, operation: "find source revision")
             try bind(attempt.jobID.uuidString, at: 2, to: source, operation: "verify source job")
-            let result = sqlite3_step(source)
-            if result == SQLITE_DONE {
+            guard sqlite3_step(source) == SQLITE_ROW else {
                 throw JobPersistenceError.invalidData("Die Quellrevision gehört nicht zu diesem Diktat oder wurde gelöscht.")
             }
-            guard result == SQLITE_ROW else { throw databaseError("verify source revision") }
         }
         let snapshot = try JSONEncoder().encode(attempt.configuration)
         let statement = try prepare("INSERT INTO attempts(id, job_id, pipeline, state, config_snapshot, created_at, updated_at, checkpoint_stage, checkpoint_offset, failure_message, asr_transcript, recognized_language_code, source_result_revision_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING")

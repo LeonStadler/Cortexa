@@ -446,7 +446,7 @@ public struct DictationProcessingAttempt: Equatable, Sendable {
     public var failureMessage: String?
     public var asrTranscript: String?
     public var recognizedLanguageCode: String?
-    /// Stable text-processing input revision.
+    /// Stable input revision for text processing. Kept even if the revision is removed.
     public var sourceResultRevisionID: UUID?
 
     public init(
@@ -574,10 +574,10 @@ extension JobPersistenceError: LocalizedError {
         switch self {
         case let .database(code, message, operation):
             return "Datenbankfehler bei \(operation) (\(code)): \(message)"
-        case let .jobIsDeleting(id):
-            return "Diktat \(id.uuidString) wird bereits gelöscht."
         case let .notFound(entity, id):
             return "\(entity) \(id.uuidString) wurde nicht gefunden."
+        case let .jobIsDeleting(id):
+            return "Diktat \(id.uuidString) wird bereits gelöscht."
         case let .idempotencyConflict(entity, id):
             return "Widersprüchliche Daten für \(entity) \(id.uuidString)."
         case let .transactionRollbackFailed(originalError, rollbackError):

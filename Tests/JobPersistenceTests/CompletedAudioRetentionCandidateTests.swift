@@ -23,6 +23,7 @@ final class CompletedAudioRetentionCandidateTests: XCTestCase {
             transcript: "active transcript",
             createdAt: Date(timeIntervalSince1970: 1_700_000_020))
 
+        try repository.activateResultRevision(jobID: completedJob.id, revisionID: activeRevision.id)
         let completedWithoutRevision = makeJob(state: .completed)
         try repository.createJob(completedWithoutRevision)
 
@@ -64,13 +65,13 @@ final class CompletedAudioRetentionCandidateTests: XCTestCase {
             attemptID: attempt.id,
             transcript: "active result",
             createdAt: Date(timeIntervalSince1970: 1_700_000_020))
-        try setJobActiveRevision(activeRevision.id, jobID: job.id, databaseURL: databaseURL)
+        try repository.activateResultRevision(jobID: job.id, revisionID: activeRevision.id)
+        try setJobActiveRevision(staleRevision.id, jobID: job.id, databaseURL: databaseURL)
 
         let candidate = try XCTUnwrap(repository.listCompletedAudioRetentionCandidates().first)
 
         XCTAssertEqual(candidate.jobID, job.id)
         XCTAssertNil(candidate.firstCompletedAt)
-        XCTAssertTrue(staleRevision.isActive)
         XCTAssertFalse(activeRevision.isActive)
     }
 

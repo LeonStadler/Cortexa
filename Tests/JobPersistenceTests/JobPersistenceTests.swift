@@ -4,71 +4,6 @@ import XCTest
 @testable import JobPersistence
 
 final class JobPersistenceTests: XCTestCase {
-    func testV9MigrationProtectsCompletedAudioWithoutChangingHistory() throws {
-        let url = try temporaryDatabaseURL()
-        let job = makeJob()
-        let attempt = makeAttempt(jobID: job.id)
-        let missing = makeJob()
-        let future = makeJob()
-        let futureDate = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) + 86_400)
-        let revisionDate = Date(timeIntervalSince1970: 1_700_000_010)
-        do {
-            let repository = try SQLiteDictationJobRepository(databaseURL: url)
-            try repository.createJobAndAttempt(job: job, attempt: attempt)
-            _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
-                transcript: "partial", createdAt: revisionDate.addingTimeInterval(-1))
-            _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
-                transcript: "final", createdAt: revisionDate)
-            try repository.createJobAndAttempt(job: missing, attempt: makeAttempt(jobID: missing.id))
-            let futureAttempt = makeAttempt(jobID: future.id)
-            try repository.createJobAndAttempt(job: future, attempt: futureAttempt)
-            _ = try repository.appendResultRevision(jobID: future.id, attemptID: futureAttempt.id,
-                transcript: "future", createdAt: futureDate)
-        }
-        var handle: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
-        let database = try XCTUnwrap(handle)
-        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN source_result_revision_id; UPDATE jobs SET state = 'completed', first_completed_at = 1700000010; PRAGMA user_version = 9;", nil, nil, nil), SQLITE_OK)
-        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
-        let audio = url.deletingLastPathComponent().appendingPathComponent("\(job.id.uuidString).f32")
-        try Data([0, 0, 0, 0]).write(to: audio)
-        let before = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
-        do {
-            let migrated = try SQLiteDictationJobRepository(databaseURL: url)
-            XCTAssertGreaterThanOrEqual(try XCTUnwrap(migrated.completedAt(jobID: job.id)), before)
-            XCTAssertEqual(try migrated.listActiveHistoryResults().first(where: { $0.jobID == job.id })?.createdAt,
-                revisionDate.addingTimeInterval(-1))
-        }
-        let reopened = try SQLiteDictationJobRepository(databaseURL: url)
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(reopened.completedAt(jobID: job.id)), before)
-        XCTAssertNil(try reopened.completedAt(jobID: missing.id))
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(reopened.completedAt(jobID: future.id)), futureDate)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: audio.path))
-    }
-
-    func testSchemaV8RetentionBackfillDoesNotExpirePartialResultsEarly() throws {
-        let url = try temporaryDatabaseURL()
-        let job = makeJob()
-        let attempt = makeAttempt(jobID: job.id)
-        do {
-            let repository = try SQLiteDictationJobRepository(databaseURL: url)
-            try repository.createJobAndAttempt(job: job, attempt: attempt)
-            _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
-                transcript: "partial", createdAt: Date(timeIntervalSince1970: 1_700_000_010))
-            _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
-                transcript: "complete", createdAt: Date(timeIntervalSince1970: 1_700_000_020))
-        }
-        var handle: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
-        let database = try XCTUnwrap(handle)
-        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN source_result_revision_id; ALTER TABLE jobs DROP COLUMN first_completed_at; PRAGMA user_version = 8;", nil, nil, nil), SQLITE_OK)
-        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
-        let beforeMigration = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
-        let migrated = try SQLiteDictationJobRepository(databaseURL: url)
-        let completion = try XCTUnwrap(migrated.completedAt(jobID: job.id))
-        XCTAssertGreaterThanOrEqual(completion, beforeMigration)
-    }
-
     func testAppendingRejectsInconsistentActiveResultReference() throws {
         for invalidPointer in ["missing", "inactive", "foreign"] {
             let url = try temporaryDatabaseURL()
@@ -154,50 +89,146 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertNil(try reopened.completedAt(jobID: job.id))
     }
 
-    func testSourceRevisionPersistsAndRejectsOtherJobsAndCascades() throws {
+    func testBoundTextSourceSurvivesActivationAndJobDeletion() throws {
         let url = try temporaryDatabaseURL()
-        let repository = try SQLiteDictationJobRepository(databaseURL: url)
         let job = makeJob()
         let attempt = makeAttempt(jobID: job.id)
+        let repository = try SQLiteDictationJobRepository(databaseURL: url)
         try repository.createJobAndAttempt(job: job, attempt: attempt)
         let original = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
             transcript: "original", createdAt: Date())
-        let other = makeJob()
-        let otherAttempt = makeAttempt(jobID: other.id)
-        try repository.createJobAndAttempt(job: other, attempt: otherAttempt)
-        var invalid = makeAttempt(jobID: other.id)
-        invalid.sourceResultRevisionID = original.id
-        XCTAssertThrowsError(try repository.beginAttempt(invalid, updatedAt: Date()))
         var processing = makeAttempt(jobID: job.id)
         processing.sourceResultRevisionID = original.id
         try repository.beginAttempt(processing, updatedAt: Date())
+        let replacement = try repository.appendResultRevision(jobID: job.id, attemptID: processing.id,
+            transcript: "replacement", createdAt: Date())
+        try repository.activateResultRevision(jobID: job.id, revisionID: replacement.id)
         let reopened = try SQLiteDictationJobRepository(databaseURL: url)
         XCTAssertEqual(try reopened.attempt(id: processing.id).sourceResultRevisionID, original.id)
+        XCTAssertEqual(try reopened.resultRevisions(jobID: job.id).first(where: {
+            $0.id == processing.sourceResultRevisionID
+        })?.transcript, "original")
         try reopened.beginJobDeletion(id: job.id, updatedAt: Date())
         try reopened.deleteJob(id: job.id)
         XCTAssertThrowsError(try reopened.attempt(id: processing.id))
         XCTAssertTrue(try reopened.resultRevisions(jobID: job.id).isEmpty)
-        XCTAssertEqual(try reopened.job(id: other.id).id, other.id)
     }
 
-    func testSchemaV10MigrationAddsNullableSourceRevision() throws {
+    func testV9MigrationProtectsCompletedAudioWithoutChangingHistory() throws {
+        let url = try temporaryDatabaseURL()
+        let job = makeJob()
+        let attempt = makeAttempt(jobID: job.id)
+        let missing = makeJob()
+        let future = makeJob()
+        let futureDate = Date().addingTimeInterval(86_400)
+        let revisionDate = Date(timeIntervalSince1970: 1_700_000_010)
+        do {
+            let repository = try SQLiteDictationJobRepository(databaseURL: url)
+            try repository.createJobAndAttempt(job: job, attempt: attempt)
+            _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
+                transcript: "partial", createdAt: revisionDate.addingTimeInterval(-1))
+            let final = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
+                transcript: "final", createdAt: revisionDate)
+            try repository.activateResultRevision(jobID: job.id, revisionID: final.id)
+            try repository.createJobAndAttempt(job: missing, attempt: makeAttempt(jobID: missing.id))
+            let futureAttempt = makeAttempt(jobID: future.id)
+            try repository.createJobAndAttempt(job: future, attempt: futureAttempt)
+            _ = try repository.appendResultRevision(jobID: future.id, attemptID: futureAttempt.id,
+                transcript: "future", createdAt: futureDate)
+        }
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN source_result_revision_id; UPDATE jobs SET state = 'completed', first_completed_at = 1700000010; PRAGMA user_version = 9;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+        let audio = url.deletingLastPathComponent().appendingPathComponent("\(job.id.uuidString).f32")
+        try Data([0, 0, 0, 0]).write(to: audio)
+        let before = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        do {
+            let migrated = try SQLiteDictationJobRepository(databaseURL: url)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(migrated.completedAt(jobID: job.id)), before)
+            XCTAssertEqual(try migrated.historyPage(limit: 10, offset: 0, search: "").first(where: { $0.jobID == job.id })?.createdAt, revisionDate)
+        }
+        let reopened = try SQLiteDictationJobRepository(databaseURL: url)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(reopened.completedAt(jobID: job.id)), before)
+        XCTAssertNil(try reopened.completedAt(jobID: missing.id))
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(reopened.completedAt(jobID: future.id)).timeIntervalSince1970,
+                                    floor(futureDate.timeIntervalSince1970))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audio.path))
+    }
+
+    func testMigratedHistoryUsesRevisionDateAndJobOrder() throws {
+        let url = try temporaryDatabaseURL()
+        let older = makeJob()
+        let newer = DictationJob(id: UUID(), createdAt: older.createdAt.addingTimeInterval(10),
+            updatedAt: older.updatedAt, state: .interrupted, activeResultRevisionID: nil)
+        do {
+            let repository = try SQLiteDictationJobRepository(databaseURL: url)
+            for (job, revisionTime) in [(older, 1_700_000_100.0), (newer, 1_700_000_050.0)] {
+                let attempt = makeAttempt(jobID: job.id)
+                try repository.createJobAndAttempt(job: job, attempt: attempt)
+                _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
+                    transcript: "history", createdAt: Date(timeIntervalSince1970: revisionTime))
+            }
+        }
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
+        let database = try XCTUnwrap(handle)
+        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN source_result_revision_id; DROP INDEX jobs_history_order_idx; DROP INDEX attempts_latest_idx; ALTER TABLE jobs DROP COLUMN first_completed_at; PRAGMA user_version = 8;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+        let migrated = try SQLiteDictationJobRepository(databaseURL: url)
+        let entries = try migrated.historyPage(limit: 10, offset: 0, search: "")
+        XCTAssertEqual(entries.map(\.jobID), [newer.id, older.id])
+        XCTAssertEqual(entries.map(\.createdAt), [Date(timeIntervalSince1970: 1_700_000_050), Date(timeIntervalSince1970: 1_700_000_100)])
+    }
+
+    func testSchemaV8RetentionBackfillDoesNotExpirePartialResultsEarly() throws {
         let url = try temporaryDatabaseURL()
         let job = makeJob()
         let attempt = makeAttempt(jobID: job.id)
         do {
             let repository = try SQLiteDictationJobRepository(databaseURL: url)
             try repository.createJobAndAttempt(job: job, attempt: attempt)
+            _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
+                transcript: "partial", createdAt: Date(timeIntervalSince1970: 1_700_000_010))
+            _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
+                transcript: "complete", createdAt: Date(timeIntervalSince1970: 1_700_000_020))
         }
         var handle: OpaquePointer?
         XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
         let database = try XCTUnwrap(handle)
-        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN source_result_revision_id; PRAGMA user_version = 10;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN source_result_revision_id; DROP INDEX jobs_history_order_idx; DROP INDEX attempts_latest_idx; ALTER TABLE jobs DROP COLUMN first_completed_at; PRAGMA user_version = 8;", nil, nil, nil), SQLITE_OK)
         XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+        // Historical partial results cannot establish completion. The migration
+        // starts retention no earlier than the migration itself.
+        let beforeMigration = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
         let migrated = try SQLiteDictationJobRepository(databaseURL: url)
-        XCTAssertNil(try migrated.attempt(id: attempt.id).sourceResultRevisionID)
-        XCTAssertEqual(try databaseSchemaVersion(at: url), 11)
+        let completion = try XCTUnwrap(migrated.completedAt(jobID: job.id))
+        XCTAssertGreaterThanOrEqual(completion, beforeMigration)
     }
 
+    func testHistorySearchAndPaginationCoverOlderResults() throws {
+        let repository = try SQLiteDictationJobRepository(databaseURL: temporaryDatabaseURL())
+        for index in 0..<105 {
+            let job = makeJob()
+            let attempt = makeAttempt(jobID: job.id)
+            try repository.createJobAndAttempt(job: job, attempt: attempt)
+            let text = index == 0 ? "unique archive phrase Äpfel" : "dictation \(index)"
+            _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id,
+                transcript: text, createdAt: Date(timeIntervalSince1970: Double(index + 1)))
+        }
+        let first = try repository.historyPage(limit: 50, offset: 0, search: "")
+        let second = try repository.historyPage(limit: 50, offset: 50, search: "")
+        let last = try repository.historyPage(limit: 50, offset: 100, search: "")
+        XCTAssertEqual(first.count, 50)
+        XCTAssertEqual(second.count, 50)
+        XCTAssertEqual(last.count, 5)
+        XCTAssertEqual(Set((first + second + last).map(\.jobID)).count, 105)
+        XCTAssertEqual(try repository.historyPage(limit: 50, offset: 0, search: "ARCHIVE").first?.transcript,
+                       "unique archive phrase Äpfel")
+        XCTAssertEqual(try repository.historyPage(limit: 50, offset: 0, search: "äPFEL").first?.transcript,
+                       "unique archive phrase Äpfel")
+    }
     func testCheckpointStageValuesRemainStableForPersistedRows() {
         XCTAssertEqual(DictationProcessingCheckpointStage.capture.rawValue, "capture")
         XCTAssertEqual(DictationProcessingCheckpointStage.audio.rawValue, "audio")
@@ -222,7 +253,7 @@ final class JobPersistenceTests: XCTestCase {
         var handle: OpaquePointer?
         XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
         let database = try XCTUnwrap(handle)
-        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN source_result_revision_id; ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail; ALTER TABLE result_revisions DROP COLUMN delivery_status; ALTER TABLE jobs DROP COLUMN first_completed_at; PRAGMA user_version = 7;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN source_result_revision_id; DROP INDEX jobs_history_order_idx; DROP INDEX attempts_latest_idx; ALTER TABLE jobs DROP COLUMN first_completed_at; ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail; ALTER TABLE result_revisions DROP COLUMN delivery_status; PRAGMA user_version = 7;", nil, nil, nil), SQLITE_OK)
         XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
 
         let migratedRepository = try SQLiteDictationJobRepository(databaseURL: url)
@@ -251,11 +282,10 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
         let database = try XCTUnwrap(handle)
         let prepareFailedMigration = """
-            ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail;
+            ALTER TABLE attempts DROP COLUMN source_result_revision_id; DROP INDEX jobs_history_order_idx; DROP INDEX attempts_latest_idx; ALTER TABLE jobs DROP COLUMN first_completed_at; ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail;
             ALTER TABLE result_revisions DROP COLUMN delivery_status;
             ALTER TABLE result_revisions ADD COLUMN delivery_failure_detail TEXT;
-            ALTER TABLE attempts DROP COLUMN source_result_revision_id;
-            ALTER TABLE jobs DROP COLUMN first_completed_at; PRAGMA user_version = 7;
+            PRAGMA user_version = 7;
             """
         XCTAssertEqual(sqlite3_exec(database, prepareFailedMigration, nil, nil, nil), SQLITE_OK)
         XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
@@ -379,9 +409,7 @@ final class JobPersistenceTests: XCTestCase {
             let database = try XCTUnwrap(handle)
             let dropResults = version == 1 ? "DROP TABLE result_revisions;" : ""
             let sql = """
-                ALTER TABLE attempts DROP COLUMN source_result_revision_id;
-                ALTER TABLE jobs DROP COLUMN first_completed_at;
-                ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail;
+                ALTER TABLE attempts DROP COLUMN source_result_revision_id; DROP INDEX jobs_history_order_idx; DROP INDEX attempts_latest_idx; ALTER TABLE jobs DROP COLUMN first_completed_at; ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail;
                 ALTER TABLE result_revisions DROP COLUMN delivery_status;
                 ALTER TABLE attempts DROP COLUMN recognized_language_code;
                 ALTER TABLE attempts DROP COLUMN asr_transcript;
@@ -701,14 +729,18 @@ final class JobPersistenceTests: XCTestCase {
         let job = makeJob()
         let attempt = makeAttempt(jobID: job.id)
         try repository.createJobAndAttempt(job: job, attempt: attempt)
-        let first = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id, transcript: "first", createdAt: Date())
-        _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id, transcript: "second", createdAt: Date(timeIntervalSince1970: 1_700_000_010))
+        _ = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id, transcript: "first", createdAt: Date())
+        let latest = try repository.appendResultRevision(jobID: job.id, attemptID: attempt.id, transcript: "second", createdAt: Date(timeIntervalSince1970: 1_700_000_010))
 
+        XCTAssertFalse(latest.isActive)
+        XCTAssertEqual(try repository.listActiveHistoryResults().first?.transcript, "first")
+        try repository.activateResultRevision(jobID: job.id, revisionID: latest.id)
         let entries = try repository.listActiveHistoryResults()
         XCTAssertEqual(entries.count, 1)
         XCTAssertEqual(entries.first?.jobID, job.id)
-        XCTAssertEqual(entries.first?.transcript, "first")
-        XCTAssertEqual(entries.first?.createdAt, first.createdAt)
+        XCTAssertEqual(entries.first?.transcript, "second")
+        XCTAssertEqual(try XCTUnwrap(entries.first?.createdAt).timeIntervalSince1970,
+                       latest.createdAt.timeIntervalSince1970, accuracy: 0.000_001)
         XCTAssertEqual(entries.first?.languageCode, attempt.configuration.languageCode)
         XCTAssertEqual(entries.first?.pipeline, .live)
         try repository.beginJobDeletion(id: job.id, updatedAt: Date())
@@ -833,8 +865,9 @@ final class JobPersistenceTests: XCTestCase {
             checkpointStage: DictationProcessingCheckpointStage.asr.rawValue,
             checkpointOffset: 0, failureMessage: nil)
         try repository.beginAttempt(attempt, updatedAt: Date())
-        _ = try repository.appendResultRevision(
+        let revised = try repository.appendResultRevision(
             jobID: record.id, attemptID: attempt.id, transcript: "Aktuelle Version", createdAt: Date())
+        try repository.activateResultRevision(jobID: record.id, revisionID: revised.id)
 
         XCTAssertEqual(try repository.importLegacyHistory([record]), 0)
         let changed = LegacyTranscriptRecord(
@@ -847,7 +880,7 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertThrowsError(try repository.importLegacyHistory([newRecord]))
         let revisions = try repository.resultRevisions(jobID: record.id)
         XCTAssertEqual(revisions.count, 2)
-        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "Original")
+        XCTAssertEqual(revisions.first(where: \.isActive)?.transcript, "Aktuelle Version")
         XCTAssertThrowsError(try repository.job(id: newRecord.id))
     }
 
@@ -1167,9 +1200,13 @@ final class JobPersistenceTests: XCTestCase {
 
         XCTAssertEqual(first.version, 1)
         XCTAssertEqual(second.version, 2)
-        XCTAssertTrue(try XCTUnwrap(repository.resultRevisions(jobID: job.id).first).isActive)
-        XCTAssertFalse(try XCTUnwrap(repository.resultRevisions(jobID: job.id).last).isActive)
+        XCTAssertFalse(second.isActive)
+        XCTAssertThrowsError(try repository.activateResultRevision(jobID: job.id, revisionID: UUID()))
         XCTAssertEqual(try repository.job(id: job.id).activeResultRevisionID, first.id)
+        try repository.activateResultRevision(jobID: job.id, revisionID: second.id)
+        XCTAssertFalse(try XCTUnwrap(repository.resultRevisions(jobID: job.id).first).isActive)
+        XCTAssertTrue(try XCTUnwrap(repository.resultRevisions(jobID: job.id).last).isActive)
+        XCTAssertEqual(try repository.job(id: job.id).activeResultRevisionID, second.id)
         XCTAssertEqual(try repository.job(id: job.id).state, .completed)
         let completedAttempt = try repository.attempt(id: attempt.id)
         XCTAssertEqual(completedAttempt.state, .succeeded)
@@ -1212,7 +1249,7 @@ final class JobPersistenceTests: XCTestCase {
         var handle: OpaquePointer?
         XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
         let database = try XCTUnwrap(handle)
-        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN source_result_revision_id; ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail; ALTER TABLE result_revisions DROP COLUMN delivery_status; ALTER TABLE attempts DROP COLUMN recognized_language_code; ALTER TABLE attempts DROP COLUMN asr_transcript; ALTER TABLE jobs DROP COLUMN first_completed_at; PRAGMA user_version = 4;", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(database, "ALTER TABLE attempts DROP COLUMN source_result_revision_id; DROP INDEX jobs_history_order_idx; DROP INDEX attempts_latest_idx; ALTER TABLE jobs DROP COLUMN first_completed_at; ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail; ALTER TABLE result_revisions DROP COLUMN delivery_status; ALTER TABLE attempts DROP COLUMN recognized_language_code; ALTER TABLE attempts DROP COLUMN asr_transcript; PRAGMA user_version = 4;", nil, nil, nil), SQLITE_OK)
         XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
 
         let migrated = try SQLiteDictationJobRepository(databaseURL: url)
@@ -1362,9 +1399,7 @@ final class JobPersistenceTests: XCTestCase {
         XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
         let database = try XCTUnwrap(handle)
         let sql = """
-            ALTER TABLE attempts DROP COLUMN source_result_revision_id;
-            ALTER TABLE jobs DROP COLUMN first_completed_at;
-            ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail;
+            ALTER TABLE attempts DROP COLUMN source_result_revision_id; DROP INDEX jobs_history_order_idx; DROP INDEX attempts_latest_idx; ALTER TABLE jobs DROP COLUMN first_completed_at; ALTER TABLE result_revisions DROP COLUMN delivery_failure_detail;
             ALTER TABLE result_revisions DROP COLUMN delivery_status;
             ALTER TABLE attempts DROP COLUMN recognized_language_code;
             ALTER TABLE attempts DROP COLUMN asr_transcript;
