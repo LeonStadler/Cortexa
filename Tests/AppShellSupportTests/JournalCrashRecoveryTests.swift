@@ -227,15 +227,16 @@ final class JournalCrashRecoveryTests: XCTestCase {
             LegacyTranscriptRecord(id: jobID, createdAt: now, transcript: "Previous result", languageCode: "de", mode: "finalize")
         ])
         let source = try XCTUnwrap(repository.listAttempts(jobID: jobID).first)
+        let checkpointTime = now.addingTimeInterval(10)
         let checkpoint = DictationProcessingAttempt(id: UUID(), jobID: jobID, pipeline: .finalize,
-            state: .running, configuration: source.configuration, createdAt: now, updatedAt: now,
+            state: .running, configuration: source.configuration, createdAt: checkpointTime, updatedAt: checkpointTime,
             checkpointStage: nil, checkpointOffset: 0, failureMessage: nil)
-        try repository.beginAttempt(checkpoint, updatedAt: now)
+        try repository.beginAttempt(checkpoint, updatedAt: checkpointTime)
         try repository.saveASRCheckpoint(attemptID: checkpoint.id, transcript: "Saved recognition",
-            recognizedLanguageCode: "de-AT", updatedAt: now)
+            recognizedLanguageCode: "de-AT", updatedAt: checkpointTime)
         try repository.transitionJobAndAttempt(jobID: jobID, attemptID: checkpoint.id,
             jobState: .interrupted, attemptState: .interrupted, checkpointStage: nil,
-            failureMessage: nil, updatedAt: now)
+            failureMessage: nil, updatedAt: checkpointTime)
         let provider = SQLiteDictationJobRepositoryProvider(databaseURL: url)
         let artifacts = AudioJournalArtifactStore(directoryURL: AppShellStoragePaths.audioJournalDirectoryURL(rootDirectory: root))
         let maintenance = SQLiteDictationJobMaintenanceStore(repositoryProvider: provider,
