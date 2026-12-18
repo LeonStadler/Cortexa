@@ -4,6 +4,33 @@ import XCTest
 @testable import AudioCore
 
 final class AudioCaptureStartPermitTests: XCTestCase {
+    func testLateCancelledActivationDoesNotStopReplacementSession() async throws {
+        let capture = CaptureGenerationHarness()
+        let permit = AudioCaptureStartPermit(sessionID: UUID())
+        let firstStarted = expectation(description: "first activation started")
+        let finishFirstStart = DispatchSemaphore(value: 0)
+        let first = Task.detached {
+            try performCaptureActivation(permit: permit, sessionID: permit.sessionID, start: {
+                let id = capture.start()
+                firstStarted.fulfill()
+                finishFirstStart.wait()
+                return id
+            }, rollback: { capture.stop(expected: $0) })
+        }
+        await fulfillment(of: [firstStarted], timeout: 2)
+        permit.cancel()
+        capture.stop(expected: nil)
+        let replacement = capture.start()
+        finishFirstStart.signal()
+        do {
+            _ = try await first.value
+            XCTFail("The first activation was cancelled.")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertTrue(capture.isActive(expected: replacement))
+    }
+
     func testLateRollbackCannotStopReplacementCapture() {
         var generation = CaptureActivationGeneration()
         let first = generation.next()
@@ -15,7 +42,7 @@ final class AudioCaptureStartPermitTests: XCTestCase {
     }
 
     func testAdapterRejectsCancelledWrongSessionOrReusedPermitBeforeOpeningAudio() throws {
-        let service = AVAudioCaptureService()
+        let service: any AudioCapture = AVAudioCaptureService()
         let cancelled = AudioCaptureStartPermit(sessionID: UUID())
         cancelled.cancel()
         XCTAssertThrowsError(try service.start(permit: cancelled, sessionID: cancelled.sessionID)) { error in
@@ -25,7 +52,7 @@ final class AudioCaptureStartPermitTests: XCTestCase {
         XCTAssertThrowsError(try service.start(permit: other, sessionID: UUID())) { error in
             XCTAssertEqual(error as? AudioCaptureStartPermitError, .wrongSession)
         }
-        try performCaptureActivation(permit: other, sessionID: other.sessionID, start: {}, rollback: {})
+        try performCaptureActivation(permit: other, sessionID: other.sessionID, start: { CaptureActivationID(generation: 1) }, rollback: { _ in })
         XCTAssertThrowsError(try service.start(permit: other, sessionID: other.sessionID)) { error in
             XCTAssertEqual(error as? AudioCaptureStartPermitError, .alreadyUsed)
         }
@@ -36,7 +63,8 @@ final class AudioCaptureStartPermitTests: XCTestCase {
         permit.cancel()
         XCTAssertThrowsError(try performCaptureActivation(permit: permit, sessionID: permit.sessionID, start: {
             XCTFail("A cancelled capture attempt must not start the adapter.")
-        }, rollback: { XCTFail("No started adapter needs rollback.") })) { error in
+            return CaptureActivationID(generation: 1)
+        }, rollback: { _ in XCTFail("No started adapter needs rollback.") })) { error in
             XCTAssertTrue(error is CancellationError)
         }
     }
@@ -50,7 +78,8 @@ final class AudioCaptureStartPermitTests: XCTestCase {
             try performCaptureActivation(permit: permit, sessionID: permit.sessionID, start: {
                 entered.fulfill()
                 release.wait()
-            }, rollback: { rolledBack.fulfill() })
+                return CaptureActivationID(generation: 1)
+            }, rollback: { _ in rolledBack.fulfill() })
         }
         await fulfillment(of: [entered], timeout: 2)
         permit.cancel()
@@ -70,26 +99,27 @@ final class AudioCaptureStartPermitTests: XCTestCase {
         let newPermit = AudioCaptureStartPermit(sessionID: UUID())
         oldPermit.cancel()
         XCTAssertFalse(newPermit.isCancelled)
-        try performCaptureActivation(permit: newPermit, sessionID: newPermit.sessionID, start: {}, rollback: {})
-        XCTAssertThrowsError(try performCaptureActivation(permit: newPermit, sessionID: newPermit.sessionID, start: {}, rollback: {})) { error in
+        try performCaptureActivation(permit: newPermit, sessionID: newPermit.sessionID, start: { CaptureActivationID(generation: 1) }, rollback: { _ in })
+        XCTAssertThrowsError(try performCaptureActivation(permit: newPermit, sessionID: newPermit.sessionID, start: { CaptureActivationID(generation: 2) }, rollback: { _ in })) { error in
             XCTAssertEqual(error as? AudioCaptureStartPermitError, .alreadyUsed)
         }
         let failurePermit = AudioCaptureStartPermit(sessionID: UUID())
         XCTAssertThrowsError(try performCaptureActivation(permit: failurePermit, sessionID: failurePermit.sessionID, start: {
             throw CapturePermitTestError.startFailed
-        }, rollback: {})) { error in
+        }, rollback: { _ in })) { error in
             XCTAssertEqual(error as? CapturePermitTestError, .startFailed)
         }
     }
 
     func testPermitRejectsAnotherSessionAndReportsRollbackFailure() throws {
         let permit = AudioCaptureStartPermit(sessionID: UUID())
-        XCTAssertThrowsError(try performCaptureActivation(permit: permit, sessionID: UUID(), start: {}, rollback: {})) { error in
+        XCTAssertThrowsError(try performCaptureActivation(permit: permit, sessionID: UUID(), start: { CaptureActivationID(generation: 1) }, rollback: { _ in })) { error in
             XCTAssertEqual(error as? AudioCaptureStartPermitError, .wrongSession)
         }
         XCTAssertThrowsError(try performCaptureActivation(permit: permit, sessionID: permit.sessionID, start: {
             permit.cancel()
-        }, rollback: {
+            return CaptureActivationID(generation: 1)
+        }, rollback: { _ in
             throw CapturePermitTestError.rollbackFailed
         })) { error in
             XCTAssertEqual(error as? CapturePermitTestError, .rollbackFailed)
@@ -100,4 +130,29 @@ final class AudioCaptureStartPermitTests: XCTestCase {
 private enum CapturePermitTestError: Error {
     case startFailed
     case rollbackFailed
+}
+
+private final class CaptureGenerationHarness: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation = CaptureActivationGeneration()
+    private var active = false
+
+    func start() -> CaptureActivationID {
+        lock.lock()
+        defer { lock.unlock() }
+        active = true
+        return generation.next()
+    }
+
+    func stop(expected: CaptureActivationID?) {
+        lock.lock()
+        defer { lock.unlock() }
+        if generation.acceptsStop(expected: expected) { active = false }
+    }
+
+    func isActive(expected: CaptureActivationID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return active && generation.acceptsStop(expected: expected)
+    }
 }

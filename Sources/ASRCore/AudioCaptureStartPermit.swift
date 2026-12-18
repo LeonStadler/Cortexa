@@ -41,13 +41,11 @@ public final class AudioCaptureStartPermit: @unchecked Sendable {
 public enum AudioCaptureStartPermitError: Error, Equatable, LocalizedError {
     case wrongSession
     case alreadyUsed
-    case activationNotOwned
 
     public var errorDescription: String? {
         switch self {
         case .wrongSession: "Der Aufnahmestart gehört zu einer anderen Sitzung."
         case .alreadyUsed: "Die Freigabe für diesen Aufnahmestart wurde bereits verwendet."
-        case .activationNotOwned: "Der abzubrechende Aufnahmestart konnte keiner aktiven Aufnahme zugeordnet werden."
         }
     }
 }

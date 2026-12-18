@@ -184,18 +184,14 @@ public final class AVAudioCaptureService: AudioCapture {
     /// Cancellation during system start is latched. Cancellation after activation
     /// must be coordinated with the active session's stop path by the caller.
     public func start(permit: AudioCaptureStartPermit, sessionID: UUID) throws {
-        var startedGeneration: UInt64?
         try performCaptureActivation(
             permit: permit,
             sessionID: sessionID,
-            start: { startedGeneration = try startCapture(permit: permit) },
-            rollback: {
-                guard let startedGeneration else { throw AudioCaptureStartPermitError.activationNotOwned }
-                try stopCapture(expectedGeneration: startedGeneration)
-            })
+            start: { try startCapture(permit: permit) },
+            rollback: { try stopCapture(expectedGeneration: $0) })
     }
 
-    private func startCapture(permit: AudioCaptureStartPermit?) throws -> UInt64 {
+    private func startCapture(permit: AudioCaptureStartPermit?) throws -> CaptureActivationID {
         stateLock.lock()
         defer { stateLock.unlock() }
         guard !isRunning else { throw AudioCaptureError.alreadyRunning }
@@ -275,7 +271,7 @@ public final class AVAudioCaptureService: AudioCapture {
         try stopCapture(expectedGeneration: nil)
     }
 
-    private func stopCapture(expectedGeneration: UInt64?) throws {
+    private func stopCapture(expectedGeneration: CaptureActivationID?) throws {
         stateLock.lock()
         defer { stateLock.unlock() }
         guard isRunning else { return }
@@ -353,7 +349,7 @@ public final class AVAudioCaptureService: AudioCapture {
             permit: permit,
             sessionID: sessionID,
             start: { throw AudioCaptureError.engineUnavailable },
-            rollback: {})
+            rollback: { _ in })
     }
     public func stop() throws {}
 }
