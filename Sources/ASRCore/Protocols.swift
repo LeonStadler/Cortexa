@@ -42,6 +42,10 @@ public extension SpeechRecognitionEngine {
 public protocol AudioCapture: AnyObject {
     func requestPermissions() async -> Bool
     func start() throws
+    /// Validates and consumes the session permit before hardware activation.
+    /// A cancellation observed during activation must stop that activation before
+    /// returning; cancellation after activation remains the caller's stop responsibility.
+    func start(permit: AudioCaptureStartPermit, sessionID: UUID) throws
     func stop() throws
     var onChunk: ((AudioChunk) -> Void)? { get set }
     var onInterruption: ((AudioInterruptionEvent) -> Void)? { get set }

@@ -1,3 +1,4 @@
+import ASRCore
 import Foundation
 import XCTest
 @testable import AudioCore

@@ -151,6 +151,14 @@ private final class RecordingAudioCapture: AudioCapture {
     private(set) var didStop = false
 
     func requestPermissions() async -> Bool { true }
+    func start(permit: AudioCaptureStartPermit, sessionID: UUID) throws {
+        try permit.begin(sessionID: sessionID)
+        try start()
+        if permit.isCancelled {
+            try stop()
+            throw CancellationError()
+        }
+    }
 
     func start() throws {
         didStart = true

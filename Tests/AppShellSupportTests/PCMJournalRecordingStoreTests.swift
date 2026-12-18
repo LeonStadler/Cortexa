@@ -192,6 +192,14 @@ private final class BudgetTestCapture: AudioCapture {
     var onInterruption: ((AudioInterruptionEvent) -> Void)?
 
     func requestPermissions() async -> Bool { true }
+    func start(permit: AudioCaptureStartPermit, sessionID: UUID) throws {
+        try permit.begin(sessionID: sessionID)
+        try start()
+        if permit.isCancelled {
+            try stop()
+            throw CancellationError()
+        }
+    }
     func start() throws {}
     func stop() throws {}
 
