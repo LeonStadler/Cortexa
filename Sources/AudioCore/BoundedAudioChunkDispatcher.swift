@@ -124,12 +124,13 @@ public final class BoundedAudioChunkDispatcher: @unchecked Sendable {
             return .overloaded
         }
         pendingFrames += chunk.frameCount
-        lock.unlock()
-
+        // Admission and enqueue must share the same ordering boundary. Otherwise
+        // a second producer can enqueue first after this producer releases the lock.
         processingQueue.enqueue { [self] in
             handle(chunk)
             complete(frameCount: chunk.frameCount)
         }
+        lock.unlock()
         return .enqueued
     }
 
