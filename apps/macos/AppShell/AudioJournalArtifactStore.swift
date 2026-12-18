@@ -120,6 +120,38 @@ final class AudioJournalArtifactStore: @unchecked Sendable {
     }
 
     func removeAudioJournal(jobID: UUID) throws {
+        try reserveDeletion(jobID: jobID)
+        defer { finishDeletion(jobID: jobID) }
+        let files = try temporaryWAVsByJob()
+        try removeReservedAudio(jobID: jobID, temporaryWAVs: files[jobID] ?? [])
+    }
+
+    func removeAudioJournals(jobIDs: [UUID], shouldRemove: (UUID) -> Bool) -> [UUID: Error] {
+        var failures: [UUID: Error] = [:]
+        var reserved: [UUID] = []
+        var seen: Set<UUID> = []
+        for id in jobIDs where seen.insert(id).inserted && shouldRemove(id) {
+            do {
+                try reserveDeletion(jobID: id)
+                reserved.append(id)
+            } catch { failures[id] = error }
+        }
+        defer { reserved.forEach { finishDeletion(jobID: $0) } }
+        guard !reserved.isEmpty else { return failures }
+        let files: [UUID: [URL]]
+        do { files = try temporaryWAVsByJob() }
+        catch {
+            for id in reserved { failures[id] = error }
+            return failures
+        }
+        for id in reserved where shouldRemove(id) {
+            do { try removeReservedAudio(jobID: id, temporaryWAVs: files[id] ?? []) }
+            catch { failures[id] = error }
+        }
+        return failures
+    }
+
+    private func reserveDeletion(jobID: UUID) throws {
         try withLock {
             var state = accessStates[jobID] ?? AudioJournalAccessState()
             guard !state.isDeleting else {
@@ -136,7 +168,30 @@ final class AudioJournalArtifactStore: @unchecked Sendable {
             state.isDeleting = true
             accessStates[jobID] = state
         }
-        defer { finishDeletion(jobID: jobID) }
+    }
+
+    private func temporaryWAVsByJob() throws -> [UUID: [URL]] {
+        var files: [UUID: [URL]] = [:]
+        if FileManager.default.fileExists(atPath: audioJournalDirectoryURL.path) {
+            let entries = try FileManager.default.contentsOfDirectory(
+                at: audioJournalDirectoryURL, includingPropertiesForKeys: nil)
+            for entry in entries where entry.pathExtension.lowercased() == "wav" {
+                let name = entry.deletingPathExtension().lastPathComponent
+                guard Self.isTemporaryFinalizationWAV(name),
+                      let id = UUID(uuidString: String(name.prefix(36))) else { continue }
+                files[id, default: []].append(entry)
+            }
+        }
+        return files
+    }
+
+    private func removeReservedAudio(jobID: UUID, temporaryWAVs: [URL]) throws {
+        for entry in temporaryWAVs {
+            do { try FileManager.default.removeItem(at: entry) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile {
+                // A concurrent finalization cleanup has already removed it.
+            }
+        }
         do {
             try FileManager.default.removeItem(at: audioJournalURL(jobID: jobID))
         } catch let error as CocoaError where error.code == .fileNoSuchFile {

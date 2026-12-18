@@ -5,6 +5,73 @@ import XCTest
 @testable import AppShellSupport
 
 final class AudioJournalAccessLeaseTests: XCTestCase {
+    func testBatchDirectoryFailureReleasesReservationsForRetry() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data([1]).write(to: root)
+        let store = AudioJournalArtifactStore(directoryURL: root)
+        let ids = [UUID(), UUID()]
+        let failures = store.removeAudioJournals(jobIDs: ids) { _ in true }
+        XCTAssertEqual(Set(failures.keys), Set(ids))
+        try FileManager.default.removeItem(at: root)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for id in ids { try Data([1]).write(to: store.audioJournalURL(jobID: id)) }
+        XCTAssertTrue(store.removeAudioJournals(jobIDs: ids) { _ in true }.isEmpty)
+        for id in ids { XCTAssertFalse(try store.containsJournal(jobID: id)) }
+    }
+
+    func testBatchRemovalOfManyJournals() throws {
+        guard ProcessInfo.processInfo.environment["CORTEXA_RETENTION_SCALE_TEST"] == "1" else {
+            throw XCTSkip("Set CORTEXA_RETENTION_SCALE_TEST=1 for the isolated file-system scale test.")
+        }
+        for count in [1_000, 5_000] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let store = AudioJournalArtifactStore(directoryURL: root)
+            let ids = (0..<count).map { _ in UUID() }
+            for id in ids {
+                try Data([1]).write(to: store.audioJournalURL(jobID: id))
+                try Data([1]).write(to: store.temporaryFinalizationWAVURL(jobID: id))
+            }
+            let started = ContinuousClock.now
+            let failures = store.removeAudioJournals(jobIDs: ids) { _ in true }
+            let duration = started.duration(to: .now)
+            XCTAssertTrue(failures.isEmpty, "\(failures.count) artifacts could not be removed")
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+            print("RETENTION_BATCH count=\(count) artifacts=\(count * 2) duration=\(duration)")
+        }
+    }
+
+    func testBatchRemovalRespectsReadersAndRechecksRetention() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AudioJournalArtifactStore(directoryURL: root)
+        let removable = UUID(), busy = UUID(), retained = UUID()
+        var wavs: [UUID: URL] = [:]
+        for id in [removable, busy, retained] {
+            try Data([1]).write(to: store.audioJournalURL(jobID: id))
+            let wav = store.temporaryFinalizationWAVURL(jobID: id)
+            try Data([1]).write(to: wav)
+            wavs[id] = wav
+        }
+        let reader = try store.acquireAudioJournalReadLease(jobID: busy)
+        defer { reader.release() }
+        var retainedChecks = 0
+        let failures = store.removeAudioJournals(jobIDs: [removable, busy, retained]) { id in
+            if id == retained { retainedChecks += 1; return retainedChecks == 1 }
+            return true
+        }
+        XCTAssertEqual(failures[busy] as? AudioJournalArtifactStoreError, .journalInUse(jobID: busy, readers: 1))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.audioJournalURL(jobID: removable).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(wavs[removable]).path))
+        for id in [busy, retained] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: store.audioJournalURL(jobID: id).path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(wavs[id]).path))
+        }
+    }
+
     func testOpenWriterPreventsJournalRemovalUntilRecordingFinishes() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("audio-journal-writer-lease-\(UUID().uuidString)", isDirectory: true)

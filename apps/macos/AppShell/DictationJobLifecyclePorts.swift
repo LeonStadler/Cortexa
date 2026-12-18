@@ -82,8 +82,19 @@ protocol AudioJournalArtifactAccessing: Sendable {
     func acquireAudioJournalReadLease(jobID: UUID) throws -> AudioJournalReadLease
     func acquireAudioJournalWriteLease(jobID: UUID) throws -> AudioJournalWriteLease
     func removeAudioJournal(jobID: UUID) throws
+    func removeAudioJournals(jobIDs: [UUID], shouldRemove: (UUID) -> Bool) -> [UUID: Error]
     func removeTemporaryFinalizationWAV(at url: URL) throws
     func cleanupOrphanedAudioArtifacts(knownJobIDs: Set<UUID>) throws -> Int
+}
+
+extension AudioJournalArtifactAccessing {
+    func removeAudioJournals(jobIDs: [UUID], shouldRemove: (UUID) -> Bool) -> [UUID: Error] {
+        var failures: [UUID: Error] = [:]
+        for id in jobIDs where shouldRemove(id) {
+            do { try removeAudioJournal(jobID: id) } catch { failures[id] = error }
+        }
+        return failures
+    }
 }
 
 protocol DictationReprocessingJobStoring: AudioRetentionApplying {

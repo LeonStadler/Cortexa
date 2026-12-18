@@ -68,9 +68,13 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
         let pendingJobIDs = try repository.listJobIDs(state: .deleting)
         var completedIDs: [UUID] = []
         var failures: [String] = []
+        let removalFailures = audioArtifacts.removeAudioJournals(jobIDs: pendingJobIDs) { _ in true }
         for id in pendingJobIDs {
+            if let error = removalFailures[id] {
+                failures.append("\(id.uuidString): \(error.localizedDescription)")
+                continue
+            }
             do {
-                try audioArtifacts.removeAudioJournal(jobID: id)
                 try repository.deleteJob(id: id)
                 completedIDs.append(id)
             } catch JobPersistenceError.notFound {
@@ -227,18 +231,21 @@ final class SQLiteDictationJobMaintenanceStore: DictationJobMaintenanceStoring, 
         let repository = try repositoryProvider.openRepository()
         let completedJobs = try repository.listCompletedAudioRetentionCandidates()
         var failures: [String] = []
+        var completions: [UUID: Date] = [:]
         for job in completedJobs {
             guard let completedAt = job.activeResultCreatedAt else {
                 failures.append("\(job.jobID.uuidString): abgeschlossener Job ohne aktive Ergebnisversion")
                 continue
             }
-            do {
-                _ = try removeAudioJournalIfExpired(
-                    jobID: job.jobID,
-                    completedAt: completedAt,
-                    fallbackPolicy: policy,
-                    now: now)
-            } catch {
+            completions[job.jobID] = completedAt
+        }
+        let removalFailures = audioArtifacts.removeAudioJournals(jobIDs: completedJobs.map(\.jobID)) { id in
+            guard let completedAt = completions[id] else { return false }
+            let effectivePolicy = self.withLock { self.audioRetentionPolicy ?? policy }
+            return !effectivePolicy.retainsAudio(completedAt: completedAt, now: now)
+        }
+        for job in completedJobs {
+            if let error = removalFailures[job.jobID] {
                 failures.append("\(job.jobID.uuidString): \(error.localizedDescription)")
             }
         }
