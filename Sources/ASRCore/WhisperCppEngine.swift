@@ -1,11 +1,30 @@
 import Foundation
 
-public final class WhisperCppEngine: SpeechRecognitionEngine {
+// Mutable decoding state is confined to stateQueue. Callback slots have their own
+// lock so they can be replaced during cancellation without invoking user code under a lock.
+public final class WhisperCppEngine: SpeechRecognitionEngine, @unchecked Sendable {
     private enum AudioRetention { case inMemory, externalFile }
-    public var onFailure: ((Error) -> Void)?
-    public var onDiagnostic: ((String) -> Void)?
-    public var onPartial: ((PartialTranscript) -> Void)?
-    public var onFinalSegment: ((FinalSegment) -> Void)?
+    private let callbackLock = NSLock()
+    private var _onFailure: ((Error) -> Void)?
+    public var onFailure: ((Error) -> Void)? {
+        get { callbackLock.withLock { _onFailure } }
+        set { callbackLock.withLock { _onFailure = newValue } }
+    }
+    private var _onDiagnostic: ((String) -> Void)?
+    public var onDiagnostic: ((String) -> Void)? {
+        get { callbackLock.withLock { _onDiagnostic } }
+        set { callbackLock.withLock { _onDiagnostic = newValue } }
+    }
+    private var _onPartial: ((PartialTranscript) -> Void)?
+    public var onPartial: ((PartialTranscript) -> Void)? {
+        get { callbackLock.withLock { _onPartial } }
+        set { callbackLock.withLock { _onPartial = newValue } }
+    }
+    private var _onFinalSegment: ((FinalSegment) -> Void)?
+    public var onFinalSegment: ((FinalSegment) -> Void)? {
+        get { callbackLock.withLock { _onFinalSegment } }
+        set { callbackLock.withLock { _onFinalSegment = newValue } }
+    }
 
     private let explicitCLIPath: URL?
     private let stateQueue = DispatchQueue(label: "wispr.asr.whispercpp.state", qos: .userInitiated)

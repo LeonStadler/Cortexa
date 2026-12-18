@@ -3,11 +3,27 @@ import Foundation
 
 /// CLI-backed NeMo adapter. It does not emit live partials, but supports live capture,
 /// persisted-file transcription, recording limits, cancellation generations and release.
-public final class NemoSpeechEngine: SpeechRecognitionEngine {
-    public var onFailure: ((Error) -> Void)?
-    public var onDiagnostic: ((String) -> Void)?
-    public var onPartial: ((PartialTranscript) -> Void)?
-    public var onFinalSegment: ((FinalSegment) -> Void)?
+public final class NemoSpeechEngine: SpeechRecognitionEngine, @unchecked Sendable {
+    private var failureCallback: ((Error) -> Void)?
+    private var diagnosticCallback: ((String) -> Void)?
+    private var partialCallback: ((PartialTranscript) -> Void)?
+    private var finalCallback: ((FinalSegment) -> Void)?
+    public var onFailure: ((Error) -> Void)? {
+        get { withLock { failureCallback } }
+        set { withLock { failureCallback = newValue } }
+    }
+    public var onDiagnostic: ((String) -> Void)? {
+        get { withLock { diagnosticCallback } }
+        set { withLock { diagnosticCallback = newValue } }
+    }
+    public var onPartial: ((PartialTranscript) -> Void)? {
+        get { withLock { partialCallback } }
+        set { withLock { partialCallback = newValue } }
+    }
+    public var onFinalSegment: ((FinalSegment) -> Void)? {
+        get { withLock { finalCallback } }
+        set { withLock { finalCallback = newValue } }
+    }
 
     private let explicitCLIPath: URL?
     private let lock = NSLock()
@@ -231,9 +247,8 @@ public final class NemoSpeechEngine: SpeechRecognitionEngine {
             "--json"
         ]
         let stdout = Pipe()
-        let stderr = Pipe()
         process.standardOutput = stdout
-        process.standardError = stderr
+        process.standardError = FileHandle.nullDevice
         let terminationSemaphore = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in terminationSemaphore.signal() }
         guard cancellationControl.prepare(process: process, terminationSemaphore: terminationSemaphore) else {
@@ -242,16 +257,14 @@ public final class NemoSpeechEngine: SpeechRecognitionEngine {
         try process.run()
         cancellationControl.processDidStart()
         let output = readPipe(stdout.fileHandleForReading)
-        let error = readPipe(stderr.fileHandleForReading)
         process.waitUntilExit()
         let stdoutData = output.value
-        let stderrText = String(data: error.value, encoding: .utf8) ?? ""
         try cancellationControl.throwIfCancelled()
         guard process.terminationStatus == 0 else {
             throw NSError(
                 domain: "NemoSpeech",
                 code: Int(process.terminationStatus),
-                userInfo: [NSLocalizedDescriptionKey: "nemo-speech transcribe failed: \(stderrText)"])
+                userInfo: [NSLocalizedDescriptionKey: "nemo-speech transcribe failed (exit \(process.terminationStatus))"])
         }
         let root = try JSONSerialization.jsonObject(with: stdoutData) as? [String: Any] ?? [:]
         let segments = (root["segments"] as? [[String: Any]] ?? []).compactMap { item -> FinalSegment? in

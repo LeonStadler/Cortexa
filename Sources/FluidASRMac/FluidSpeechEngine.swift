@@ -22,17 +22,25 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
         get { locked { partialHandler } }
         set { locked { partialHandler = newValue } }
     }
-    public var onFinalSegment: ((FinalSegment) -> Void)?
+    public var onFinalSegment: ((FinalSegment) -> Void)? {
+        get { locked { finalHandler } }
+        set { locked { finalHandler = newValue } }
+    }
     public var onFailure: ((Error) -> Void)? {
         get { locked { failureHandler } }
         set { locked { failureHandler = newValue } }
     }
-    public var onDiagnostic: ((String) -> Void)?
+    public var onDiagnostic: ((String) -> Void)? {
+        get { locked { diagnosticHandler } }
+        set { locked { diagnosticHandler = newValue } }
+    }
     private let lock = NSLock()
     private let callbackQueue = DispatchQueue(label: "cortexa.fluid-asr.callbacks")
     private let callbackQueueKey = DispatchSpecificKey<Bool>()
     private var partialHandler: ((PartialTranscript) -> Void)?
     private var failureHandler: ((Error) -> Void)?
+    private var finalHandler: ((FinalSegment) -> Void)?
+    private var diagnosticHandler: ((String) -> Void)?
     private var manager: AsrManager?
     private var audio = FluidStreamingAudioBuffer(retention: .fullRecording)
     private var generation: UInt64 = 0
@@ -139,14 +147,18 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
     }
 
     private func schedulePartial() {
-        let snapshot = locked { () -> (AsrManager, [Float], UInt64, Int, Language?)? in
-            guard running, !decoding, let manager else { return nil }
+        locked {
+            guard running, !decoding, let manager else { return }
             decoding = true
             let window = audio.nextWindow()
-            return (manager, window.samples, generation, window.offset, language)
+            let snapshot = (manager, window.samples, generation, window.offset, language)
+            partialTask = Task.detached { [self] in
+                await decodePartial(snapshot)
+            }
         }
-        guard let snapshot else { return }
-        let task = Task.detached { [self] in
+    }
+
+    private func decodePartial(_ snapshot: (AsrManager, [Float], UInt64, Int, Language?)) async {
             var failed = false
             do {
                 var state = try TdtDecoderState()
@@ -188,13 +200,6 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
                 return !failed
             }
             if shouldScheduleNext { schedulePartial() }
-        }
-        let accepted = locked { () -> Bool in
-            guard generation == snapshot.2 else { return false }
-            partialTask = task
-            return true
-        }
-        if !accepted { task.cancel() }
     }
 
     public func stopStreaming() async throws -> FinalTranscript {
@@ -238,7 +243,8 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
             return partialTask
         }
         pending?.cancel()
-        drainCallbacks()
+        // Generation invalidation suppresses queued callbacks. The asynchronous
+        // cancellation path joins the callback queue when a drain is required.
     }
 
     public func cancelStreaming() {
@@ -272,7 +278,7 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
             return partialTask
         }
         pending?.cancel()
-        drainCallbacks()
+        // Resource release must not synchronously wait for a callback queue.
     }
 
     public func transcribeFile(url: URL) async throws -> FinalTranscript {
@@ -326,11 +332,6 @@ public final class FluidSpeechEngine: SpeechRecognitionEngine, @unchecked Sendab
             }
             handler?(error)
         }
-    }
-
-    private func drainCallbacks() {
-        guard DispatchQueue.getSpecific(key: callbackQueueKey) == nil else { return }
-        callbackQueue.sync {}
     }
 
     private func drainCallbacks() async {

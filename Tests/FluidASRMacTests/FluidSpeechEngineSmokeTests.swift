@@ -138,7 +138,7 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
 
     func testBothManagedModelsTranscribeThirtyMinuteRecordingOffline() async throws {
         guard let audio = ProcessInfo.processInfo.environment["CORTEXA_NATIVE_LONG_SMOKE_AUDIO"] else {
-            throw XCTSkip("Provide a 30-minute 16-kHz mono WAV to verify long recording transcription.")
+            throw XCTSkip("Provide a 30-minute 16-kHz mono WAV with speech through the final ten seconds.")
         }
         let file = try AVAudioFile(forReading: URL(fileURLWithPath: audio))
         XCTAssertEqual(file.processingFormat.sampleRate, 16_000)
@@ -169,6 +169,8 @@ final class FluidSpeechEngineSmokeTests: XCTestCase {
             XCTAssertFalse(transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             XCTAssertFalse(transcript.segments.isEmpty)
             XCTAssertLessThanOrEqual(transcript.segments.last?.endTime ?? 0, duration + 1)
+            XCTAssertGreaterThan(transcript.segments.last?.endTime ?? 0, duration - 10,
+                                 "Recognition did not reach speech at the end of the recording.")
         }
     }
 

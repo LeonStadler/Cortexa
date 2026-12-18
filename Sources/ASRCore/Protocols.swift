@@ -6,7 +6,7 @@ import Foundation
 /// `cancelStreaming()` immediately invalidates the active session. When an adapter can have
 /// inference still using resources after that call, `cancelStreamingAndWait()` must also drain it
 /// before returning. `releaseResources()` drops model resources.
-public protocol SpeechRecognitionEngine: AnyObject {
+public protocol SpeechRecognitionEngine: AnyObject, Sendable {
     func prepare(modelAt path: URL, config: ASRConfig) async throws
     func startStreaming() throws
     /// Starts live recognition when the caller owns the complete final audio artifact.
