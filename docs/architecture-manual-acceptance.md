@@ -1,23 +1,23 @@
 # Manuelle Architektur-Abnahme
 
-Stand: 2026-12-10. Diese Anleitung sammelt die noch offenen Abnahmen, die einen echten macOS-Start, Hardware, Rechte oder Nutzerinteraktion benötigen. Sie ergänzt die automatisierten Paket-, Integrations- und ASR-Smokes; sie ersetzt sie nicht.
+Stand: 2026-12-19. Diese Anleitung sammelt die noch offenen Abnahmen mit echtem macOS-Start, Hardware, Rechten oder Nutzerinteraktion. Die automatisierten Paket-, Integrations- und ASR-Smokes sind in [architecture-baseline.md](architecture-baseline.md) dokumentiert.
 
 ## Aktueller lokaler Test-Build
 
-- Version: `0.49.7`, Apple Silicon, macOS 26.
-- DMG: `artifacts/mac/Cortexa-0.49.7.dmg`.
-- Erwartete SHA-256: `cddce066b1d509ba429fa3ce7645adee7dd6f6dc2f7b99afa67fc209d27de9a3`.
-- Herkunft: lokaler Test-Build aus `refactor/architecture-foundation-next`; kein veröffentlichter GitHub-Release.
-- Signierung: ad-hoc signiert und nicht notarisiert. macOS kann beim ersten Öffnen eine manuelle Freigabe verlangen.
-- Inhalt: kein Sprachmodell. Bereits installierte Modelle und lokale App-Daten sollen beim Ersetzen der App erhalten bleiben.
-- In dieser Version journalisiert Cortexa Audio in 4.000-Sample-Batches; der Grenzwert für unbestätigtes Audio bleibt eine Sekunde. Bitte den realen Mikrofontest unter Abschnitt C besonders auf die frühere Überlastungsmeldung achten.
+- Version `0.69.7`, Apple Silicon, mindestens macOS 26.
+- DMG `/private/tmp/cortexa-architecture-0.69.7-final/Cortexa-0.69.7.dmg`.
+- SHA-256 `344e7a8850a45a1ec89913ce05d04936d947cf08163dad562f2ea22c3bb6f9a4`.
+- Lokaler Release-Build aus `refactor/architecture-stabilization`, einschließlich Abschlussdokumentation. Der temporäre Pfad kann bei Systembereinigung verschwinden. Kein veröffentlichter GitHub-Release.
+- Ad-hoc signiert und nicht notarisiert. macOS kann beim ersten Öffnen eine manuelle Freigabe und erneute Berechtigungen verlangen.
+- Der DMG enthält kein Sprachmodell. Bestehende Modelle und lokale Daten bleiben beim Ersetzen der App erhalten. Vor Änderungen an persönlichen Daten ein separates Backup anlegen.
+- Audio wird in 4.000-Sample-Batches journalisiert. Beim realen Mikrofontest besonders auf die frühere Überlastungsmeldung achten.
 
-Vor Installation lässt sich die Datei im Checkout prüfen:
+Vor Installation lassen sich Image und Prüfsumme prüfen.
 
 ```bash
-cd artifacts/mac
-shasum -a 256 -c Cortexa-0.49.7.dmg.sha256
-hdiutil verify Cortexa-0.49.7.dmg
+cd /private/tmp/cortexa-architecture-0.69.7-final
+shasum -a 256 -c Cortexa-0.69.7.dmg.sha256
+hdiutil verify Cortexa-0.69.7.dmg
 ```
 
 ## Testregeln
@@ -103,7 +103,7 @@ Fehlertext oder weitere Beobachtungen:
 
 ## Rückmeldung zum Test-Build 0.49.3 (2026-12-09)
 
-Der Nutzer hat eine alte Cortexa-Version mit dem Deinstaller entfernt und anschließend den oben genannten DMG installiert. DMG-Auswurf, Onboarding, Mikrofon- und Bedienungshilfenfreigabe verliefen ohne sichtbaren Fehler. Das Standardmodell wurde heruntergeladen und als installiert gemeldet. Die folgenden Tests liefen ohne AI-Nachbearbeitung; aktiv waren leise Eingänge verstärken, Stille entfernen, Störgeräusche filtern (35 %), dynamische Normalisierung und Musik während der Eingabe pausieren.
+Der Nutzer hat eine alte Cortexa-Version mit dem Deinstaller entfernt und anschließend einen früheren Test-DMG installiert. DMG-Auswurf, Onboarding, Mikrofon- und Bedienungshilfenfreigabe verliefen ohne sichtbaren Fehler. Das Standardmodell wurde heruntergeladen und als installiert gemeldet. Die folgenden Tests liefen ohne AI-Nachbearbeitung; aktiv waren leise Eingänge verstärken, Stille entfernen, Störgeräusche filtern (35 %), dynamische Normalisierung und Musik während der Eingabe pausieren. Sie sind keine Abnahme des oben genannten neueren Test-Builds.
 
 - Ein kurzer `Streaming Insert` mit „Cortexa lokaler Abnahmetest, eins zwei drei“ wurde in TextEdit aufgenommen und zugestellt. Das erkannte Ergebnis wich deutlich vom gesprochenen Satz ab (unter anderem „Cortexel, lokale Abnamen …“). Das bestätigt Aufnahme und Zustellung, aber keine ausreichende Erkennungsqualität.
 - Ein weiterer Test ohne lokale Einfügung wurde als „Cortexer, lokale Abnahmetest 1, 2, 3“ wiedergegeben, ebenfalls abweichend vom Sollsatz. Die Rückmeldung ordnet diesen Test keinem eindeutigen Pipeline-Modus zu; die Diagnostik enthält zusätzlich einen `Finalize Insert`-Lauf. Deshalb ist die Zuordnung des zweiten Ergebnisses zu `Finalize Insert` nicht bestätigt.

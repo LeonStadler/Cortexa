@@ -110,6 +110,16 @@ final class DocsContractTests: XCTestCase {
         XCTAssertTrue(runtimeValidationScript.contains("--help"))
     }
 
+    func testReleaseRuntimeIsCopiedOnlyAsFolderResource() throws {
+        let project = try readRepositoryFile("apps/macos/WisprLocalMac/project.yml")
+        let release = try readRepositoryFile("scripts/build_macos_open_source_release.sh")
+
+        XCTAssertTrue(project.contains("- Resources/Runtime\n"))
+        XCTAssertTrue(project.contains("- Resources/Runtime/**\n"))
+        XCTAssertTrue(project.contains("- path: ../AppShell/Resources/Runtime\n"))
+        XCTAssertTrue(release.contains("The open-source release must not include a speech model."))
+    }
+
     func testDMGBackgroundMatchesFinderWindowCanvas() throws {
         let background = try readRepositoryFile(
             "apps/macos/AppShell/Resources/CortexaInstallerBackground.svg")

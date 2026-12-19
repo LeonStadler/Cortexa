@@ -41,6 +41,9 @@ targets:
           fi
     sources:
       - path: ../AppShell
+        excludes:
+          - Resources/Runtime
+          - Resources/Runtime/**
       - path: ../AppShell/DictationJobOperationAdmission.swift
       - path: ../AppShell/LiveTextDeliveryCoordinator.swift
       - path: ../AppShell/RecoverableDictationsCoordinator.swift

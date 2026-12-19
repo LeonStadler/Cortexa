@@ -147,7 +147,7 @@ Bundle prüfen:
 
 ## macOS: Smoke-Test
 
-```bash --skip-launch
+```bash
 ./scripts/smoke_test_macos_app.sh --skip-launch
 ```
 

@@ -57,6 +57,10 @@ xcodebuild \
 
 BUILT_APP_PATH="${DERIVED_DATA_DIR}/Build/Products/Release/Cortexa.app"
 [[ -d "${BUILT_APP_PATH}" ]] || error "Release app was not produced at ${BUILT_APP_PATH}."
+if [[ -f "${BUILT_APP_PATH}/Contents/Resources/ggml-base.bin" ]] ||
+   compgen -G "${BUILT_APP_PATH}/Contents/Resources/Runtime/models/*.bin" >/dev/null; then
+  error "The open-source release must not include a speech model."
+fi
 mkdir -p "$(dirname "${APP_PATH}")"
 ditto "${BUILT_APP_PATH}" "${APP_PATH}"
 

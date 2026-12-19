@@ -86,7 +86,8 @@ require_command codesign
 require_command plutil
 require_command pgrep
 
-# A running instance may own a recording or the user's persistent data.
+# Do not stop or replace a running instance: it may be recording or own the
+# user's persistent data. Check before build cleanup as well as before launch.
 ensure_no_running_cortexa() {
   if pgrep -f '[C]ortexa[.]app/Contents/MacOS/Cortexa' >/dev/null 2>&1; then
     error "Cortexa is already running. Quit it normally before building or launching the smoke app."
