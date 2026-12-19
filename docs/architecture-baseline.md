@@ -284,3 +284,14 @@ Diese Quellprüfung bewertet keine offenen Issues als abgeschlossen. Die fehlend
 - Phonon-2 und Parakeet Redux bestanden Offline-Live-/Final-/Reset- und 30-Minuten-Dateitests; Redux bestand zusätzlich die deutsche Sprachprobe. Whisper und NeMo/Parakeet bestanden mit lokalen Modellen und synthetischer englischer Sprache. Diese Tests verwenden keine Mikrofonaufnahme.
 - XcodeGen-Projektprüfung, nativer arm64-Debug- und Release-Build sowie iOS-17-Cross-Build bis `DictationOrchestrationCore` bestanden. Der ad-hoc signierte Test-DMG `0.69.7` wurde mit `hdiutil verify`, SHA-256 und Bundle-/Runtime-Prüfung validiert.
 - Offen bleiben die praktische Installation, Mikrofon und Berechtigungen, Zustellung in Ziel-Apps, Sleep/Wake sowie vollständige App-p50/p95-, Energie- und Queue-Messungen. Testdatenmigration deckt keine persönliche Bestandsdatenbank ab. Die Modell-Dateitests belegen keine allgemeine Erkennungsqualität oder App-Performance.
+
+### ASR-Messung am Commit 64afad3
+
+Der isolierte Aufruf von `scripts/measure_asr_performance.sh` bestand auf Mac16,12, arm64, macOS 27.3 und 25.769.803.776 Byte RAM. Eingabe: lokale synthetische WAV, SHA-256 `53cb9ec28a6cf5fb3b2ffe544da9633ed51689e248636ad16d11179d974b38a1`. Die Modellrevisionen sind in `NativeVoiceModelBundle` gepinnt.
+
+| Modell | Prepare | Erster Partial | Update-p95 | Warmer erster Partial-p95 | XCTest-Peak-RSS |
+|---|---:|---:|---:|---:|---:|
+| Phonon-2 | 0,403 s | 0,565 s | 0,549 s | 0,039 s | 136.577.024 B |
+| Parakeet Redux | 2,808 s | 0,678 s | 0,531 s | 0,115 s | 1.338.900.480 B |
+
+Die ältere Tabelle verwendet eine andere Audiodatei. Ein belastbarer Vorher-/Nachher-Vergleich für das 10-%-Gate benötigt identische Eingaben und wiederholte Messungen. Die Werte erfassen keine vollständige App-, Energie- oder Mikrofonlast.
