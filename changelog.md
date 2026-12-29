@@ -8,6 +8,10 @@
 
 ## Fixes
 
+- 2026-12-29: Unscharfen DMG-Hintergrund auf Retina-Displays behoben.
+  - Dateien: `scripts/create_macos_dmg.sh`, `scripts/render_macos_dmg_background.swift`, `Tests/DocsContractTests/DocsContractTests.swift`, `docs/distribution.md`, `VERSION`, `changelog.md`.
+  - Funktionalität: Der SVG-Hintergrund wird nativ mit 800 × 500 und 1600 × 1000 Pixeln gerendert. `dmgbuild` fasst beide Auflösungen für Finder in einem TIFF zusammen. Der bestehende DMG-Vertrag prüft beide Renderstufen. Version `0.49.1`.
+
 - 2026-10-29: Phonon-2 übernimmt bei expliziter Modellauswahl automatisch Englisch; Bedienungshilfen-Abfragen laufen serialisiert auf dem Main Thread.
   - Dateien: `apps/macos/AppShell/SpeechModelController.swift`, `apps/macos/AppShell/MacAppStateModelCapabilities.swift`, `apps/macos/AppShell/DictationRuntimeServices.swift`, `Tests/AppShellSupportTests/SpeechModelControllerTests.swift`, `changelog.md`.
   - Funktionalität: Die bewusste Auswahl von Phonon-2 stellt die erforderliche englische Diktatsprache direkt mit ein und bewahrt Modell-Overrides für die vorherige Sprache. Der Absturzbericht vom 29. Oktober zeigte `AXIsProcessTrustedWithOptions` beim Diktatstart auf einem Hintergrundthread; der Aufruf wird nun mit den Berechtigungsaktualisierungen auf dem Main Thread ausgeführt. Patch-Fix innerhalb des geplanten Feature-Releases `0.49.0`.
