@@ -1,6 +1,6 @@
-import ApplicationServices
 import Foundation
 
+@MainActor
 enum MacAppStateContextSuggestionFacade {
     private static var rejectedCandidateBackoffUntil: [String: Date] = [:]
     private static let rejectedCandidateCooldown: TimeInterval = 60 * 60 * 12
@@ -133,76 +133,17 @@ enum MacAppStateContextSuggestionFacade {
         return result == "Preferred terms: " ? nil : result
     }
 
-    static func bestEffortFocusedContextText(
-        accessibilityPermissionStatus: PermissionStatus,
-        maxLength: Int
-    ) -> String? {
-        guard accessibilityPermissionStatus == .granted else { return nil }
-
-        let systemWide = AXUIElementCreateSystemWide()
-        var focusedRef: CFTypeRef?
-        let focusedResult = AXUIElementCopyAttributeValue(
-            systemWide,
-            kAXFocusedUIElementAttribute as CFString,
-            &focusedRef
-        )
-
-        guard focusedResult == .success, let focusedRef else {
-            return nil
-        }
-        let focusedElement = focusedRef as! AXUIElement
-
-        var valueRef: CFTypeRef?
-        guard
-            AXUIElementCopyAttributeValue(
-                focusedElement,
-                kAXValueAttribute as CFString,
-                &valueRef
-            ) == .success,
-            let fullText = valueRef as? String
-        else {
-            return nil
-        }
-
-        let trimmed = fullText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        var selectedRangeRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(
-            focusedElement,
-            kAXSelectedTextRangeAttribute as CFString,
-            &selectedRangeRef
-        ) == .success,
-            let axValue = selectedRangeRef,
-            CFGetTypeID(axValue) == AXValueGetTypeID()
-        {
-            let selectedRangeValue = axValue as! AXValue
-            var range = CFRange(location: 0, length: 0)
-            if AXValueGetType(selectedRangeValue) == .cfRange,
-                AXValueGetValue(selectedRangeValue, .cfRange, &range)
-            {
-                return contextWindow(
-                    in: fullText,
-                    cursorLocation: max(0, range.location),
-                    maxLength: maxLength
-                )
-            }
-        }
-
-        if trimmed.count <= maxLength {
-            return trimmed
-        }
-        return String(trimmed.suffix(maxLength))
-    }
-
     static func contextWindow(in text: String, cursorLocation: Int, maxLength: Int) -> String? {
-        guard !text.isEmpty else { return nil }
-        let safeCursor = min(max(0, cursorLocation), text.count)
+        guard !text.isEmpty, maxLength > 0 else { return nil }
+        guard cursorLocation >= 0, cursorLocation <= text.utf16.count else { return nil }
+        let utf16Cursor = text.utf16.index(text.utf16.startIndex, offsetBy: cursorLocation)
+        guard let cursor = String.Index(utf16Cursor, within: text) else { return nil }
+        let safeCursor = text.distance(from: text.startIndex, to: cursor)
         let beforeLength = maxLength / 2
         let afterLength = maxLength - beforeLength
 
         let startOffset = max(0, safeCursor - beforeLength)
-        let endOffset = min(text.count, safeCursor + afterLength)
+        let endOffset = safeCursor + min(afterLength, text.count - safeCursor)
 
         let startIndex = text.index(text.startIndex, offsetBy: startOffset)
         let endIndex = text.index(text.startIndex, offsetBy: endOffset)
@@ -367,22 +308,6 @@ enum MacAppStateContextSuggestionFacade {
 }
 
 extension MacAppState {
-    func handleDictionaryCandidatesIfNeeded(from event: FinalTranscriptEvent) {
-        MacAppStateContextSuggestionFacade.handleDictionaryCandidatesIfNeeded(
-            isAutoAddEnabled: dictionaryAutoAddEnabled,
-            event: event,
-            currentReviewQueueCount: { [unowned self] in
-                self.dictionaryReviewQueue.count
-            },
-            queueCandidate: { [unowned self] term, category, languageCode in
-                self.queueDictionaryCandidate(term, category: category, languageCode: languageCode)
-            },
-            appendDiagnostic: { [unowned self] line in
-                self.appendDiagnostic(line)
-            }
-        )
-    }
-
     func buildDictionaryHintPrompt(maxCharacters: Int = 320) -> String? {
         MacAppStateContextSuggestionFacade.buildDictionaryHintPrompt(
             selectedLanguage: selectedLanguage,
@@ -391,10 +316,4 @@ extension MacAppState {
         )
     }
 
-    func bestEffortFocusedContextText(maxLength: Int) -> String? {
-        MacAppStateContextSuggestionFacade.bestEffortFocusedContextText(
-            accessibilityPermissionStatus: accessibilityPermissionStatus,
-            maxLength: maxLength
-        )
-    }
 }

@@ -1,360 +1,1401 @@
 import AIProcessingCore
 import ASRCore
-import AVFoundation
 import AppKit
 import ApplicationServices
 import AudioCore
 import CapabilityCore
 import Carbon
+import DictationOrchestrationCore
 import Foundation
 import FluidASRMac
+import JobPersistence
 import SessionCore
 import SnippetCore
 import TextTargetMac
 
-enum DictationMode {
-    case finalize
-    case streaming
-}
-
-enum DictationLanguage: String, CaseIterable, Identifiable {
-    case german = "de"
-    case english = "en"
-    case french = "fr"
-    case spanish = "es"
-    case italian = "it"
-    case dutch = "nl"
-    case portuguese = "pt"
-    case polish = "pl"
-    case turkish = "tr"
-    case czech = "cs"
-    case chinese = "zh"
-    case auto = "auto"
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .german:
-            return "Deutsch"
-        case .english:
-            return "Englisch"
-        case .french:
-            return "Französisch"
-        case .spanish:
-            return "Spanisch"
-        case .italian:
-            return "Italienisch"
-        case .dutch:
-            return "Niederländisch"
-        case .portuguese:
-            return "Portugiesisch"
-        case .polish:
-            return "Polnisch"
-        case .turkish:
-            return "Türkisch"
-        case .czech:
-            return "Tschechisch"
-        case .chinese:
-            return "Chinesisch"
-        case .auto:
-            return "Auto"
-        }
-    }
-
-    func localizedDisplayName(interfaceLanguageCode: String) -> String {
-        switch (interfaceLanguageCode, self) {
-        case ("en", .german):
-            return "German"
-        case ("en", .english):
-            return "English"
-        case ("en", .french):
-            return "French"
-        case ("en", .spanish):
-            return "Spanish"
-        case ("en", .italian):
-            return "Italian"
-        case ("en", .dutch):
-            return "Dutch"
-        case ("en", .portuguese):
-            return "Portuguese"
-        case ("en", .polish):
-            return "Polish"
-        case ("en", .turkish):
-            return "Turkish"
-        case ("en", .czech):
-            return "Czech"
-        case ("en", .chinese):
-            return "Chinese"
-        case ("en", .auto):
-            return "Auto"
-        default:
-            return displayName
-        }
-    }
-
-    var asrHint: String? {
-        switch self {
-        case .german:
-            return "de"
-        case .english:
-            return "en"
-        case .french:
-            return "fr"
-        case .spanish:
-            return "es"
-        case .italian:
-            return "it"
-        case .dutch:
-            return "nl"
-        case .portuguese:
-            return "pt"
-        case .polish:
-            return "pl"
-        case .turkish:
-            return "tr"
-        case .czech:
-            return "cs"
-        case .chinese:
-            return "zh"
-        case .auto:
-            return "auto"
-        }
-    }
-
-    var locale: Locale {
-        switch self {
-        case .german:
-            return Locale(identifier: "de_DE")
-        case .english:
-            return Locale(identifier: "en_US")
-        case .french:
-            return Locale(identifier: "fr_FR")
-        case .spanish:
-            return Locale(identifier: "es_ES")
-        case .italian:
-            return Locale(identifier: "it_IT")
-        case .dutch:
-            return Locale(identifier: "nl_NL")
-        case .portuguese:
-            return Locale(identifier: "pt_PT")
-        case .polish:
-            return Locale(identifier: "pl_PL")
-        case .turkish:
-            return Locale(identifier: "tr_TR")
-        case .czech:
-            return Locale(identifier: "cs_CZ")
-        case .chinese:
-            return Locale(identifier: "zh_CN")
-        case .auto:
-            return Locale.current
-        }
-    }
-}
-
-enum TranslationOutputMode: String, CaseIterable, Identifiable {
-    case original
-    case english
-
-    var id: String { rawValue }
-
-    func localizedDisplayName(interfaceLanguageCode: String) -> String {
-        switch (interfaceLanguageCode, self) {
-        case ("en", .original):
-            return "Original"
-        case ("en", .english):
-            return "English"
-        case (_, .original):
-            return "Keine Übersetzung"
-        case (_, .english):
-            return "Nach Englisch"
-        }
-    }
-
-    var asrTranslationMode: ASRTranslationMode {
-        switch self {
-        case .original:
-            return .original
-        case .english:
-            return .toEnglish
-        }
-    }
-}
-
-enum DictationPerformance: String, CaseIterable, Identifiable {
-    case auto
-    case fast
-    case balanced
-    case accurate
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .auto:
-            return "Auto"
-        case .fast:
-            return "Schnell"
-        case .balanced:
-            return "Ausgeglichen"
-        case .accurate:
-            return "Präzise"
-        }
-    }
-
-    func localizedDisplayName(interfaceLanguageCode: String) -> String {
-        switch (interfaceLanguageCode, self) {
-        case ("en", .auto):
-            return "Auto"
-        case ("en", .fast):
-            return "Fast"
-        case ("en", .balanced):
-            return "Balanced"
-        case ("en", .accurate):
-            return "Accurate"
-        default:
-            return displayName
-        }
-    }
-}
-
-struct DictationStartOptions {
-    let mode: DictationMode
-    let language: DictationLanguage
-    let translationOutput: TranslationOutputMode
-    let performance: DictationPerformance
-    let selectedVoiceProviderID: String
-    let selectedVoiceModelID: String
-    let liveRewriteScope: LiveRewriteScope
-    let snippetRules: [SnippetRule]
-    let finalResultDeliveryMode: FinalResultDeliveryMode
-    let clipboardFallbackWhenNoTarget: Bool
-    let simulateKeypresses: Bool
-    let restoreClipboardAfterPaste: Bool
-    let autoSendAfterPaste: Bool
-    let muteMusicWhileDictating: Bool
-    let asrInitialPrompt: String?
-    let dictionaryTerms: [String]
-    let liveContextText: String?
-    let finalContextText: String?
-    let aiProcessing: AIProcessingConfiguration
-    let audioProcessing: AudioProcessingConfiguration
-    let soundFeedback: SoundFeedbackConfiguration
-}
-
-enum FinalResultDeliveryMode: String, CaseIterable, Identifiable {
-    case insert
-    case clipboardOnly
-
-    var id: String { rawValue }
-}
-
-enum FinalTranscriptDeliveryOutcome: Equatable {
-    case inserted
-    case copiedToClipboard
-    case historyOnlyNoTarget
-    case failed(String)
-}
-
-struct FinalTranscriptEvent {
-    let text: String
-    let languageCode: String
-    let mode: DictationMode
-    let deliveryOutcome: FinalTranscriptDeliveryOutcome
-}
-
-enum DictationRuntimeError: LocalizedError {
-    case alreadyRunning
-    case notRunning
-    case microphonePermissionDenied
-    case accessibilityPermissionDenied
-    case focusedElementUnavailable
-    case unsupportedTextTarget
-    case invalidAudioPipeline
-    case unsafePasteFallback
-
-    var errorDescription: String? {
-        switch self {
-        case .alreadyRunning:
-            return "Diktat läuft bereits."
-        case .notRunning:
-            return "Kein aktives Diktat."
-        case .microphonePermissionDenied:
-            return "Mikrofonberechtigung fehlt."
-        case .accessibilityPermissionDenied:
-            return "Bedienungshilfen-Berechtigung fehlt."
-        case .focusedElementUnavailable:
-            return "Kein fokussiertes Textfeld gefunden."
-        case .unsupportedTextTarget:
-            return "Das fokussierte Element unterstützt keine Texteingabe."
-        case .invalidAudioPipeline:
-            return "Audio-Pipeline konnte nicht initialisiert werden."
-        case .unsafePasteFallback:
-            return
-                "Paste-Fallback wurde blockiert, weil der Fokus nicht mehr auf der ursprünglichen Ziel-App liegt."
-        }
-    }
-}
-
 final class DictationRuntime: @unchecked Sendable {
-    var onStatus: ((String) -> Void)?
-    var onDiagnostic: ((String) -> Void)?
-    var onDebugEvent: ((String) -> Void)?
-    var onTranscript: ((String) -> Void)?
-    var onFinalTranscript: ((FinalTranscriptEvent) -> Void)?
-    var onSessionActivityChanged: ((Bool) -> Void)?
-    /// Mikrofon-/AX-Dialoge oder TCC-Updates: UI soll `authorizationStatus` / AX erneut lesen.
-    var onPermissionInteractionFinished: (() -> Void)?
+    private let eventPublisher = DictationRuntimeEventPublisher()
 
-    private var whisperEngine: WhisperEngine = WhisperCppEngine()
-    private let processQueue = DispatchQueue(label: "wispr.dictation.process", qos: .userInitiated)
-    private let insertionQueue = DispatchQueue(label: "wispr.dictation.insert", qos: .userInitiated)
+    var onStatus: ((DictationRuntimeStatus) -> Void)? {
+        get { eventPublisher.onStatus }
+        set { eventPublisher.onStatus = newValue }
+    }
+
+    var onDiagnostic: ((String) -> Void)? {
+        get { eventPublisher.onDiagnostic }
+        set { eventPublisher.onDiagnostic = newValue }
+    }
+
+    var onDebugEvent: ((String) -> Void)? {
+        get { eventPublisher.onDebugEvent }
+        set { eventPublisher.onDebugEvent = newValue }
+    }
+
+    var onTranscript: ((String) -> Void)? {
+        get { eventPublisher.onTranscript }
+        set { eventPublisher.onTranscript = newValue }
+    }
+
+    var onFinalTranscript: ((FinalTranscriptEvent) -> Void)? {
+        get { eventPublisher.onFinalTranscript }
+        set { eventPublisher.onFinalTranscript = newValue }
+    }
+
+    var onSessionActivityChanged: ((Bool) -> Void)? {
+        get { eventPublisher.onSessionActivityChanged }
+        set { eventPublisher.onSessionActivityChanged = newValue }
+    }
+
+    /// Mikrofon-/AX-Dialoge oder TCC-Updates: UI soll `authorizationStatus` / AX erneut lesen.
+    var onPermissionInteractionFinished: (() -> Void)? {
+        get { eventPublisher.onPermissionInteractionFinished }
+        set { eventPublisher.onPermissionInteractionFinished = newValue }
+    }
+
+    private let audioProcessingQueue: AudioProcessingQueue
+    private let adapters: DictationRuntimeAdapters
+    private let insertionQueue = DictationTextInsertionQueue(label: "cortexa.dictation.insert")
     private let capabilityProfiler = CapabilityProfiler()
-    private var aiProcessingService = AIProcessingService()
+    private let speechRuntimeConfigurationResolverStore =
+        SynchronizedLazyValue<SpeechRuntimeConfigurationResolver>()
+    private var speechRuntimeConfigurationResolver: SpeechRuntimeConfigurationResolver {
+        speechRuntimeConfigurationResolverStore.value {
+            SpeechRuntimeConfigurationResolver(capabilityProfiler: capabilityProfiler)
+        }
+    }
+    private let speechEngineConfigurationCoordinatorStore =
+        SynchronizedLazyValue<SpeechEngineConfigurationCoordinator>()
+    private var speechEngineConfigurationCoordinator: SpeechEngineConfigurationCoordinator {
+        speechEngineConfigurationCoordinatorStore.value {
+            SpeechEngineConfigurationCoordinator(
+                runtimeController: SpeechRecognitionRuntimeController(
+                    initialEngine: adapters.initialSpeechEngine,
+                    initialRuntime: adapters.initialSpeechRuntime,
+                    engineFactory: adapters.makeSpeechEngine),
+                configurationResolver: speechRuntimeConfigurationResolver,
+                artifactLocator: speechModelArtifactLocator,
+                bundledRuntimeCoordinator: bundledWhisperRuntimeCoordinator,
+                sessionIsCurrent: { [weak self] sessionID in
+                    self?.sessionState.snapshot().sessionID == sessionID
+                },
+                ensureStartTaskActive: { [weak self] sessionID in
+                    guard let self else { throw CancellationError() }
+                    try self.ensureStartTaskActive(sessionID: sessionID)
+                },
+                eventHandlerProvider: { [weak self] in
+                    guard let self else { return { _ in } }
+                    return self.speechRuntimeEventHandler()
+                },
+                publishStatus: { [weak self] status, sessionID in
+                    self?.publishStatus(status, forSessionID: sessionID)
+                },
+                publishDiagnostic: { [weak self] message in
+                    self?.publishDiagnostic(message)
+                },
+                publishDebug: { [weak self] message in
+                    self?.publishDebug(message)
+                })
+        }
+    }
+    private let speechRuntimePreparationCoordinatorStore =
+        SynchronizedLazyValue<SpeechRuntimePreparationCoordinator>()
+    private var speechRuntimePreparationCoordinator: SpeechRuntimePreparationCoordinator {
+        speechRuntimePreparationCoordinatorStore.value {
+            let configurationResolver = speechRuntimeConfigurationResolver
+            return SpeechRuntimePreparationCoordinator(
+                operations: SpeechRuntimePreparationOperations(
+                    cancelPendingUnloadAndWait: { [weak self] in
+                        await self?.cancelRuntimeUnloadTaskAndWait()
+                    },
+                    prepareInstalledRuntime: { [weak self] in
+                        guard let self else { throw CancellationError() }
+                        return try await self.speechEngineConfigurationCoordinator.prepareInstalledRuntime()
+                    },
+                    preparationState: { [weak self] in
+                        guard let self else {
+                            return SpeechRuntimePreparationState(
+                                isPrepared: false,
+                                isPreparing: false,
+                                hasActiveSession: true)
+                        }
+                        return self.withSessionLock {
+                            let session = self.sessionState.snapshot()
+                            return SpeechRuntimePreparationState(
+                                isPrepared: self.runtimePrepared,
+                                isPreparing: self.speechEngineConfigurationCoordinator.snapshot().isPreparing,
+                                hasActiveSession: self.isRunning(state: session.state)
+                                    || self.isStarting(state: session.state))
+                        }
+                    },
+                    modelExists: { modelURL in
+                        FileManager.default.fileExists(atPath: modelURL.path)
+                    },
+                    makeBootstrapConfiguration: {
+                        configurationResolver.bootstrapConfiguration(
+                            modelID: LocalVoiceModelCatalog.defaultModelID,
+                            threadCount: max(2, ProcessInfo.processInfo.activeProcessorCount / 2))
+                    },
+                    isSessionIdle: { [weak self] in
+                        guard let self else { return false }
+                        return self.withSessionLock {
+                            let session = self.sessionState.snapshot()
+                            return !self.isRunning(state: session.state)
+                                && !self.isStarting(state: session.state)
+                        }
+                    },
+                    prepareBootstrapModel: { [weak self] modelURL, configuration, isSessionCurrent in
+                        guard let self else { throw CancellationError() }
+                        try await self.speechEngineConfigurationCoordinator.prepare(
+                            modelAt: modelURL,
+                            config: configuration,
+                            runtime: .whisperCpp,
+                            sessionID: nil,
+                            isSessionCurrent: isSessionCurrent,
+                            onEvent: self.speechRuntimeEventHandler())
+                    },
+                    scheduleUnload: { [weak self] in self?.scheduleRuntimeUnloadIfNeeded() },
+                    publishErrorStatus: { [weak self] generation in
+                        self?.publishStatus(.error, ifSessionStatusGenerationIs: generation)
+                    },
+                    publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
+                    publishDebug: { [weak self] message in self?.publishDebug(message) }))
+        }
+    }
+    private let aiProcessingServiceSessionStore = AIProcessingServiceSessionStore(
+        initialService: AIProcessingService())
     private let soundFeedbackPlayer = SoundFeedbackPlayer()
     private let sessionLock = NSLock()
+    private let captureStartGate = DictationCaptureStartGate()
+    private let speechModelRemovalCoordinatorStore =
+        SynchronizedLazyValue<SpeechModelRemovalCoordinator>()
+    private var speechModelRemovalCoordinator: SpeechModelRemovalCoordinator {
+        speechModelRemovalCoordinatorStore.value {
+            SpeechModelRemovalCoordinator(
+                sessionLock: sessionLock,
+                operations: SpeechModelRemovalCoordinatorOperations(
+                    sessionActivity: { [weak self] in
+                        guard let self else {
+                            return SpeechModelRemovalSessionActivity(isActive: true, isStarting: true)
+                        }
+                        let session = self.sessionState.snapshot()
+                        return SpeechModelRemovalSessionActivity(
+                            isActive: self.isRunning(state: session.state),
+                            isStarting: self.isStarting(state: session.state))
+                    },
+                    reserveRuntime: { [weak self] request in
+                        guard let self else { throw CancellationError() }
+                        try self.speechEngineConfigurationCoordinator.reserveModelRemoval(
+                            modelID: request.modelID,
+                            token: request.token,
+                            sessionIsActive: request.sessionIsActive,
+                            sessionIsStarting: request.sessionIsStarting)
+                    },
+                    releaseRuntime: { [weak self] lease in
+                        guard let self else { throw CancellationError() }
+                        return try self.speechEngineConfigurationCoordinator.releaseModelForRemoval(lease)
+                    },
+                    endRuntime: { [weak self] lease in
+                        self?.speechEngineConfigurationCoordinator.endModelRemoval(lease)
+                    },
+                    cancelRuntimeUnload: { [weak self] in self?.cancelRuntimeUnloadTask() },
+                    rebindCallbacksAfterRelease: { [weak self] in
+                        self?.bindEngineCallbacks(forSessionID: nil)
+                    }))
+        }
+    }
+    private let sessionStartAdmissionCoordinatorStore =
+        SynchronizedLazyValue<DictationSessionStartAdmissionCoordinator>()
+    private var sessionStartAdmissionCoordinator: DictationSessionStartAdmissionCoordinator {
+        sessionStartAdmissionCoordinatorStore.value {
+            DictationSessionStartAdmissionCoordinator(
+                sessionLock: sessionLock,
+                sessionState: sessionState,
+                operations: DictationSessionStartAdmissionOperations(
+                    hasBlockingOperation: { [weak self] in
+                        guard let self else { return true }
+                        return self.jobOperationCoordinator.audioCleanupReservationIsActiveWhileSessionLocked
+                            || self.sessionCleanupGate.isActive
+                            || self.sessionState.hasAbortAdmission
+                    },
+                    reserveCaptureStart: { [weak self] sessionID in
+                        self?.captureStartGate.begin(sessionID: sessionID) != nil
+                    },
+                    releaseCaptureStart: { [weak self] sessionID in
+                        guard let self, let token = self.captureStartGate.invalidate(sessionID: sessionID) else { return }
+                        _ = self.captureStartGate.finishCleanup(token)
+                    },
+                    beginAIProcessingSession: { [weak self] sessionID in
+                        self?.aiProcessingServiceSessionStore.beginSession(id: sessionID) ?? false
+                    },
+                    endAIProcessingSession: { [weak self] sessionID in
+                        _ = self?.aiProcessingServiceSessionStore.endSession(id: sessionID)
+                    },
+                    applyStartRequested: { [weak self] sessionID, mode in
+                        self?.sessionState.requestStart(sessionID: sessionID, mode: mode)
+                            ?? .ignoredStaleSession
+                    },
+                    invalidateASRCallbacks: { [weak self] _ in self?.invalidateASRCallbacks() },
+                    beginSessionStatus: { [weak self] sessionID in
+                        self?.eventPublisher.beginSession(sessionID: sessionID)
+                    },
+                    currentReprocessingTask: { [weak self] in self?.activeReprocessTask }))
+        }
+    }
+    private let dictationStartRequestCoordinatorStore =
+        SynchronizedLazyValue<DictationStartRequestCoordinator>()
+    private var dictationStartRequestCoordinator: DictationStartRequestCoordinator {
+        dictationStartRequestCoordinatorStore.value {
+            DictationStartRequestCoordinator(
+                operations: DictationStartRequestOperations(
+                    cancelPendingUnloadAndWait: { [weak self] in
+                        await self?.speechRuntimeLifecycleCoordinator.cancelPendingUnloadAndWait()
+                    },
+                    admit: { [weak self] options in
+                        guard let self else {
+                            return .rejected("Diktat kann nicht gestartet werden, weil die Laufzeit beendet wurde.")
+                        }
+                        return self.sessionStartAdmissionCoordinator.admit(options: options)
+                    },
+                    publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
+                    registerStartTask: { [weak self] sessionID, options, reprocessingTask in
+                        guard let self else { return }
+                        await self.sessionLifecycleCoordinator.registerStartTask(for: sessionID) { [weak self] in
+                            guard let self else { return }
+                            await self.sessionStartCoordinator.runStartTask(
+                                sessionID: sessionID,
+                                options: options,
+                                reprocessTask: reprocessingTask,
+                                taskOperations: self.sessionStartTaskOperations)
+                        }
+                    },
+                    cancelReprocessingTask: { $0?.cancel() }))
+        }
+    }
+    private let sessionSetupCoordinatorStore =
+        SynchronizedLazyValue<DictationSessionSetupCoordinator>()
+    private var sessionSetupCoordinator: DictationSessionSetupCoordinator {
+        sessionSetupCoordinatorStore.value {
+            DictationSessionSetupCoordinator(
+                sessionLock: sessionLock,
+                sessionState: sessionState,
+                configurationResolver: speechRuntimeConfigurationResolver,
+                operations: DictationSessionSetupOperations(
+                    resetPausedPlayers: { [weak self] in
+                        self?.mediaPlaybackService.resetPausedPlayers()
+                    },
+                    resetAudioAnalysis: { [weak self] in
+                        self?.audioProcessingCoordinator.reset()
+                    },
+                    configureTranscriptStabilizer: { [weak self] stabilizer in
+                        self?.liveInsertionLifecycleCoordinator.configureTranscriptUpdates(
+                            stabilizer: stabilizer)
+                    }))
+        }
+    }
+    private let speechRuntimeLifecycleCoordinatorStore =
+        SynchronizedLazyValue<DictationSpeechRuntimeLifecycleCoordinator>()
+    private var speechRuntimeLifecycleCoordinator: DictationSpeechRuntimeLifecycleCoordinator {
+        speechRuntimeLifecycleCoordinatorStore.value {
+            DictationSpeechRuntimeLifecycleCoordinator(
+                operations: DictationSpeechRuntimeLifecycleOperations(
+                    retentionTimeoutIfPrepared: { [weak self] in
+                        guard let self else { return nil }
+                        return self.withSessionLock {
+                            guard self.runtimePrepared else { return nil }
+                            return self.voiceModelActiveDuration.seconds
+                        }
+                    },
+                    unloadAdmission: { [weak self] in
+                        guard let self else { return .notPrepared }
+                        return self.withSessionLock {
+                            guard self.runtimePrepared else { return .notPrepared }
+                            let session = self.sessionState.snapshot()
+                            guard !self.isRunning(state: session.state), !self.isStarting(state: session.state) else {
+                                return .sessionActive
+                            }
+                            return .admitted
+                        }
+                    },
+                    unloadRuntime: { [weak self] in
+                        guard let self else { throw CancellationError() }
+                        try self.speechEngineConfigurationCoordinator.unloadToDefault()
+                    },
+                    rebindCallbacks: { [weak self] in self?.bindEngineCallbacks(forSessionID: nil) },
+                    publishDiagnostic: { [weak self] in self?.publishDiagnostic($0) },
+                    publishDebug: { [weak self] in self?.publishDebug($0) }),
+                sleep: { nanoseconds in try await Task.sleep(nanoseconds: nanoseconds) })
+        }
+    }
     private let permissionService = RuntimePermissionService()
     private let focusedTextTargetService = FocusedTextTargetService()
     private let streamingTextInsertionService = StreamingTextInsertionService()
     private let finalTranscriptDeliveryService = FinalTranscriptDeliveryService()
+    private let textDeliveryAdapterLock = NSLock()
+    private var storedTextDeliveryAdapter: DictationTextDeliveryAdapter?
+    private var textDeliveryAdapter: DictationTextDeliveryAdapter {
+        textDeliveryAdapterLock.lock()
+        defer { textDeliveryAdapterLock.unlock() }
+        if let storedTextDeliveryAdapter { return storedTextDeliveryAdapter }
+        let adapter = DictationTextDeliveryAdapter(
+            focusedTargetService: focusedTextTargetService,
+            insertionService: streamingTextInsertionService,
+            finalDeliveryService: finalTranscriptDeliveryService,
+            liveDeliveryCoordinator: liveTextDeliveryCoordinator,
+            currentOptions: { [weak self] in
+                guard let self else { return nil }
+                return self.withSessionLock { self.activeAttempt?.options }
+            },
+            setWaitingForInsertionTarget: { [weak self] value in
+                guard let self else { return }
+                self.withSessionLock {
+                    self.liveTextDeliveryCoordinator.setWaitingForTarget(value)
+                }
+            },
+            updateLiveTarget: { [weak self] target in
+                guard let self else { return }
+                self.withSessionLock {
+                    self.liveTextDeliveryCoordinator.updateTarget(target)
+                }
+            },
+            copyTranscriptToClipboard: { [weak self] text in
+                guard let self else { return }
+                self.adapters.copyTranscriptToClipboard(text)
+            },
+            isAccessibilityTrusted: { AccessibilityTrust.isClientProcessTrusted() },
+            publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
+            publishDebug: { [weak self] message in self?.publishDebug(message) })
+        storedTextDeliveryAdapter = adapter
+        return adapter
+    }
+    private let textTargetPreparationCoordinatorStore =
+        SynchronizedLazyValue<DictationTextTargetPreparationCoordinator>()
+    private let sessionTargetBindingCoordinatorStore =
+        SynchronizedLazyValue<DictationSessionTargetBindingCoordinator>()
+    private var sessionTargetBindingCoordinator: DictationSessionTargetBindingCoordinator {
+        sessionTargetBindingCoordinatorStore.value {
+            DictationSessionTargetBindingCoordinator(
+                sessionLock: sessionLock,
+                sessionState: sessionState,
+                liveTextDeliveryCoordinator: liveTextDeliveryCoordinator)
+        }
+    }
+    private var textTargetPreparationCoordinator: DictationTextTargetPreparationCoordinator {
+        textTargetPreparationCoordinatorStore.value {
+            DictationTextTargetPreparationCoordinator(
+                operations: DictationTextTargetPreparationOperations(
+                    captureFocusedTarget: { [weak self] in
+                        guard let self else { return nil }
+                        return try? self.captureFocusedTextTarget()
+                    },
+                    resolveAvailableTarget: { [weak self] in
+                        self?.resolveAvailableTextTarget()
+                    },
+                    bindTarget: { [weak self] target, sessionID in
+                        guard let self else { return false }
+                        return self.bindTextTarget(target, sessionID: sessionID)
+                    },
+                    clearTarget: { [weak self] sessionID in
+                        guard let self else { return false }
+                        return self.clearTextTarget(sessionID: sessionID)
+                    },
+                    publishDiagnostic: { [weak self] message in
+                        self?.publishDiagnostic(message)
+                    },
+                    schedulePendingTargetRetry: { [weak self] in
+                        self?.pendingTargetRetryCoordinator.scheduleIfNeeded()
+                    }))
+        }
+    }
+    private let sessionJobStore: any DictationSessionJobStoring
+    private let sessionJobOperationsStore =
+        SynchronizedLazyValue<DictationRuntimeSessionJobOperations>()
+    private var sessionJobOperations: DictationRuntimeSessionJobOperations {
+        sessionJobOperationsStore.value {
+            DictationRuntimeSessionJobOperations(
+                store: sessionJobStore,
+                publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
+                publishDebug: { [weak self] message in self?.publishDebug(message) })
+        }
+    }
+    private let audioJournalStore: any DictationAudioJournalControlling
+    let jobMaintenanceStore: any DictationJobMaintenanceStoring
+    private let reprocessingJobStore: any DictationReprocessingJobStoring
+    private let audioJournalArtifactAccess: any AudioJournalArtifactAccessing
+    private let finalizationJobAccess: any DictationFinalizationJobAccessing
+    private let audioCaptureSessionCoordinator: AudioCaptureSessionCoordinator
+    private let audioIngestionCoordinatorStore =
+        SynchronizedLazyValue<DictationAudioIngestionCoordinator>()
+    private var audioIngestionCoordinator: DictationAudioIngestionCoordinator {
+        audioIngestionCoordinatorStore.value {
+            DictationAudioIngestionCoordinator(
+                captureCoordinator: audioCaptureSessionCoordinator,
+                audioJournalStore: audioJournalStore,
+                audioProcessingCoordinator: audioProcessingCoordinator,
+                sessionState: sessionState,
+                audioConfigurationProvider: { [weak self] in
+                    guard let self else { return AudioProcessingConfiguration() }
+                    return self.withSessionLock {
+                        self.activeAttempt?.options.audioProcessing ?? AudioProcessingConfiguration()
+                    }
+                },
+                engineProvider: { [weak self] in
+                    guard let self else { throw CancellationError() }
+                    return self.speechEngineConfigurationCoordinator.currentEngine()
+                },
+                abortHandler: { [weak self] reason, sessionID in
+                    await self?.abortSession(reason: reason, requiredActiveSession: sessionID)
+                })
+        }
+    }
+    private var speechModelArtifactLocator: SpeechModelArtifactLocator {
+        adapters.speechModelArtifactLocator
+    }
+    private let bundledWhisperRuntimeCoordinator = BundledWhisperCLIRuntimeCoordinator()
+    private let mediaPlaybackService: MediaPlaybackService
+    private let finalTranscriptAcceptancePolicy = FinalTranscriptAcceptancePolicy()
+    private let jobOperationCoordinatorStore =
+        SynchronizedLazyValue<DictationJobOperationCoordinator>()
+    var jobOperationCoordinator: DictationJobOperationCoordinator {
+        jobOperationCoordinatorStore.value {
+            DictationJobOperationCoordinator(
+                sessionLock: sessionLock,
+                sessionState: sessionState,
+                activeJobID: { [weak self] in self?.activeJobID },
+                activeReprocessJobID: { [weak self] in self?.activeReprocessJobID },
+                startReprocessing: { [weak self] request in
+                    self?.reprocessingCoordinator.start(request)
+                })
+        }
+    }
+    private let sessionCleanupGate = SessionCleanupGate()
+    private let durableJobStartCoordinatorStore =
+        SynchronizedLazyValue<DictationDurableJobStartCoordinator>()
+    private var durableJobStartCoordinator: DictationDurableJobStartCoordinator {
+        durableJobStartCoordinatorStore.value {
+            DictationDurableJobStartCoordinator(
+                operations: DictationDurableJobStartOperations(
+                    admitAndClaimStart: { [weak self] sessionID, runtimeMode, claimStartGate in
+                        guard let self else { return false }
+                        return self.withSessionLock {
+                            let session = self.sessionState.snapshot()
+                            let expectedMode: SessionMode = runtimeMode == .streaming
+                                ? .streamingInsert : .finalizeInsert
+                            guard session.acceptsStartTask(sessionID: sessionID),
+                                  session.mode == expectedMode,
+                                  !self.sessionCleanupGate.isActive,
+                                  !self.sessionState.hasAbortAdmission else { return false }
+                            return claimStartGate()
+                        }
+                    }))
+        }
+    }
+    private var activeReprocessJobID: UUID? { reprocessingCoordinator.activeJobID }
+    private var activeReprocessTask: Task<Void, Error>? { reprocessingCoordinator.activeTask }
+    private var activeJobID: UUID? { sessionJobStore.activeJobIdentity?.jobID }
+    private var activeAttemptID: UUID? { sessionJobStore.activeJobIdentity?.attemptID }
 
-    private let audioEngine = AVAudioEngine()
-    private var converter: AVAudioConverter?
-    private var audioPreprocessor = AudioPreprocessor()
-    private var runningMode: DictationMode?
-    private var runningLocale: Locale = Locale(identifier: "de_DE")
-    private var target: LockedTextTarget?
-    private var isRunning = false
-    private var isStarting = false
-    private var startTask: Task<Void, Never>?
-    private var runtimePrepared = false
-    private var latestInsertedPreview = ""
-    private var stableCommitter = StreamingCommitStabilizer(stabilityThreshold: 2)
-    private var snippetMatcher: DefaultSnippetMatcher?
-    private var loadedModelPath: URL?
-    private var loadedConfig: ASRConfig?
-    private var currentOptions: DictationStartOptions?
+    private let audioProcessingCoordinator = DictationAudioProcessingCoordinator()
+    private let sessionState = DictationSessionOwner()
+    private var activeAttempt: EffectiveDictationAttempt? {
+        sessionState.activeAttempt
+    }
+
+    private func executionContext(for sessionID: UUID) -> ActiveDictationSessionContext? {
+        sessionState.context(for: sessionID)
+    }
+
+    private let liveTextDeliveryCoordinatorStore = SynchronizedLazyValue<LiveTextDeliveryCoordinator>()
+    private var liveTextDeliveryCoordinator: LiveTextDeliveryCoordinator {
+        liveTextDeliveryCoordinatorStore.value {
+            LiveTextDeliveryCoordinator(insertionService: streamingTextInsertionService)
+        }
+    }
+    private var isRunning: Bool {
+        isRunning(state: sessionState.snapshot().state)
+    }
+    private func isRunning(state: SessionState) -> Bool {
+        state.isRunning
+    }
+    private var isStarting: Bool { isStarting(state: sessionState.snapshot().state) }
+    private func isStarting(state: SessionState) -> Bool { state.isStarting }
+    var isSessionRunning: Bool { sessionState.snapshot().isSessionRunning }
+    private var runningMode: DictationMode? {
+        runningMode(sessionState.snapshot().mode)
+    }
+    private func runningMode(_ mode: SessionMode?) -> DictationMode? {
+        switch mode {
+        case .finalizeInsert: return .finalize
+        case .streamingInsert: return .streaming
+        case nil: return nil
+        }
+    }
+    private let sessionLifecycleCoordinatorStore =
+        SynchronizedLazyValue<DictationSessionLifecycleCoordinator>()
+    private var sessionLifecycleCoordinator: DictationSessionLifecycleCoordinator {
+        sessionLifecycleCoordinatorStore.value {
+            DictationSessionLifecycleCoordinator(
+                operations: DictationSessionLifecycleOperations(
+                    cleanupIsActive: { [weak self] in self?.sessionCleanupGate.isActive ?? false },
+                    waitForCleanup: { [weak self] in await self?.sessionCleanupGate.waitUntilInactive() },
+                    stopActiveSession: { [weak self] sessionID in
+                        await self?.stop(sessionID: sessionID)
+                    },
+                    startSession: { [weak self] options in
+                        await self?.start(options: options)
+                    },
+                    publishStatus: { [weak self] status, sessionID in
+                        self?.publishStatus(status, forSessionID: sessionID)
+                    },
+                    publishDebug: { [weak self] event in self?.publishDebug(event) },
+                    waitForJournalFinish: { [weak self] in
+                        await self?.waitForJournalFinish()
+                    },
+                    admitCancellation: { [weak self] sessionID in
+                        guard let self else { return false }
+                        return self.withSessionLock {
+                            guard self.sessionState.snapshot().sessionID == sessionID,
+                                  !self.sessionCleanupGate.isActive,
+                                  !self.sessionState.hasAbortAdmission else { return false }
+                            guard self.sessionState.requestCancellation(sessionID: sessionID) == .applied else {
+                                return false
+                            }
+                            if let token = self.captureStartGate.invalidate(sessionID: sessionID) {
+                                _ = self.captureStartGate.finishIfNeverActivated(token)
+                            }
+                            return true
+                        }
+                    },
+                    waitForDurableJobStart: { [weak self] sessionID in
+                        await self?.durableJobStartCoordinator.waitForCompletion(sessionID: sessionID) ?? false
+                    },
+                    sessionIsCurrent: { [weak self] sessionID in
+                        self?.sessionState.snapshot().sessionID == sessionID
+                    },
+                    invalidateLiveInsertion: { [weak self] in self?.invalidateLiveInsertionTasks() },
+                    waitForInsertion: { [weak self] in await self?.waitForInsertionQueue() },
+                    cancelSpeech: { [weak self] sessionID in
+                        self?.audioIngestionCoordinator.invalidateStreaming(sessionID: sessionID)
+                    },
+                    markInterrupted: { [weak self] sessionID in
+                        guard let self else { throw CancellationError() }
+                        try self.updateDurableState(
+                            sessionID: sessionID,
+                            jobState: .interrupted,
+                            attemptState: .interrupted,
+                            failureMessage: nil)
+                    },
+                    stopAudioAndDrain: { [weak self] in
+                        guard let self else { throw CancellationError() }
+                        try await self.stopAudioCaptureAndDrain()
+                    },
+                    waitForCaptureStartCompletion: { [weak self] sessionID in
+                        guard let self, let token = self.withSessionLock({
+                            self.captureStartGate.token(sessionID: sessionID)
+                        }) else { return }
+                        await self.captureStartGate.waitForCompletion(token)
+                    },
+                    flushAudioJournal: { [weak self] in
+                        guard let self else { throw CancellationError() }
+                        try self.flushAudioJournalBuffer()
+                    },
+                    cleanupSession: { [weak self] sessionID in
+                        await self?.cleanupSession(sessionID: sessionID) ?? false
+                    },
+                    finishJournal: { [weak self] sessionID in
+                        self?.finishJournalAndClearSession(sessionID: sessionID)
+                    },
+                    publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) }),
+                commandState: sessionState)
+        }
+    }
+    private let sessionAbortCoordinatorStore =
+        SynchronizedLazyValue<DictationSessionAbortCoordinator>()
+    private var sessionAbortCoordinator: DictationSessionAbortCoordinator {
+        sessionAbortCoordinatorStore.value {
+            DictationSessionAbortCoordinator(operations: DictationSessionAbortOperations(
+                admitAbort: { [weak self] requiredActiveSession, condition in
+                    guard let self else { return nil }
+                    return self.withSessionLock { () -> SessionAbortAdmissionToken? in
+                        guard !self.sessionState.hasAbortAdmission,
+                              !self.sessionCleanupGate.isActive else {
+                            return nil
+                        }
+                        let session = self.sessionState.snapshot()
+                        if let requiredActiveSession {
+                            guard session.sessionID == requiredActiveSession else { return nil }
+                        }
+                        guard self.isStarting(state: session.state) || self.isRunning(state: session.state)
+                            || self.activeJobID != nil || self.activeAttemptID != nil
+                            || self.audioJournalStore.hasActiveJobOrJournal,
+                              let sessionID = session.sessionID else { return nil }
+                        guard let admission = self.sessionState.reserveAbort(
+                            sessionID: sessionID,
+                            condition: condition) else { return nil }
+                        if let token = self.captureStartGate.invalidate(sessionID: sessionID) {
+                            _ = self.captureStartGate.finishIfNeverActivated(token)
+                        }
+                        return admission
+                    }
+                },
+                abortStillOwnsSession: { [weak self] admission in
+                    guard let self else { return false }
+                    return self.withSessionLock {
+                        self.sessionState.abortAdmissionIsCurrent(admission)
+                            && !self.sessionCleanupGate.isActive
+                    }
+                },
+                clearAbortAdmission: { [weak self] admission in
+                    guard let self else { return }
+                    _ = self.withSessionLock {
+                        self.sessionState.releaseAbortAdmission(admission)
+                    }
+                },
+                invalidateLiveInsertion: { [weak self] in
+                    self?.invalidateLiveInsertionTasks()
+                },
+                waitForInsertion: { [weak self] in
+                    await self?.waitForInsertionQueue()
+                },
+                currentSoundFeedback: { [weak self] in
+                    guard let self else { return nil }
+                    return self.withSessionLock { self.activeAttempt?.options.soundFeedback }
+                },
+                markFailed: { [weak self] sessionID, reason in
+                    guard let self else { return }
+                    _ = self.withSessionLock {
+                        self.sessionState.fail(sessionID: sessionID, reason: reason)
+                    }
+                },
+                persistFailed: { [weak self] sessionID, reason in
+                    guard let self else { throw CancellationError() }
+                    try self.updateDurableState(
+                        sessionID: sessionID,
+                        jobState: .failed,
+                        attemptState: .failed,
+                        failureMessage: reason)
+                },
+                cancelSpeech: { [weak self] sessionID in
+                    self?.audioIngestionCoordinator.invalidateStreaming(sessionID: sessionID)
+                },
+                publishErrorStatus: { [weak self] sessionID in
+                    self?.publishStatus(.error, forSessionID: sessionID)
+                },
+                cleanupSession: { [weak self] sessionID in
+                    await self?.cleanupSession(sessionID: sessionID) ?? false
+                },
+                finishJournal: { [weak self] sessionID in
+                    self?.finishJournalAndClearSession(sessionID: sessionID)
+                },
+                publishDiagnostic: { [weak self] message in
+                    self?.publishDiagnostic(message)
+                },
+                playFailureSound: { [weak self] settings in
+                    self?.playSoundFeedback(.failed, settings: settings)
+                }))
+        }
+    }
+    private var runtimePrepared: Bool {
+        speechEngineConfigurationCoordinator.snapshot().loadedModelPath != nil
+    }
+    private let liveTranscriptUpdateCoordinator = LiveTranscriptUpdateCoordinator()
+    private let liveInsertionLifecycleCoordinatorStore =
+        SynchronizedLazyValue<DictationLiveInsertionLifecycleCoordinator>()
+    private var liveInsertionLifecycleCoordinator: DictationLiveInsertionLifecycleCoordinator {
+        liveInsertionLifecycleCoordinatorStore.value {
+            DictationLiveInsertionLifecycleCoordinator(
+                sessionLock: sessionLock,
+                sessionState: sessionState,
+                liveTextDeliveryCoordinator: liveTextDeliveryCoordinator,
+                transcriptUpdates: liveTranscriptUpdateCoordinator)
+        }
+    }
+    private let dictationLiveTranscriptCoordinatorStore =
+        SynchronizedLazyValue<DictationLiveTranscriptCoordinator>()
+    private var dictationLiveTranscriptCoordinator: DictationLiveTranscriptCoordinator {
+        dictationLiveTranscriptCoordinatorStore.value {
+            DictationLiveTranscriptCoordinator(
+                sessionLock: sessionLock,
+                sessionState: sessionState,
+                insertionQueue: insertionQueue,
+                transcriptUpdates: liveTranscriptUpdateCoordinator,
+                operations: DictationLiveTranscriptOperations(
+                    speechActivityDetected: { [weak self] in
+                        self?.audioProcessingCoordinator.activitySnapshot().isSpeechDetected ?? false
+                    },
+                    hasLockedTarget: { [weak self] in
+                        self?.liveTextDeliveryCoordinator.state.target != nil
+                    },
+                    currentGeneration: { [weak self] in
+                        self?.liveInsertionLifecycleCoordinator.currentGeneration ?? 0
+                    },
+                    makeRequest: { [weak self] transcriptUpdates, partial, sessionID, generation in
+                        guard let self,
+                              let context = self.executionContext(for: sessionID) else { return nil }
+                        return transcriptUpdates.makeRequest(
+                            from: partial,
+                            generation: generation,
+                            locale: context.locale,
+                            applySnippets: { text, locale in
+                                context.snippetMatcher.applyToFinal(text, locale: locale)
+                            },
+                            applyStableCommit: { stable in
+                                self.sessionState.commitStableTranscript(
+                                    sessionID: sessionID,
+                                    committedPrefix: stable.committedPrefix,
+                                    tail: stable.tail) == .applied
+                            })
+                    },
+                    submitRequest: { [weak self] request in
+                        guard let self else { return }
+                        await self.liveCoordinator().submit(request)
+                    }))
+        }
+    }
+    private let dictationLivePatchDeliveryCoordinatorStore =
+        SynchronizedLazyValue<DictationLivePatchDeliveryCoordinator>()
+    private var dictationLivePatchDeliveryCoordinator: DictationLivePatchDeliveryCoordinator {
+        dictationLivePatchDeliveryCoordinatorStore.value {
+            DictationLivePatchDeliveryCoordinator(
+                insertionQueue: insertionQueue,
+                operations: DictationLivePatchDeliveryOperations(
+                    currentAdmissionSnapshot: { [weak self] in
+                        guard let self else { return nil }
+                        return self.withSessionLock {
+                            let session = self.sessionState.snapshot()
+                            return DictationLivePatchAdmissionSnapshot(
+                                generation: self.liveInsertionLifecycleCoordinator.currentGeneration,
+                                transcriptVersion: self.liveTranscriptUpdateCoordinator.currentVersion,
+                                isRunning: self.isRunning(state: session.state),
+                                isStreaming: self.runningMode(session.mode) == .streaming)
+                        }
+                    },
+                    insertPatch: { [weak self] patch in
+                        self?.insertLivePatch(patch)
+                    }))
+        }
+    }
+    private let textProcessor = DictationTextProcessor()
+    private let finalTextPipeline = FinalTextPipeline()
+    private let reprocessingCoordinatorStore = SynchronizedLazyValue<DictationReprocessingCoordinator>()
+    private var reprocessingCoordinator: DictationReprocessingCoordinator {
+        reprocessingCoordinatorStore.value {
+            DictationReprocessingCoordinator(
+                jobStore: reprocessingJobStore,
+                audioArtifacts: audioJournalArtifactAccess,
+                speechModelArtifactLocator: speechModelArtifactLocator,
+                finalTextProcessing: finalTextPipeline,
+                aiServiceProvider: { [weak self] in
+                    guard let self else { throw DictationRuntimeError.invalidAudioPipeline }
+                    return self.aiProcessingServiceSessionStore.configured()
+                },
+                publishFinalTranscript: { [weak self] event in
+                    self?.publishFinalTranscript(event)
+                },
+                publishDiagnostic: { [weak self] message in
+                    self?.publishDiagnostic(message)
+                },
+                publishProcessingOutcome: { [weak self] outcome in
+                    self?.processingOutcomeReporter.report(outcome, stage: .final)
+                },
+                injectedOperation: reprocessingOperation,
+                audioTranscriptionOperation: nil)
+        }
+    }
+    private let finalizeAudioCoordinatorStore = SynchronizedLazyValue<FinalizeAudioCoordinator>()
+    private var finalizeAudioCoordinator: FinalizeAudioCoordinator {
+        finalizeAudioCoordinatorStore.value {
+            FinalizeAudioCoordinator(
+                jobStore: finalizationJobAccess,
+                audioArtifacts: audioJournalArtifactAccess,
+                sessionEngineProvider: { [weak self] sessionID in
+                    guard let self else { throw CancellationError() }
+                    return try self.audioIngestionCoordinator.engine(for: sessionID)
+                },
+                transcriptionService: JournalFinalTranscriptionService(),
+                asrConfigurationProvider: { [weak self] in
+                    guard let self else { return nil }
+                    return self.withSessionLock { self.activeAttempt?.speechConfiguration.asrConfiguration }
+                },
+                languageFallbackProvider: { [weak self] in
+                    guard let self else { return "auto" }
+                    return self.withSessionLock { self.activeAttempt?.options.language.rawValue ?? "auto" }
+                },
+                sessionValidator: { [weak self] sessionID in
+                    guard let self else { throw CancellationError() }
+                    try self.ensureSessionActive(sessionID)
+                },
+                diagnosticPublisher: { [weak self] message in
+                    self?.publishDiagnostic(message)
+                })
+        }
+    }
+    private let finalTextUseCaseStore = SynchronizedLazyValue<DictationFinalTextUseCase>()
+    private var finalTextUseCase: DictationFinalTextUseCase {
+        finalTextUseCaseStore.value {
+            DictationFinalTextUseCase(
+                session: DictationFinalizationSessionAdapter(sessionState: sessionState),
+                textPipeline: finalTextPipeline)
+        }
+    }
+    private let sessionStartCoordinatorStore = SynchronizedLazyValue<DictationSessionStartCoordinator>()
+    private var sessionStartCoordinator: DictationSessionStartCoordinator {
+        sessionStartCoordinatorStore.value {
+            DictationSessionStartCoordinator(
+                operations: DictationSessionStartOperations(
+                    beginDurableJob: { [weak self] attempt in
+                        guard let self else { throw CancellationError() }
+                        try self.beginDurableJob(attempt: attempt)
+                    },
+                    ensureStartTaskActive: { [weak self] sessionID in
+                        guard let self else { throw CancellationError() }
+                        try self.ensureStartTaskActive(sessionID: sessionID)
+                    },
+                    prepareStreamingTranscription: { [weak self] sessionID in
+                        guard let self else { throw CancellationError() }
+                        try self.audioIngestionCoordinator.prepareStreaming(sessionID: sessionID)
+                    },
+                    prepareAudioCapture: { [weak self] in
+                        guard let self else { return }
+                        await self.waitForProcessingQueue()
+                        self.audioJournalStore.clearAudioJournalBuffer()
+                    },
+                    mutePlayback: { [weak self] in
+                        self?.mediaPlaybackService.pausePlaybackForActivePlayers(
+                            publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
+                    },
+                    startAudioCapture: { [weak self] sessionID in
+                        guard let self else { throw CancellationError() }
+                        try self.startAudioCapture(sessionID: sessionID)
+                    }))
+        }
+    }
+    private let sessionCleanupCoordinatorStore = SynchronizedLazyValue<DictationSessionCleanupCoordinator>()
+    private var sessionCleanupCoordinator: DictationSessionCleanupCoordinator {
+        sessionCleanupCoordinatorStore.value {
+            DictationSessionCleanupCoordinator(
+                operations: DictationSessionCleanupOperations(
+                    claimCleanup: { [weak self] sessionID in
+                        guard let self else { return false }
+                        return self.withSessionLock {
+                            guard self.sessionState.snapshot().sessionID == sessionID,
+                                  self.sessionCleanupGate.claim(sessionID: sessionID) else { return false }
+                            self.invalidateASRCallbacks()
+                            self.eventPublisher.markSessionTerminal(sessionID: sessionID)
+                            return true
+                        }
+                    },
+                    publishDebug: { [weak self] message in self?.publishDebug(message) },
+                    stopAudioCapture: { [weak self] in
+                        guard let self else { throw CancellationError() }
+                        try await self.stopAudioCaptureAndDrain()
+                    },
+                    waitForProcessingQueue: { [weak self] in await self?.waitForProcessingQueue() },
+                    registerJournalFinish: { [weak self] sessionID in
+                        guard let self else { return }
+                        _ = self.sessionCleanupGate.registerJournalFinish(sessionID: sessionID) {
+                            self.finishJournalAndClearSession(sessionID: sessionID)
+                        }
+                    },
+                    resetSessionState: { [weak self] sessionID in
+                        guard let self else { return nil }
+                        return self.withSessionLock {
+                            guard self.sessionState.reset(sessionID: sessionID) else { return nil }
+                            self.liveTextDeliveryCoordinator.reset()
+                            let generation = self.liveInsertionLifecycleCoordinator
+                                .invalidateTranscriptUpdates()
+                            self.audioProcessingCoordinator.reset()
+                            return generation
+                        }
+                    },
+                    endAIProcessingSession: { [weak self] sessionID in
+                        _ = self?.aiProcessingServiceSessionStore.endSession(id: sessionID)
+                    },
+                    resetLiveAIResilience: { [weak self] in self?.liveAIResilienceCoordinator.reset() },
+                    cancelStartTask: { [weak self] sessionID in
+                        guard let self else { return }
+                        Task { _ = await self.sessionLifecycleCoordinator.cancelStartTask(for: sessionID) }
+                    },
+                    cancelPendingStreamingInsertion: { [weak self] in
+                        self?.pendingTargetRetryCoordinator.cancel()
+                    },
+                    invalidateLiveInsertion: { [weak self] generation in
+                        self?.notifyLiveCoordinatorOfInvalidation(before: generation)
+                    },
+                    cancelStreamingAndWait: { [weak self] sessionID in
+                        await self?.audioIngestionCoordinator.cancelStreaming(sessionID: sessionID)
+                    },
+                    resumePausedPlayback: { [weak self] in
+                        guard let self else { return }
+                        self.mediaPlaybackService.resumePlaybackPausedByCortexa(
+                            publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) })
+                    },
+                    resetTranscriptStabilizer: { [weak self] in
+                        self?.liveInsertionLifecycleCoordinator.resetTranscriptStabilizer()
+                    },
+                    publishSessionActivity: { [weak self] active in self?.publishSessionActivity(active) },
+                    scheduleRuntimeUnload: { [weak self] in self?.scheduleRuntimeUnloadIfNeeded() },
+                    releaseCleanup: { [weak self] sessionID in
+                        _ = self?.sessionCleanupGate.release(sessionID: sessionID)
+                    },
+                    publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) }))
+        }
+    }
+    private var sessionStartTaskOperations: DictationSessionStartTaskOperations {
+        DictationSessionStartTaskOperations(
+            sessionAcceptsStartTask: { [weak self] sessionID in
+                self?.sessionState.acceptsStartTask(sessionID: sessionID) ?? false
+            },
+            waitForJournalFinish: { [weak self] in await self?.waitForJournalFinish() },
+            requestMicrophonePermission: { [weak self] in
+                await self?.requestMicrophonePermission() ?? false
+            },
+            finishPermissionInteraction: { [weak self] in self?.publishPermissionInteractionFinished() },
+            publishDebug: { [weak self] message in self?.publishDebug(message) },
+            publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
+            applyMicrophonePermissionDenied: { [weak self] sessionID in
+                self?.sessionState.updatePermission(sessionID: sessionID, granted: false) == .applied
+            },
+            publishMicrophonePermissionDeniedStatus: { [weak self] sessionID in
+                self?.publishStatus(.error, forSessionID: sessionID)
+            },
+            requestAccessibilityPermission: { [weak self] requiresDirectInsertion in
+                self?.prepareAccessibilityPermission(
+                    requiresDirectInsertion: requiresDirectInsertion) ?? false
+            },
+            prepareSpeechSession: { [weak self] options, sessionID, accessibilityGranted in
+                guard let self else { throw CancellationError() }
+                return try await self.speechSessionPreparationCoordinator.prepare(
+                    options: options,
+                    sessionID: sessionID,
+                    accessibilityGranted: accessibilityGranted)
+            },
+            prepareTextTarget: { [weak self] sessionID, options, accessibilityGranted in
+                guard let self else { throw CancellationError() }
+                try self.prepareTextTarget(
+                    sessionID: sessionID,
+                    options: options,
+                    accessibilityGranted: accessibilityGranted)
+            },
+            prepareRuntimeSession: { [weak self] attempt in
+                guard let self else { throw CancellationError() }
+                try self.prepareRuntimeSession(attempt: attempt)
+            },
+            markRecordingStarted: { [weak self] sessionID in
+                self?.markRecordingStarted(sessionID: sessionID) ?? false
+            },
+            publishRecordingStarted: { [weak self] attempt in
+                self?.publishRecordingStarted(attempt: attempt)
+            },
+            finishJournal: { [weak self] sessionID in
+                self?.finishJournalAndClearSession(sessionID: sessionID)
+            },
+            finishCaptureStart: { [weak self] sessionID in
+                guard let self else { return }
+                self.withSessionLock { self.captureStartGate.finishStartTask(sessionID: sessionID) }
+            },
+            sessionIsCurrent: { [weak self] sessionID in
+                self?.sessionState.snapshot().sessionID == sessionID
+            },
+            stopAudioCapture: { [weak self] in
+                guard let self else { throw CancellationError() }
+                try await self.stopAudioCaptureAndDrain()
+            },
+            markInterrupted: { [weak self] sessionID in
+                guard let self else { throw CancellationError() }
+                try self.updateDurableState(
+                    sessionID: sessionID,
+                    jobState: .interrupted,
+                    attemptState: .interrupted,
+                    failureMessage: nil)
+            },
+            cleanupSession: { [weak self] sessionID in
+                await self?.cleanupSession(sessionID: sessionID) ?? false
+            },
+            abortStart: { [weak self] sessionID, reason in
+                await self?.abortSession(reason: reason, requiredActiveSession: sessionID)
+            })
+    }
+    private let speechSessionPreparationCoordinatorStore =
+        SynchronizedLazyValue<DictationSpeechSessionPreparationCoordinator>()
+    private var speechSessionPreparationCoordinator: DictationSpeechSessionPreparationCoordinator {
+        speechSessionPreparationCoordinatorStore.value {
+            DictationSpeechSessionPreparationCoordinator(
+                configurationResolver: speechRuntimeConfigurationResolver,
+                operations: DictationSpeechSessionPreparationOperations(
+                    resolveModel: { [weak self] options, sessionID in
+                        guard let self else { throw CancellationError() }
+                        return try await self.speechEngineConfigurationCoordinator.resolveModel(
+                            for: options,
+                            sessionID: sessionID)
+                    },
+                    ensureStartTaskActive: { [weak self] sessionID in
+                        guard let self else { throw CancellationError() }
+                        try self.ensureStartTaskActive(sessionID: sessionID)
+                    },
+                    acceptResolvedMode: { [weak self] sessionID, runtimeMode in
+                        guard let self else { throw CancellationError() }
+                        let mode: SessionMode = runtimeMode == .streaming
+                            ? .streamingInsert : .finalizeInsert
+                        guard self.sessionState.resolveMode(sessionID: sessionID, mode: mode) == .applied
+                        else {
+                            throw CancellationError()
+                        }
+                    },
+                    configureEngine: { [weak self] model, runtimeMode, sessionID in
+                        guard let self else { throw CancellationError() }
+                        return try await self.configureEngine(
+                            resolvedModel: model,
+                            runtimeMode: runtimeMode,
+                            sessionID: sessionID)
+                    },
+                    makeAttempt: { [weak self] runtimeMode, sessionID, configuration in
+                        guard let self else { throw CancellationError() }
+                        return try self.makeEffectiveAttempt(
+                            runtimeMode: runtimeMode,
+                            sessionID: sessionID,
+                            speechConfiguration: configuration)
+                    }))
+        }
+    }
+    private let sessionFinalizationCoordinatorStore =
+        SynchronizedLazyValue<DictationSessionFinalizationCoordinator>()
+    private var sessionFinalizationCoordinator: DictationSessionFinalizationCoordinator {
+        sessionFinalizationCoordinatorStore.value {
+            DictationSessionFinalizationCoordinator(
+                operations: DictationSessionFinalizationOperations(
+                    drainAudioCapture: { [weak self] in
+                        guard let self else { throw CancellationError() }
+                        try await self.stopAudioCaptureAndDrain()
+                    },
+                    finalizeAudio: { [weak self] sessionID in
+                        guard let self else { throw CancellationError() }
+                        return try await self.finalizeAudioCoordinator.finalize(sessionID: sessionID)
+                    },
+                    waitForLiveInsertion: { [weak self] in
+                        guard let self else { return }
+                        await self.waitForInsertionQueue()
+                        await self.waitForLiveInsertionTasks()
+                    },
+                    ensureSessionActive: { [weak self] sessionID in
+                        guard let self else { throw CancellationError() }
+                        try self.ensureSessionActive(sessionID)
+                    },
+                    makeFinalTextRequest: { [weak self] sessionID in
+                        guard let self else { throw CancellationError() }
+                        return try self.withSessionLock { () throws -> DictationFinalTextRequest in
+                            guard let context = self.executionContext(for: sessionID),
+                                  let service = self.aiProcessingServiceSessionStore.service(forSessionID: sessionID) else {
+                                throw DictationRuntimeError.invalidAudioPipeline
+                            }
+                            let options = context.attempt.options
+                            return DictationFinalTextRequest(
+                                fallbackLocale: context.locale,
+                                snippetMatcher: context.snippetMatcher,
+                                aiService: service,
+                                configuration: options.aiProcessing,
+                                context: options.finalContextText,
+                                dictionaryTerms: options.dictionaryTerms,
+                                aiDisabledReason: "Final AI processing is skipped while live insertion is active.")
+                        }
+                    },
+                    processFinalText: { [weak self] sessionID, transcript, request in
+                        guard let self else { throw CancellationError() }
+                        return try await self.finalTextUseCase.process(
+                            sessionID: sessionID,
+                            transcript: transcript.text,
+                            languageCode: transcript.languageCode,
+                            request: request)
+                    }))
+        }
+    }
+    private let sessionStopCoordinatorStore = SynchronizedLazyValue<DictationSessionStopCoordinator>()
+    private var sessionStopCoordinator: DictationSessionStopCoordinator {
+        sessionStopCoordinatorStore.value {
+            DictationSessionStopCoordinator(
+                operations: DictationSessionStopOperations(
+                    admitStop: { [weak self] sessionID in
+                        guard let self else { return false }
+                        return self.withSessionLock {
+                            self.sessionState.requestStop(sessionID: sessionID) == .applied
+                        }
+                    },
+                    publishStopBegin: { [weak self] in
+                        self?.publishDebug("dictation.stop.begin")
+                    },
+                    finalize: { [weak self] sessionID in
+                        guard let self else { throw CancellationError() }
+                        return try await self.sessionFinalizationCoordinator.finalize(sessionID: sessionID)
+                    },
+                    ensureSessionActive: { [weak self] sessionID in
+                        guard let self else { throw CancellationError() }
+                        try self.ensureSessionActive(sessionID)
+                    },
+                    isSessionCurrent: { [weak self] sessionID in
+                        guard let self else { return false }
+                        return self.withSessionLock {
+                            self.sessionState.snapshot().sessionID == sessionID
+                        }
+                    },
+                    shouldDiscardTranscript: { [weak self] text in
+                        self?.shouldDiscardTranscript(text) ?? false
+                    },
+                    discardDurableJob: { [weak self] sessionID in
+                        guard let self else { throw CancellationError() }
+                        try self.discardDurableJob(sessionID: sessionID)
+                    },
+                    persistFinalResult: { [weak self] text, sessionID in
+                        guard let self else { throw CancellationError() }
+                        return try self.persistFinalResult(text, sessionID: sessionID)
+                    },
+                    finalizeDeliveryStatus: { [weak self] revisionID, status, failureDetail in
+                        guard let self else { throw CancellationError() }
+                        try self.sessionJobOperations.finalizeDeliveryStatus(
+                            revisionID: revisionID,
+                            status: status,
+                            failureDetail: failureDetail)
+                    },
+                    deliverFinalText: { [weak self] text in
+                        await self?.deliverFinalText(text) ?? .failed("Diktat-Runtime ist nicht mehr verfügbar.")
+                    },
+                    finishSessionDelivery: { [weak self] outcome, sessionID in
+                        self?.finishSessionDelivery(outcome, sessionID: sessionID)
+                    },
+                    publishTranscript: { [weak self] text in self?.publishTranscript(text) },
+                    publishStatusIdle: { [weak self] sessionID in self?.publishStatus(.idle, forSessionID: sessionID) },
+                    publishDiagnostic: { [weak self] message in self?.publishDiagnostic(message) },
+                    currentSoundFeedback: { [weak self] sessionID in
+                        guard let self else { return nil }
+                        return self.withSessionLock {
+                            guard self.sessionState.snapshot().sessionID == sessionID else { return nil }
+                            return self.activeAttempt?.options.soundFeedback
+                        }
+                    },
+                    playStoppedSound: { [weak self] settings in
+                        self?.playSoundFeedback(.stopped, settings: settings)
+                    },
+                    emitProcessingDiagnostic: { [weak self] outcome in
+                        self?.processingOutcomeReporter.report(outcome, stage: .final)
+                    },
+                    finalEventMode: { [weak self] sessionID in
+                        guard let self else { return .finalize }
+                        return self.withSessionLock {
+                            guard self.sessionState.snapshot().sessionID == sessionID else {
+                                return .finalize
+                            }
+                            return self.activeAttempt?.runtimeMode ?? .finalize
+                        }
+                    },
+                    publishFinalTranscript: { [weak self] event in self?.publishFinalTranscript(event) },
+                    publishDebug: { [weak self] message in self?.publishDebug(message) },
+                    beginStopFailureRecovery: { [weak self] sessionID, reason in
+                        guard let self else { return false }
+                        return self.withSessionLock {
+                            self.sessionState.beginStopFailureRecovery(
+                                sessionID: sessionID,
+                                reason: reason) == .applied
+                        }
+                    },
+                    persistInterrupted: { [weak self] sessionID in
+                        guard let self else { throw CancellationError() }
+                        try self.updateDurableState(
+                            sessionID: sessionID,
+                            jobState: .interrupted,
+                            attemptState: .interrupted,
+                            failureMessage: nil)
+                    },
+                    persistFailure: { [weak self] sessionID, reason in
+                        guard let self else { throw CancellationError() }
+                        try self.updateDurableState(
+                            sessionID: sessionID,
+                            jobState: .failed,
+                            attemptState: .failed,
+                            failureMessage: reason)
+                    },
+                    recoveryCandidate: { [weak self] sessionID in
+                        guard let self else { return nil }
+                        return self.withSessionLock {
+                            let session = self.sessionState.snapshot()
+                            guard session.sessionID == sessionID else { return nil }
+                            return DictationStopRecoveryCandidate(
+                                mode: self.runningMode(session.mode),
+                                text: self.liveTextDeliveryCoordinator.state.latestPreview,
+                                languageCode: self.activeAttempt?.options.language.rawValue ?? "auto")
+                        }
+                    },
+                    cleanupSession: { [weak self] sessionID in
+                        _ = await self?.cleanupSession(sessionID: sessionID)
+                    },
+                    finishJournal: { [weak self] sessionID in
+                        self?.finishJournalAndClearSession(sessionID: sessionID)
+                    },
+                    abortSession: { [weak self] reason, sessionID in
+                        guard let sessionID else { return }
+                        await self?.sessionAbortCoordinator.abortAfterStopFailure(
+                            reason: reason,
+                            sessionID: sessionID)
+                    }))
+        }
+    }
     private var voiceModelActiveDuration: VoiceModelActiveDuration = .oneMinute
-    private var waitingForInsertionTarget = false
-    private var pendingStreamingInsertionTask: Task<Void, Never>?
-    private var runtimeUnloadTask: Task<Void, Never>?
-    private var speechActivityDetected = false
-    private var speechChunkStreak = 0
-    private var maxObservedRMS: Float = 0
-    private var maxObservedPeak: Float = 0
-    private var lastRecoverableInsertDiagnosticAt: Date?
-    private var liveAIProcessingCooldownUntil: Date?
-    private var lastLiveAIFailureDiagnosticAt: Date?
-    private var lastLiveAIFailureMessage: String?
-    private var accessibilityPermissionGranted = false
-    private var pausedMediaAppIdentifiers: Set<String> = []
-    private let pendingInsertionTimeoutNanoseconds: UInt64 = 5_000_000_000
-    private let pendingInsertionPollNanoseconds: UInt64 = 150_000_000
-    private let speechRMSActivationThreshold: Float = 0.008
-    private let speechRMSReleaseThreshold: Float = 0.004
-    private let speechPeakActivationThreshold: Float = 0.028
-    private let speechPeakReleaseThreshold: Float = 0.014
-    private let speechActivationChunkCount = 2
+    private let pendingTargetRetryCoordinatorStore =
+        SynchronizedLazyValue<DictationPendingTargetRetryCoordinator>()
+    private var pendingTargetRetryCoordinator: DictationPendingTargetRetryCoordinator {
+        pendingTargetRetryCoordinatorStore.value {
+            DictationPendingTargetRetryCoordinator(
+                insertionQueue: insertionQueue,
+                liveTextDeliveryCoordinator: liveTextDeliveryCoordinator,
+                pollNanoseconds: DictationTextDeliveryAdapter.pendingInsertionPollNanoseconds,
+                operations: DictationPendingTargetRetryOperations(
+                    currentWaitingStreamingSessionID: { [weak self] in
+                        self?.liveInsertionLifecycleCoordinator.currentWaitingStreamingSessionID()
+                    },
+                    isWaitingStreamingSessionCurrent: { [weak self] sessionID in
+                        self?.liveInsertionLifecycleCoordinator
+                            .isWaitingStreamingSessionCurrent(sessionID) ?? false
+                    },
+                    makeLiveTextDeliveryOperations: { [weak self] in
+                        self?.makeLiveTextDeliveryOperations()
+                    }))
+        }
+    }
+    private let liveAIResilienceCoordinator = LiveAIResilienceCoordinator()
+    private let processingOutcomeReporterStore =
+        SynchronizedLazyValue<DictationProcessingOutcomeReporter>()
+    private var processingOutcomeReporter: DictationProcessingOutcomeReporter {
+        processingOutcomeReporterStore.value {
+            DictationProcessingOutcomeReporter(
+                liveAIResilienceCoordinator: liveAIResilienceCoordinator,
+                now: { Date() },
+                publishDiagnostic: { [weak self] message in
+                    self?.publishDiagnostic(message)
+                })
+        }
+    }
+    private let liveTextProcessingUseCaseStore = SynchronizedLazyValue<DictationLiveTextUseCase>()
+    private var liveTextProcessingUseCase: DictationLiveTextUseCase {
+        liveTextProcessingUseCaseStore.value {
+            DictationLiveTextUseCase(
+                pipeline: LiveTextPipeline(),
+                resilienceCoordinator: liveAIResilienceCoordinator,
+                now: { Date() },
+                isGenerationCurrent: { [weak self] generation in
+                    self?.liveInsertionLifecycleCoordinator.isGenerationCurrent(generation) ?? false
+                },
+                inputProvider: { [weak self] generation in
+                    guard let self else { return nil }
+                    return self.withSessionLock {
+                        guard self.liveInsertionLifecycleCoordinator.currentGeneration == generation,
+                              let sessionID = self.sessionState.snapshot().sessionID,
+                              let context = self.executionContext(for: sessionID),
+                              let service = self.aiProcessingServiceSessionStore.service(forSessionID: sessionID)
+                        else {
+                            return nil
+                        }
+                        return LiveTextProcessingInput(
+                            locale: context.locale,
+                            aiService: service,
+                            configuration: context.attempt.options.aiProcessing,
+                            context: context.attempt.options.liveContextText,
+                            dictionaryTerms: context.attempt.options.dictionaryTerms)
+                    }
+                },
+                onMissingInput: { [weak self] in
+                    self?.publishDiagnostic("AI-Verarbeitungssnapshot für die aktive Session fehlt.")
+                },
+                onOutcome: { [weak self] outcome in
+                    self?.processingOutcomeReporter.report(outcome, stage: .live)
+                })
+        }
+    }
+    private let liveInsertionCoordinatorStore = SynchronizedLazyValue<LiveInsertionCoordinator>()
+    private var liveInsertionCoordinator: LiveInsertionCoordinator {
+        liveInsertionCoordinatorStore.value {
+            LiveInsertionCoordinator(
+                process: { [weak self] request in
+                    guard let self else {
+                        return LiveInsertionResult(
+                            generation: request.generation,
+                            sequence: request.sequence,
+                            text: request.text)
+                    }
+                    let result = await self.liveTextProcessingUseCase.process(request)
+                    return LiveInsertionResult(
+                        generation: result.generation,
+                        sequence: result.sequence,
+                        text: result.text)
+                },
+                deliver: { [weak self] result in
+                    guard let self,
+                          self.liveInsertionLifecycleCoordinator.isGenerationCurrent(result.generation)
+                    else { return }
+                    await self.enqueueLivePatchInsertion(result)
+                })
+        }
+    }
+    private let reprocessingOperation: (@Sendable (UUID) async throws -> Void)?
+    private let microphonePermissionOperation: (@Sendable () async -> Bool)?
+
+    convenience init(
+        storageRootDirectory: URL? = nil,
+        reprocessingOperation: (@Sendable (UUID) async throws -> Void)? = nil,
+        microphonePermissionOperation: (@Sendable () async -> Bool)? = nil
+    ) {
+        self.init(
+            storageRootDirectory: storageRootDirectory,
+            reprocessingOperation: reprocessingOperation,
+            microphonePermissionOperation: microphonePermissionOperation,
+            adapters: .live())
+    }
+
+    convenience init(
+        storageRootDirectory: URL?,
+        reprocessingOperation: (@Sendable (UUID) async throws -> Void)?,
+        microphonePermissionOperation: (@Sendable () async -> Bool)?,
+        adapters: DictationRuntimeAdapters
+    ) {
+        let infrastructure = DictationRuntimeFactory.makeInfrastructure(
+            storageRootDirectory: storageRootDirectory)
+        self.init(
+            audioProcessingQueue: infrastructure.audioProcessingQueue,
+            sessionJobStore: infrastructure.durableJobCoordinator,
+            audioJournalStore: infrastructure.durableJobCoordinator,
+            jobMaintenanceStore: infrastructure.maintenanceStore,
+            reprocessingJobStore: infrastructure.durableJobCoordinator,
+            audioJournalArtifactAccess: infrastructure.audioJournalArtifactStore,
+            finalizationJobAccess: infrastructure.durableJobCoordinator,
+            reprocessingOperation: reprocessingOperation,
+            microphonePermissionOperation: microphonePermissionOperation,
+            adapters: adapters)
+    }
+
+    init(
+        audioProcessingQueue: AudioProcessingQueue,
+        sessionJobStore: any DictationSessionJobStoring,
+        audioJournalStore: any DictationAudioJournalControlling,
+        jobMaintenanceStore: any DictationJobMaintenanceStoring,
+        reprocessingJobStore: any DictationReprocessingJobStoring,
+        audioJournalArtifactAccess: any AudioJournalArtifactAccessing,
+        finalizationJobAccess: any DictationFinalizationJobAccessing,
+        reprocessingOperation: (@Sendable (UUID) async throws -> Void)?,
+        microphonePermissionOperation: (@Sendable () async -> Bool)?,
+        adapters: DictationRuntimeAdapters
+    ) {
+        self.adapters = adapters
+        self.reprocessingOperation = reprocessingOperation
+        self.microphonePermissionOperation = microphonePermissionOperation
+        self.audioProcessingQueue = audioProcessingQueue
+        self.sessionJobStore = sessionJobStore
+        self.audioJournalStore = audioJournalStore
+        self.jobMaintenanceStore = jobMaintenanceStore
+        self.reprocessingJobStore = reprocessingJobStore
+        self.audioJournalArtifactAccess = audioJournalArtifactAccess
+        self.finalizationJobAccess = finalizationJobAccess
+        self.audioCaptureSessionCoordinator = AudioCaptureSessionCoordinator(
+            capture: adapters.audioCapture,
+            processingQueue: audioProcessingQueue,
+            maximumBufferedFrames: 32_000)
+        self.mediaPlaybackService = MediaPlaybackService.forCurrentMac()
+    }
 
     private func withSessionLock<T>(_ work: () throws -> T) rethrows -> T {
         sessionLock.lock()
@@ -362,83 +1403,133 @@ final class DictationRuntime: @unchecked Sendable {
         return try work()
     }
 
-    private func publishPermissionInteractionFinished() {
-        DispatchQueue.main.async { [weak self] in
-            self?.onPermissionInteractionFinished?()
+    private func beginDurableJob(
+        attempt: EffectiveDictationAttempt
+    ) throws {
+        try durableJobStartCoordinator.begin(
+            sessionID: attempt.sessionID,
+            runtimeMode: attempt.runtimeMode
+        ) {
+            _ = try self.sessionJobOperations.begin(
+                configuration: attempt.configurationSnapshot,
+                runtimeMode: attempt.runtimeMode,
+                sessionID: attempt.sessionID,
+                onFailure: { [weak self] error, jobID, sessionID in
+                    self?.handleAudioJournalFailure(error, jobID: jobID, sessionID: sessionID)
+                })
         }
     }
 
-    func prepareRuntime() {
-        cancelRuntimeUnloadTask()
-        publishDebug("runtime.prepare.begin")
+    private func makeEffectiveAttempt(
+        runtimeMode: DictationMode,
+        sessionID: UUID,
+        speechConfiguration: SpeechEngineConfigurationResult
+    ) throws -> EffectiveDictationAttempt {
+        try EffectiveDictationAttemptResolver(
+            aiServiceProvider: { [aiProcessingServiceSessionStore] in
+                aiProcessingServiceSessionStore.service(forSessionID: $0)
+            },
+            modelRevisionProvider: { [speechModelArtifactLocator] in
+                try speechModelArtifactLocator.installedRevision(for: $0)
+            },
+            publishDiagnostic: { [weak self] in self?.publishDiagnostic($0) })
+        .resolve(
+            runtimeMode: runtimeMode,
+            sessionID: sessionID,
+            speechConfiguration: speechConfiguration
+        )
+    }
 
-        do {
-            _ = try prepareInstalledRuntime()
-        } catch {
-            publishStatus("Error")
-            publishDiagnostic("ASR init failed: \(error.localizedDescription)")
-            publishDebug("runtime.prepare.failed error=\(error.localizedDescription)")
+    private func updateDurableState(
+        sessionID: UUID,
+        jobState: DictationJobState,
+        attemptState: ProcessingAttemptState,
+        checkpointStage: String? = nil,
+        failureMessage: String?
+    ) throws {
+        try sessionJobOperations.transition(
+            sessionID: sessionID,
+            jobState: jobState,
+            attemptState: attemptState,
+            checkpointStage: checkpointStage,
+            failureMessage: failureMessage)
+    }
+
+    private func persistFinalResult(_ transcript: String, sessionID: UUID) throws -> DictationResultRevision? {
+        try sessionJobOperations.persistFinalResult(transcript, sessionID: sessionID)
+    }
+
+    func reportJobMaintenanceDiagnostic(_ message: String) {
+        publishDiagnostic(message)
+    }
+
+    @MainActor func makeReprocessingController() -> DictationReprocessingController {
+        DictationReprocessingController(
+            coordinator: reprocessingCoordinator,
+            admit: { request in
+                self.jobOperationCoordinator.startReprocessingIfAllowed(request)
+            })
+    }
+
+    private func discardDurableJob(sessionID: UUID) throws {
+        try sessionJobOperations.discardActiveJob(sessionID: sessionID)
+    }
+
+    private func handleAudioJournalFailure(
+        _ error: Error, jobID: UUID, sessionID: UUID
+    ) {
+        publishDiagnostic("Audiojournal fehlgeschlagen: \(error.localizedDescription)")
+        Task { [weak self] in
+            await self?.abortSession(
+                reason: "Audiojournal fehlgeschlagen: \(error.localizedDescription)",
+                requiredActiveSession: sessionID)
+        }
+    }
+
+    private func flushAudioJournalBuffer() throws {
+        try audioJournalStore.flushAudioJournalBuffer()
+    }
+
+    private func finishJournalAndClearSession(sessionID: UUID) {
+        audioJournalStore.finishAndClearSession(sessionID: sessionID) { [weak self] error in
+            self?.publishDiagnostic("Audiojournal konnte nicht geschlossen werden: \(error.localizedDescription)")
+        }
+    }
+
+    private func ensureStartTaskActive(sessionID: UUID) throws {
+        try Task.checkCancellation()
+        guard sessionState.acceptsStartTask(sessionID: sessionID) else {
+            throw CancellationError()
+        }
+    }
+
+    /// The hotkey cancellation path stays synchronous; app termination must await an async drain entry point.
+    private func waitForJournalFinish() async {
+        await audioJournalStore.waitForJournalFinish()
+    }
+
+    private func publishPermissionInteractionFinished() {
+        eventPublisher.publishPermissionInteractionFinished()
+    }
+
+    func prepareRuntime() {
+        publishDebug("runtime.prepare.begin")
+        let statusGeneration = eventPublisher.currentStatusGeneration()
+        Task { [weak self] in
+            guard let self else { return }
+            await self.speechRuntimePreparationCoordinator.prepareRuntime(
+                statusGeneration: statusGeneration)
         }
     }
 
     func prepareRuntimeIfModelAvailable() {
-        cancelRuntimeUnloadTask()
         publishDebug("runtime.prepare.begin")
-
-        do {
-            let runtime = try prepareInstalledRuntime()
-            guard !runtimePrepared else { return }
-            let bootstrapModel = runtime.modelsDirectoryURL.appendingPathComponent(
-                runtime.defaultModelFileName)
-            guard FileManager.default.fileExists(atPath: bootstrapModel.path) else {
-                publishDiagnostic("Standard speech model is not installed yet.")
-                publishDebug("runtime.prepare.skip model_missing=\(runtime.defaultModelFileName)")
-                return
-            }
-            let bootstrapConfig = ASRConfig(
-                languageHint: "de",
-                initialPrompt: nil,
-                translationMode: .original,
-                modelID: runtime.defaultModelFileName,
-                backend: .whisperCpp,
-                latencyProfile: .streaming,
-                threadCount: max(2, ProcessInfo.processInfo.activeProcessorCount / 2),
-                beamSize: 1,
-                chunkMilliseconds: 280
-            )
-            try whisperEngine.loadModel(at: bootstrapModel, config: bootstrapConfig)
-            loadedModelPath = bootstrapModel
-            loadedConfig = bootstrapConfig
-            runtimePrepared = true
-            publishDiagnostic("ASR runtime ready (standard model loaded).")
-            publishDebug("runtime.prepare.ready model=\(bootstrapModel.lastPathComponent)")
-            scheduleRuntimeUnloadIfNeeded()
-
-            whisperEngine.onPartial = { [weak self] partial in
-                self?.handlePartialText(partial.text)
-            }
-            (whisperEngine as? WhisperCppEngine)?.onDebugEvent = { [weak self] event in
-                self?.publishDebug(event)
-            }
-        } catch {
-            publishStatus("Error")
-            publishDiagnostic("ASR init failed: \(error.localizedDescription)")
-            publishDebug("runtime.prepare.failed error=\(error.localizedDescription)")
+        let statusGeneration = eventPublisher.currentStatusGeneration()
+        Task { [weak self] in
+            guard let self else { return }
+            await self.speechRuntimePreparationCoordinator.prepareRuntimeIfModelAvailable(
+                statusGeneration: statusGeneration)
         }
-    }
-
-    private func prepareInstalledRuntime() throws -> InstalledWhisperRuntime {
-        let runtime = try BundledWhisperRuntimeInstaller.syncRuntimeCLIOnly(
-            bundle: .main,
-            appName: "WisprLocal"
-        )
-        try BundledWhisperRuntimeInstaller.validateRuntimeCLI(
-            at: runtime.cliURL,
-            timeout: 5
-        )
-        publishDiagnostic("ASR CLI runtime ready.")
-        publishDebug("runtime.prepare.cli_synced")
-        return runtime
     }
 
     func setVoiceModelActiveDuration(_ duration: VoiceModelActiveDuration) {
@@ -452,272 +1543,123 @@ final class DictationRuntime: @unchecked Sendable {
         }
     }
 
-    func toggle(options: DictationStartOptions) {
-        let snapshot = withSessionLock {
-            (isStarting: isStarting, isRunning: isRunning)
-        }
-
-        if snapshot.isStarting {
-            startTask?.cancel()
-            cleanupSession()
-            publishStatus("Idle")
-            publishDiagnostic("Start wurde abgebrochen.")
-            return
-        }
-
-        if snapshot.isRunning {
-            Task {
-                await stop()
-            }
-            return
-        }
-
-        start(options: options)
+    func toggle(options: DictationStartOptions) async {
+        await sessionLifecycleCoordinator.toggle(options: options)
     }
 
-    func cancel() {
-        let snapshot = withSessionLock {
-            (isStarting: isStarting, isRunning: isRunning)
-        }
-
-        guard snapshot.isStarting || snapshot.isRunning else {
-            publishDiagnostic(DictationRuntimeError.notRunning.localizedDescription)
-            return
-        }
-
-        publishDebug("dictation.cancel.begin")
-        cleanupSession()
-        publishStatus("Idle")
-        publishDiagnostic("Diktat wurde abgebrochen.")
-        publishDebug("dictation.cancel.completed")
+    func cancel() async {
+        await sessionLifecycleCoordinator.cancelCurrentSession()
     }
 
-    func start(options: DictationStartOptions) {
+    func finishDictationAndPrepareForTermination() async {
+        await sessionLifecycleCoordinator.finishBeforeTermination()
+    }
+
+    func saveDictationAndPrepareForTermination() async {
+        await sessionLifecycleCoordinator.saveBeforeTermination()
+    }
+
+    private func prepareAccessibilityPermission(
+        requiresDirectInsertion: Bool
+    ) -> Bool {
+        let granted = requestAccessibilityPermission(promptIfNeeded: false)
+        publishDebug(
+            "permissions.accessibility granted=\(granted) requiresDirectInsertion=\(requiresDirectInsertion)")
+        return granted
+    }
+
+    private func prepareTextTarget(
+        sessionID: UUID,
+        options: DictationStartOptions,
+        accessibilityGranted: Bool
+    ) throws {
+        try textTargetPreparationCoordinator.prepare(
+            sessionID: sessionID,
+            options: options,
+            accessibilityGranted: accessibilityGranted)
+        liveTextDeliveryCoordinator.configureFocusRecovery(options.targetPreferences.resumeAfterFocusLoss)
+        if options.targetPreferences.policy(for: options.mode) != .startOrFirst {
+            liveTextDeliveryCoordinator.disableAutomaticTargetAcquisition()
+        }
+    }
+
+    private func bindTextTarget(_ target: LockedTextTarget?, sessionID: UUID) -> Bool {
+        sessionTargetBindingCoordinator.bind(target, sessionID: sessionID)
+    }
+
+    func bindFocusedTarget() {
+        let session = sessionState.snapshot()
+        guard let sessionID = session.sessionID, session.state.isRunning,
+              let target = try? captureFocusedTextTarget() else { return }
+        insertionQueue.enqueue { [weak self] in
+            guard let self, self.sessionState.snapshot().sessionID == sessionID,
+                  self.sessionState.snapshot().state.isRunning,
+                  let pending = self.sessionTargetBindingCoordinator.bindFirstTarget(target, sessionID: sessionID)
+            else { return }
+            self.publishDiagnostic("Textfeld für das laufende Diktat ausgewählt.")
+            if !pending.isEmpty { self.insertLivePatch(pending) }
+        }
+    }
+
+    private func clearTextTarget(sessionID: UUID) -> Bool {
+        sessionTargetBindingCoordinator.clear(sessionID: sessionID)
+    }
+
+    private func prepareRuntimeSession(attempt: EffectiveDictationAttempt) throws {
+        try sessionSetupCoordinator.prepare(attempt: attempt)
+    }
+
+    private func markRecordingStarted(sessionID: UUID) -> Bool {
+        withSessionLock {
+            guard let token = captureStartGate.token(sessionID: sessionID),
+                  captureStartGate.isValid(token),
+                  sessionState.markRecordingStarted(sessionID: sessionID) == .applied else { return false }
+            return captureStartGate.completeActivation(token) == .accepted
+        }
+    }
+
+    private func publishRecordingStarted(attempt: EffectiveDictationAttempt) {
+        publishSessionActivity(true)
+        publishStatus(.recording, forSessionID: attempt.sessionID)
+        playSoundFeedback(.started, settings: attempt.options.soundFeedback)
+        let modeText = attempt.runtimeMode == .streaming ? "Streaming Insert" : "Finalize Insert"
+        let translationText = attempt.speechConfiguration.asrConfiguration.translationMode == .toEnglish
+            ? ", translated to English" : ""
+        publishDiagnostic(
+            "Recording (\(modeText), \(attempt.options.language.displayName)\(translationText))")
+    }
+
+    func start(options: DictationStartOptions) async {
         publishDebug(
             "dictation.start.requested mode=\(options.mode == .streaming ? "streaming" : "finalize") language=\(options.language.rawValue) translation=\(options.translationOutput.rawValue) performance=\(options.performance.rawValue)"
         )
-        let startPermissionMessage = withSessionLock { () -> String? in
-            if isRunning {
-                return DictationRuntimeError.alreadyRunning.localizedDescription
-            }
-            if isStarting {
-                return "Diktat startet bereits."
-            }
-            isStarting = true
-            return nil
-        }
-
-        if let startPermissionMessage {
-            publishDiagnostic(startPermissionMessage)
-            return
-        }
-
-        let usesFluid = options.selectedVoiceModelID == "fermion.phonon2" || options.selectedVoiceModelID == "moondream.parakeet-redux"
-        if !usesFluid { prepareRuntimeIfModelAvailable() }
-        guard usesFluid || runtimePrepared else {
-            withSessionLock {
-                isStarting = false
-            }
-            publishDiagnostic("Standard speech model is not installed yet.")
-            return
-        }
-        cancelRuntimeUnloadTask()
-
-        startTask = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                self.withSessionLock {
-                    self.isStarting = false
-                    self.startTask = nil
-                }
-            }
-
-            let micGranted = await requestMicrophonePermission()
-            publishPermissionInteractionFinished()
-            self.publishDebug("permissions.microphone granted=\(micGranted)")
-            guard micGranted else {
-                publishStatus("Error")
-                publishDiagnostic(
-                    DictationRuntimeError.microphonePermissionDenied.localizedDescription)
-                return
-            }
-
-            do {
-                let requiresDirectInsertion =
-                    options.mode == .streaming
-                    || options.finalResultDeliveryMode == .insert
-                    || options.simulateKeypresses
-                let accessibilityGranted = requestAccessibilityPermission(
-                    promptIfNeeded: false)
-                publishPermissionInteractionFinished()
-                publishDebug(
-                    "permissions.accessibility granted=\(accessibilityGranted) requiresDirectInsertion=\(requiresDirectInsertion)"
-                )
-                accessibilityPermissionGranted = accessibilityGranted
-
-                let modelRequiresOfflineTranscription =
-                    options.selectedVoiceProviderID == VoiceProviderID.nvidiaParakeet.rawValue
-                let requestedMode: DictationMode = modelRequiresOfflineTranscription
-                    ? .finalize : options.mode
-                let effectiveMode: DictationMode = accessibilityGranted ? requestedMode : .finalize
-                try await configureEngine(for: options, runtimeMode: effectiveMode)
-
-                if accessibilityGranted {
-                    var lockedTarget = try? captureFocusedTextTarget()
-                    if lockedTarget == nil {
-                        lockedTarget = resolveAvailableTextTarget()
-                    }
-                    withSessionLock {
-                        self.target = lockedTarget
-                        if lockedTarget != nil {
-                            self.waitingForInsertionTarget = false
-                        } else {
-                            self.waitingForInsertionTarget = true
-                        }
-                    }
-                    if lockedTarget == nil {
-                        publishDiagnostic(
-                            "Kein Textfeld aktiv. Das Diktat startet trotzdem und wartet auf ein fokussiertes Ziel."
-                        )
-                        schedulePendingStreamingInsertionIfNeeded()
-                    }
-                } else {
-                    withSessionLock {
-                        self.target = nil
-                        self.waitingForInsertionTarget = false
-                    }
-                    if requiresDirectInsertion {
-                        publishDiagnostic(
-                            "Bedienungshilfen fehlen. Das Diktat läuft im eingeschränkten Modus ohne direktes Einfügen."
-                        )
-                    }
-                }
-                withSessionLock {
-                    self.runningMode = effectiveMode
-                    self.runningLocale = options.language.locale
-                    self.currentOptions = options
-                    self.pausedMediaAppIdentifiers.removeAll()
-                    self.latestInsertedPreview = ""
-                    self.speechActivityDetected = false
-                    self.speechChunkStreak = 0
-                    self.maxObservedRMS = 0
-                    self.maxObservedPeak = 0
-                    self.audioPreprocessor.reset()
-                    self.stableCommitter = self.makeStreamingCommitStabilizer(
-                        for: options, runtimeMode: effectiveMode)
-                    self.snippetMatcher = DefaultSnippetMatcher(rules: options.snippetRules)
-                }
-
-                try whisperEngine.startStreaming()
-                if options.muteMusicWhileDictating {
-                    pauseMediaPlaybackBestEffort()
-                }
-                try startAudioCapture()
-                publishDebug(
-                    "dictation.start.ready effectiveMode=\(effectiveMode == .streaming ? "streaming" : "finalize")"
-                )
-
-                withSessionLock {
-                    self.isRunning = true
-                }
-                publishSessionActivity(true)
-                publishStatus("Recording")
-                playSoundFeedback(.started, settings: options.soundFeedback)
-                let modeText = effectiveMode == .streaming ? "Streaming Insert" : "Finalize Insert"
-                let translationText =
-                    options.translationOutput == .english ? ", translated to English" : ""
-                publishDiagnostic(
-                    "Recording (\(modeText), \(options.language.displayName)\(translationText))")
-            } catch {
-                abortSession(reason: "Start failed: \(error.localizedDescription)")
-            }
-        }
+        await dictationStartRequestCoordinator.start(options: options)
     }
 
     func stop() async {
-        let isCurrentlyRunning = withSessionLock { isRunning }
-        guard isCurrentlyRunning else {
+        let sessionSnapshot = sessionState.snapshot()
+        guard isRunning(state: sessionSnapshot.state), let sessionID = sessionSnapshot.sessionID else {
             publishDiagnostic(DictationRuntimeError.notRunning.localizedDescription)
             return
         }
+        await stop(sessionID: sessionID)
+    }
 
-        do {
-            publishDebug("dictation.stop.begin")
-            stopAudioCapture()
-            let final = try await whisperEngine.stopStreaming()
-            insertionQueue.sync {}
-            let detectedLanguageCode = resolvedLanguageCode(from: final)
-            let effectiveLocale = locale(for: detectedLanguageCode) ?? runningLocale
-            let normalized = sanitizeTranscriptArtifacts(
-                in: normalizeText(final.text), stage: .final)
-            let snippetAdjustedText = applySnippetsToFinalText(normalized, locale: effectiveLocale)
-            let processingService = withSessionLock { aiProcessingService }
-            let finalProcessingOutcome: AIProcessingOutcome
-            if shouldRunFinalAIProcessing() {
-                finalProcessingOutcome = await processingService.process(
-                    AIProcessingRequest(
-                        text: snippetAdjustedText,
-                        stage: .final,
-                        locale: effectiveLocale,
-                        configuration: currentAIProcessingConfiguration(),
-                        appContextText: withSessionLock { currentOptions?.finalContextText },
-                        dictionaryTerms: withSessionLock { currentOptions?.dictionaryTerms ?? [] }
-                    )
-                )
-            } else {
-                finalProcessingOutcome = .bypassed(
-                    text: snippetAdjustedText,
-                    reason: "Final AI processing is skipped while live insertion is active."
-                )
-            }
-            let finalText = sanitizeTranscriptArtifacts(
-                in: finalProcessingOutcome.text, stage: .final)
+    private func stop(sessionID: UUID) async {
+        await sessionStopCoordinator.stop(sessionID: sessionID)
+    }
 
-            if shouldDiscardTranscript(finalText) {
-                publishTranscript("")
-                publishStatus("Idle")
-                publishDiagnostic(
-                    "Kein verwertbares Sprachsignal erkannt. Das Transkript wurde verworfen.")
-                playSoundFeedback(
-                    .stopped, settings: withSessionLock { currentOptions?.soundFeedback })
-                cleanupSession()
-                return
-            }
-
-            let deliveryOutcome = await deliverFinalText(finalText)
-
-            publishTranscript(finalText)
-            emitProcessingDiagnosticIfNeeded(finalProcessingOutcome, stage: .final)
-            let finalEventMetadata = withSessionLock {
-                (
-                    languageCode: detectedLanguageCode,
-                    mode: currentOptions?.mode ?? .finalize
-                )
-            }
-            publishFinalTranscript(
-                FinalTranscriptEvent(
-                    text: finalText,
-                    languageCode: finalEventMetadata.languageCode,
-                    mode: finalEventMetadata.mode,
-                    deliveryOutcome: deliveryOutcome
-                )
-            )
-            publishStatus("Idle")
-            publishDiagnostic("Letztes Transkript verarbeitet.")
-            playSoundFeedback(.stopped, settings: withSessionLock { currentOptions?.soundFeedback })
-            publishDebug(
-                "dictation.stop.completed textLength=\(finalText.count) delivery=\(String(describing: deliveryOutcome))"
-            )
-        } catch {
-            if recoverTranscriptAfterStopFailure(error) {
-                cleanupSession()
-                return
-            }
-            abortSession(reason: "Stop failed: \(error.localizedDescription)")
-            return
+    private func ensureSessionActive(_ sessionID: UUID) throws {
+        let state = withSessionLock { () -> SessionState? in
+            let snapshot = sessionState.snapshot()
+            guard snapshot.sessionID == sessionID else { return nil }
+            return snapshot.state
         }
-
-        cleanupSession()
+        guard let state else { throw CancellationError() }
+        if state == .cancelled { throw CancellationError() }
+        guard state.allowsFinalizationWork else {
+            throw DictationRuntimeError.sessionFinalizationInterrupted
+        }
     }
 
     func openMicrophoneSettings() {
@@ -732,8 +1674,8 @@ final class DictationRuntime: @unchecked Sendable {
     func openAccessibilitySettings() {
         guard
             let url = URL(
-                string:
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            )
         else { return }
         NSWorkspace.shared.open(url)
     }
@@ -744,936 +1686,153 @@ final class DictationRuntime: @unchecked Sendable {
     }
 
     func setAIProcessingService(_ service: AIProcessingService) {
-        withSessionLock {
-            aiProcessingService = service
-        }
+        aiProcessingServiceSessionStore.updateConfiguredService(service)
     }
 
-    private func handlePartialText(_ text: String) {
-        let snapshot = withSessionLock {
-            (
-                isRunning: isRunning,
-                runningMode: runningMode,
-                speechActivityDetected: speechActivityDetected,
-                hasLockedTarget: target != nil
-            )
-        }
-        guard snapshot.isRunning, snapshot.runningMode == .streaming else { return }
-        // Ohne gesichertes Textziel: RMS-Gate, sonst „Warten auf Ziel“ nur durch echten Sprachbeginn auslösen.
-        // Mit Ziel: Partials sofort einfügen (sonst wirken leise Anfänge/Fernfeld-Mikros hackelig oder leer).
-        if !snapshot.hasLockedTarget {
-            guard snapshot.speechActivityDetected else { return }
-        }
-
-        let normalized = sanitizeTranscriptArtifacts(in: normalizeText(text), stage: .live)
-        guard !normalized.isEmpty else { return }
-
-        insertionQueue.async { [weak self] in
-            guard let self else { return }
-            var target = self.target
-            var recoverablePatchText = normalized
-
-            do {
-                let stable = self.stableCommitter.ingestPartial(normalized)
-                let committedWithSnippets = self.applySnippetsToFinalText(
-                    stable.committedPrefix, locale: self.runningLocale)
-                let mergedPatchText = self.sanitizeTranscriptArtifacts(
-                    in: self.normalizeText(committedWithSnippets + stable.tail),
-                    stage: .live
-                )
-                let patchText = self.processLiveTextIfNeeded(mergedPatchText)
-                recoverablePatchText = patchText
-
-                guard !patchText.isEmpty else { return }
-
-                if target == nil {
-                    if let resolvedTarget = self.resolveAvailableTextTarget() {
-                        target = resolvedTarget
-                    } else {
-                        self.withSessionLock {
-                            self.waitingForInsertionTarget = true
-                            self.latestInsertedPreview = patchText
-                        }
-                        self.publishTranscript(patchText)
-                        self.schedulePendingStreamingInsertionIfNeeded()
-                        return
-                    }
-                }
-
-                let maximumMutableCharacterCount = self.withSessionLock {
-                    self.currentOptions?.liveRewriteScope.maximumMutableCharacterCount ?? 72
-                }
-                let preservePrefixLength =
-                    self.target == nil
-                    ? 0
-                    : self.streamingPreservedPrefixLength(
-                        previousText: self.latestInsertedPreview,
-                        newText: patchText,
-                        maximumMutableCharacterCount: maximumMutableCharacterCount
-                    )
-
-                if patchText == self.latestInsertedPreview, self.target != nil {
-                    return
-                }
-
-                do {
-                    guard var activeTarget = target else { return }
-                    _ = try self.replaceInsertedText(
-                        patchText,
-                        in: activeTarget,
-                        allowFallbackPaste: activeTarget.prefersKeyboardInsertion,
-                        preservingPrefixLength: preservePrefixLength
-                    )
-                    activeTarget.insertedLength = patchText.count
-                    self.withSessionLock {
-                        self.target = activeTarget
-                        self.waitingForInsertionTarget = false
-                        self.latestInsertedPreview = patchText
-                    }
-                    self.publishTranscript(patchText)
-                } catch {
-                    self.withSessionLock {
-                        self.target = nil
-                    }
-                    if let resolvedTarget = self.resolveAvailableTextTarget() {
-                        var reboundTarget = resolvedTarget
-                        _ = try self.replaceInsertedText(
-                            patchText,
-                            in: reboundTarget,
-                            allowFallbackPaste: reboundTarget.prefersKeyboardInsertion,
-                            preservingPrefixLength: preservePrefixLength
-                        )
-                        reboundTarget.insertedLength = patchText.count
-                        self.withSessionLock {
-                            self.target = reboundTarget
-                            self.waitingForInsertionTarget = false
-                            self.latestInsertedPreview = patchText
-                        }
-                        self.publishTranscript(patchText)
-                    } else {
-                        self.withSessionLock {
-                            self.waitingForInsertionTarget = true
-                            self.latestInsertedPreview = patchText
-                        }
-                        self.publishTranscript(patchText)
-                        self.schedulePendingStreamingInsertionIfNeeded()
-                    }
-                }
-            } catch {
-                if self.handleRecoverableStreamingInsertionFailure(
-                    error, patchText: recoverablePatchText)
-                {
-                    return
-                }
-                self.abortSession(reason: "Streaming insert failed: \(error.localizedDescription)")
-            }
-        }
+    private func handlePartialText(_ partial: PartialTranscript, sessionID: UUID) {
+        dictationLiveTranscriptCoordinator.handlePartial(partial, sessionID: sessionID)
     }
 
     private func requestMicrophonePermission() async -> Bool {
-        await permissionService.requestMicrophonePermission()
+        if let microphonePermissionOperation {
+            return await microphonePermissionOperation()
+        }
+        return await permissionService.requestMicrophonePermission()
     }
 
     private func requestAccessibilityPermission(promptIfNeeded: Bool) -> Bool {
-        permissionService.requestAccessibilityPermission(promptIfNeeded: promptIfNeeded)
+        adapters.requestAccessibilityPermission(promptIfNeeded)
     }
 
     private func captureFocusedTextTarget() throws -> LockedTextTarget {
-        try focusedTextTargetService.captureFocusedTextTarget()
-    }
-
-    private func refreshLockedTextTarget(_ target: LockedTextTarget) throws -> LockedTextTarget {
-        try focusedTextTargetService.refreshLockedTextTarget(target)
+        try textDeliveryAdapter.captureFocusedTextTarget()
     }
 
     private func resolveAvailableTextTarget() -> LockedTextTarget? {
-        focusedTextTargetService.resolveAvailableTextTarget(
-            currentTarget: target,
-            captureFocusedTextTarget: { try self.captureFocusedTextTarget() },
-            captureFocusedTargetForPasteFallback: {
-                self.focusedTextTargetService.captureFocusedTargetForPasteFallback()
-            },
-            refreshLockedTextTarget: { try self.refreshLockedTextTarget($0) }
-        )
-    }
-
-    private func waitForAvailableTextTarget(timeoutNanoseconds: UInt64) async -> LockedTextTarget? {
-        await focusedTextTargetService.waitForAvailableTextTarget(
-            timeoutNanoseconds: timeoutNanoseconds,
-            pollNanoseconds: pendingInsertionPollNanoseconds,
-            resolveAvailableTextTarget: { self.resolveAvailableTextTarget() }
-        )
+        textDeliveryAdapter.resolveAvailableTextTarget()
     }
 
     private func deliverFinalText(_ finalText: String) async -> FinalTranscriptDeliveryOutcome {
-        let currentOptions = withSessionLock { self.currentOptions }
-        let activeStreamingTarget = withSessionLock { self.target }
-        return await finalTranscriptDeliveryService.deliverFinalText(
-            finalText,
-            currentOptions: currentOptions,
-            activeStreamingTarget: activeStreamingTarget,
-            isAccessibilityTrusted: { AccessibilityTrust.isClientProcessTrusted() },
-            resolveAvailableTextTarget: {
-                self.resolveAvailableTextTarget()
-            },
-            waitForAvailableTextTarget: { timeout in
-                await self.waitForAvailableTextTarget(timeoutNanoseconds: timeout)
-            },
-            setWaitingForInsertionTarget: { value in
-                self.withSessionLock {
-                    self.waitingForInsertionTarget = value
-                }
-            },
-            copyTranscriptToClipboard: { text in
-                self.copyTranscriptToClipboard(text)
-            },
-            insertFinalText: { text, target, options, allowFallbackPaste in
-                try self.insertFinalText(
-                    text, into: target, options: options, allowFallbackPaste: allowFallbackPaste)
-            },
-            replaceLiveText: { text, target, options, allowFallbackPaste in
-                try self.replaceLiveTextWithFinalResult(
-                    text, in: target, options: options, allowFallbackPaste: allowFallbackPaste)
-            },
-            publishDiagnostic: { value in
-                self.publishDiagnostic(value)
-            },
-            publishFinalDeliveryMetrics: { metrics in
-                self.publishFinalDeliveryMetrics(metrics)
-            },
-            pendingInsertionTimeoutNanoseconds: pendingInsertionTimeoutNanoseconds
-        )
+        await textDeliveryAdapter.deliverFinalText(finalText)
     }
 
-    private func publishFinalDeliveryMetrics(_ metrics: FinalInsertionMetrics) {
-        publishDebug(
-            "dictation.final_delivery path=\(metrics.path) clipboardRestored=\(metrics.clipboardRestored) autoSent=\(metrics.autoSent)"
-        )
+    private func startAudioCapture(sessionID: UUID) throws {
+        let activation: (DictationCaptureStartGate.Token, AudioCaptureStartPermit)? = withSessionLock {
+            guard let token = captureStartGate.token(sessionID: sessionID),
+                  let permit = captureStartGate.permit(sessionID: sessionID),
+                  captureStartGate.beginActivation(token) else { return nil }
+            return (token, permit)
+        }
+        guard let (token, permit) = activation else { throw CancellationError() }
+        do {
+            try audioIngestionCoordinator.start(sessionID: sessionID, permit: permit)
+            _ = captureStartGate.activationReturned(token)
+        } catch {
+            _ = captureStartGate.activationReturned(token)
+            // Capture coordinator has returned and completed its failed-start rollback.
+            _ = captureStartGate.finishCleanup(token)
+            throw error
+        }
+        publishDebug("audio.capture.started sampleRate=16000 channels=1")
     }
 
-    private func schedulePendingStreamingInsertionIfNeeded() {
-        let shouldSchedule = withSessionLock { () -> Bool in
-            guard pendingStreamingInsertionTask == nil, runningMode == .streaming else {
-                return false
-            }
-            return true
-        }
-        guard shouldSchedule else { return }
-
-        let task = Task { [weak self] in
-            defer {
-                self?.withSessionLock {
-                    self?.pendingStreamingInsertionTask = nil
-                }
-            }
-
-            while let self {
-                let loopSnapshot = self.withSessionLock {
-                    (
-                        isRunning: self.isRunning,
-                        waitingForInsertionTarget: self.waitingForInsertionTarget,
-                        runningMode: self.runningMode
-                    )
-                }
-                guard loopSnapshot.isRunning,
-                    loopSnapshot.waitingForInsertionTarget,
-                    loopSnapshot.runningMode == .streaming
-                else {
-                    break
-                }
-                try? await Task.sleep(nanoseconds: pendingInsertionPollNanoseconds)
-
-                self.insertionQueue.async { [weak self] in
-                    guard let self else { return }
-                    let insertionSnapshot = self.withSessionLock {
-                        (
-                            isRunning: self.isRunning,
-                            waitingForInsertionTarget: self.waitingForInsertionTarget,
-                            latestInsertedPreview: self.latestInsertedPreview
-                        )
-                    }
-                    guard insertionSnapshot.isRunning, insertionSnapshot.waitingForInsertionTarget
-                    else { return }
-                    guard !insertionSnapshot.latestInsertedPreview.isEmpty else { return }
-                    guard let resolvedTarget = self.resolveAvailableTextTarget() else { return }
-
-                    do {
-                        var activeTarget = resolvedTarget
-                        // Wie `deliverFinalText`: Cmd+V-Fallback für Ziele, die kein zuverlässiges AX-Set liefern
-                        _ = try self.replaceInsertedText(
-                            insertionSnapshot.latestInsertedPreview, in: activeTarget,
-                            allowFallbackPaste: true)
-                        activeTarget.insertedLength = insertionSnapshot.latestInsertedPreview.count
-                        self.withSessionLock {
-                            self.target = activeTarget
-                            self.waitingForInsertionTarget = false
-                        }
-                        self.publishDiagnostic(
-                            "Textziel erkannt. Der aktuelle Streaming-Text wird jetzt eingefügt.")
-                    } catch {
-                        // Keep waiting; the target may have changed again.
-                    }
-                }
-            }
-        }
-        withSessionLock {
-            pendingStreamingInsertionTask = task
-        }
-    }
-
-    private func startAudioCapture() throws {
-        let input = audioEngine.inputNode
-        let inputFormat = input.inputFormat(forBus: 0)
-
-        guard
-            let targetFormat = AVAudioFormat(
-                commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false
-            )
-        else {
-            throw DictationRuntimeError.invalidAudioPipeline
-        }
-
-        converter = AVAudioConverter(from: inputFormat, to: targetFormat)
-        guard converter != nil else {
-            throw DictationRuntimeError.invalidAudioPipeline
-        }
-
-        input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
-            self?.processQueue.async {
-                self?.handleAudioBuffer(
-                    buffer, inputFormat: inputFormat, targetFormat: targetFormat)
-            }
-        }
-
-        audioEngine.prepare()
-        try audioEngine.start()
-        publishDebug(
-            "audio.capture.started inputRate=\(Int(inputFormat.sampleRate)) targetRate=\(Int(targetFormat.sampleRate))"
-        )
-    }
-
-    private func stopAudioCapture() {
-        audioEngine.inputNode.removeTap(onBus: 0)
-        audioEngine.stop()
+    private func stopAudioCaptureAndDrain() async throws {
+        try await audioIngestionCoordinator.stopAndDrain()
         publishDebug("audio.capture.stopped")
     }
 
-    private func handleAudioBuffer(
-        _ buffer: AVAudioPCMBuffer, inputFormat: AVAudioFormat, targetFormat: AVAudioFormat
-    ) {
-        let isCurrentlyRunning = withSessionLock { isRunning }
-        guard isCurrentlyRunning else { return }
-        guard let converter else { return }
-
-        let capacity =
-            AVAudioFrameCount(
-                (Double(buffer.frameLength) * targetFormat.sampleRate) / inputFormat.sampleRate)
-            + 64
-        guard let converted = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity)
-        else {
-            return
-        }
-
-        var error: NSError?
-        let inputBlock: AVAudioConverterInputBlock = { _, outStatus in
-            outStatus.pointee = .haveData
-            return buffer
-        }
-
-        let status = converter.convert(to: converted, error: &error, withInputFrom: inputBlock)
-        guard status != .error, error == nil else {
-            return
-        }
-
-        guard let channelData = converted.floatChannelData?.pointee else {
-            return
-        }
-
-        let frameCount = Int(converted.frameLength)
-        updateSpeechActivityState(channelData: channelData, frameCount: frameCount)
-        let audioSamples = Array(UnsafeBufferPointer(start: channelData, count: frameCount))
-        let audioConfiguration = withSessionLock {
-            currentOptions?.audioProcessing ?? AudioProcessingConfiguration()
-        }
-        guard
-            let processed = audioPreprocessor.process(
-                audioSamples, configuration: audioConfiguration)
-        else {
-            return
-        }
-        guard !processed.wasSilenceSuppressed else {
-            return
-        }
-        do {
-            try whisperEngine.pushAudioPCM16kMono(
-                processed.samples, frameCount: processed.samples.count)
-        } catch {
-            abortSession(reason: "Audio push failed: \(error.localizedDescription)")
-        }
-    }
-
-    private func updateSpeechActivityState(channelData: UnsafePointer<Float>, frameCount: Int) {
-        guard frameCount > 0 else { return }
-
-        var sumSquares: Float = 0
-        var peak: Float = 0
-        for index in 0..<frameCount {
-            let sample = channelData[index]
-            sumSquares += sample * sample
-            peak = max(peak, abs(sample))
-        }
-
-        let rms = sqrt(sumSquares / Float(frameCount))
-        withSessionLock {
-            maxObservedRMS = max(maxObservedRMS, rms)
-            maxObservedPeak = max(maxObservedPeak, peak)
-
-            if rms >= speechRMSActivationThreshold || peak >= speechPeakActivationThreshold {
-                speechChunkStreak += 1
-                if speechChunkStreak >= speechActivationChunkCount {
-                    speechActivityDetected = true
-                }
-            } else if rms < speechRMSReleaseThreshold && peak < speechPeakReleaseThreshold {
-                speechChunkStreak = max(0, speechChunkStreak - 1)
-            }
-        }
-    }
-
-    private func handleRecoverableStreamingInsertionFailure(_ error: Error, patchText: String)
-        -> Bool
-    {
-        guard isRecoverableStreamingInsertionError(error) else {
-            return false
-        }
-
-        withSessionLock {
-            target = nil
-            waitingForInsertionTarget = true
-            latestInsertedPreview = patchText
-        }
-        publishTranscript(patchText)
-        schedulePendingStreamingInsertionIfNeeded()
-        emitRecoverableInsertionDiagnosticIfNeeded(error)
-        return true
-    }
-
-    private func isRecoverableStreamingInsertionError(_ error: Error) -> Bool {
-        guard let runtimeError = error as? DictationRuntimeError else {
-            return false
-        }
-
-        switch runtimeError {
-        case .focusedElementUnavailable, .unsupportedTextTarget, .unsafePasteFallback:
-            return true
-        default:
-            return false
-        }
-    }
-
-    private func emitRecoverableInsertionDiagnosticIfNeeded(_ error: Error) {
-        let now = Date()
-        if let lastRecoverableInsertDiagnosticAt,
-            now.timeIntervalSince(lastRecoverableInsertDiagnosticAt) < 1.5
-        {
-            return
-        }
-        lastRecoverableInsertDiagnosticAt = now
-        publishDiagnostic(
-            "Streaming wartet auf ein geeignetes Textfeld. Der bisherige Text bleibt erhalten.")
-    }
-
     private func shouldDiscardTranscript(_ text: String) -> Bool {
-        let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty else { return true }
-
-        let lowered = normalized.lowercased()
-        let normalizedToken = lowered.replacingOccurrences(
-            of: "[^a-zA-ZäöüÄÖÜß]", with: "", options: .regularExpression)
-        let suspiciousTokens: Set<String> = ["musik", "music", "you", "thanks"]
-        let placeholderTokens: Set<String> = [
-            "blank audio",
-            "blankaudio",
-            "blank-audio",
-            "no audio",
-            "noaudio",
-            "no speech",
-            "nospeech",
-            "silence",
-            "stille",
-        ]
-
-        if placeholderTokens.contains(lowered) || placeholderTokens.contains(normalizedToken) {
-            return true
-        }
-
         let speechSnapshot = withSessionLock {
-            (
-                speechActivityDetected: speechActivityDetected,
-                maxObservedRMS: maxObservedRMS,
-                maxObservedPeak: maxObservedPeak
-            )
+            audioProcessingCoordinator.activitySnapshot()
         }
-        if !speechSnapshot.speechActivityDetected
-            || (
-                speechSnapshot.maxObservedRMS < speechRMSActivationThreshold
-                    && speechSnapshot.maxObservedPeak < speechPeakActivationThreshold
-            )
-        {
-            if normalized.count <= 24 {
-                return true
-            }
-            if suspiciousTokens.contains(normalizedToken) {
-                return true
-            }
-        }
-
-        return false
+        return finalTranscriptAcceptancePolicy.shouldDiscard(text, speechActivity: speechSnapshot)
     }
 
-    private func sanitizeTranscriptArtifacts(in text: String, stage: AIProcessingStage) -> String {
-        guard !text.isEmpty else { return "" }
-
-        var cleaned = text
-        let artifactPatterns = [
-            #"\((?:music|musik|silence|stille|noise|rauschen|background noise|husten|cough|laughing|laughter|applause|beep)\)"#,
-            #"\[(?:music|musik|silence|stille|noise|rauschen|background noise|husten|cough|laughing|laughter|applause|beep)\]"#,
-            #"\*(?:music|musik|noise|rauschen|cough|husten|laughing|laughter)\*"#,
-        ]
-
-        for pattern in artifactPatterns {
-            cleaned = cleaned.replacingOccurrences(
-                of: pattern,
-                with: "",
-                options: [.regularExpression, .caseInsensitive]
-            )
-        }
-
-        cleaned = cleaned.replacingOccurrences(
-            of: #"\s{2,}"#, with: " ", options: .regularExpression)
-        cleaned = cleaned.replacingOccurrences(
-            of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
-        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let lowered = cleaned.lowercased()
-        let standaloneArtifacts: Set<String> = [
-            "music", "musik", "silence", "stille", "background noise", "noise", "rauschen",
-            "cough", "husten", "laughing", "laughter", "applause",
-        ]
-
-        if standaloneArtifacts.contains(lowered) {
-            return ""
-        }
-
-        if stage == .live,
-            cleaned.count <= 24,
-            standaloneArtifacts.contains(
-                lowered.replacingOccurrences(
-                    of: "[^a-zA-ZäöüÄÖÜß ]", with: "", options: .regularExpression
-                ).trimmingCharacters(in: .whitespacesAndNewlines))
-        {
-            return ""
-        }
-
-        return cleaned
+    private func makeLiveTextDeliveryOperations() -> LiveTextDeliveryOperations {
+        LiveTextDeliveryOperations(
+            resolveAvailableTarget: { [weak self] in
+                self?.resolveAvailableTextTarget()
+            },
+            insertText: { [weak self] text, target, allowFallbackPaste, preservingPrefixLength in
+                guard let self else { throw CancellationError() }
+                return try self.textDeliveryAdapter.insertLiveText(
+                    text,
+                    into: target,
+                    allowFallbackPaste: allowFallbackPaste,
+                    preservingPrefixLength: preservingPrefixLength)
+            },
+            updateTargetAvailability: { [weak self] target in
+                self?.sessionTargetBindingCoordinator.updateAvailability(target)
+            },
+            publishTranscript: { [weak self] text in
+                self?.publishTranscript(text)
+            },
+            scheduleRetry: { [weak self] in
+                self?.pendingTargetRetryCoordinator.scheduleIfNeeded()
+            },
+            publishDiagnostic: { [weak self] message in
+                self?.publishDiagnostic(message)
+            },
+            abortSession: { [weak self] reason in
+                Task { await self?.abortSession(reason: reason) }
+            })
     }
 
-    private func replaceInsertedText(
-        _ text: String,
-        in lockedTarget: LockedTextTarget,
-        allowFallbackPaste: Bool,
-        preservingPrefixLength: Int = 0
-    ) throws -> (path: String, clipboardRestored: Bool) {
-        let restoreClipboardAfterPaste = withSessionLock {
-            currentOptions?.restoreClipboardAfterPaste ?? true
-        }
-        return try streamingTextInsertionService.replaceInsertedText(
-            text,
-            in: lockedTarget,
-            allowFallbackPaste: allowFallbackPaste,
-            preservingPrefixLength: preservingPrefixLength,
-            restoreClipboardAfterPaste: restoreClipboardAfterPaste
-        ) { updatedTarget in
-            self.withSessionLock {
-                self.target = updatedTarget
-            }
-        }
-    }
-
-    private func streamingPreservedPrefixLength(
-        previousText: String, newText: String, maximumMutableCharacterCount: Int
-    ) -> Int {
-        guard !previousText.isEmpty, !newText.isEmpty else { return 0 }
-
-        let commonPrefixLength = previousText.commonPrefixLength(with: newText)
-        let hardFloor = max(0, previousText.count - max(0, maximumMutableCharacterCount))
-        return min(newText.count, max(commonPrefixLength, hardFloor))
-    }
-
-    private func pasteIntoFallbackTarget(_ target: LockedTextTarget, text: String) throws -> Bool {
-        try streamingTextInsertionService.pasteIntoFallbackTarget(
-            target,
-            text: text,
-            restoreClipboard: withSessionLock { currentOptions?.restoreClipboardAfterPaste ?? true }
-        )
-    }
-
-    private func pasteIntoFallbackTarget(
-        _ target: LockedTextTarget, text: String, restoreClipboard: Bool
-    ) throws -> Bool {
-        try streamingTextInsertionService.pasteIntoFallbackTarget(
-            target,
-            text: text,
-            restoreClipboard: restoreClipboard
-        )
-    }
-
-    private func insertFinalText(
-        _ text: String,
-        into lockedTarget: LockedTextTarget,
-        options: DictationStartOptions,
-        allowFallbackPaste: Bool
-    ) throws -> FinalInsertionMetrics {
-        try streamingTextInsertionService.insertFinalText(
-            text,
-            into: lockedTarget,
-            options: options,
-            allowFallbackPaste: allowFallbackPaste,
-            onTargetUpdated: { updatedTarget in
-                self.withSessionLock {
-                    self.target = updatedTarget
-                }
-            }
-        )
-    }
-
-    private func replaceLiveTextWithFinalResult(
-        _ text: String,
-        in lockedTarget: LockedTextTarget,
-        options: DictationStartOptions,
-        allowFallbackPaste: Bool
-    ) throws -> FinalInsertionMetrics {
-        let insertion = try replaceInsertedText(
-            text,
-            in: lockedTarget,
-            allowFallbackPaste: allowFallbackPaste
-        )
-        var autoSent = false
-        if options.autoSendAfterPaste {
-            try sendReturnKey()
-            autoSent = true
-        }
-        return FinalInsertionMetrics(
-            path: insertion.path,
-            clipboardRestored: insertion.clipboardRestored,
-            autoSent: autoSent
-        )
-    }
-
-    private func simulateKeyboardInsertion(_ text: String, into target: LockedTextTarget) throws {
-        try streamingTextInsertionService.simulateKeyboardInsertion(text, into: target)
-    }
-
-    private func sendReturnKey() throws {
-        try streamingTextInsertionService.sendReturnKey()
-    }
-
-    private func copyTranscriptToClipboard(_ text: String) {
-        streamingTextInsertionService.copyTranscriptToClipboard(text)
-    }
-
-    private func configureEngine(for options: DictationStartOptions, runtimeMode: DictationMode)
-        async throws
+    private func configureEngine(
+        resolvedModel: SpeechModelRuntimeResolution,
+        runtimeMode: DictationMode,
+        sessionID: UUID
+    )
+        async throws -> SpeechEngineConfigurationResult
     {
-        if options.selectedVoiceModelID == "fermion.phonon2" || options.selectedVoiceModelID == "moondream.parakeet-redux" {
-            try await configureFluidEngine(options: options, runtimeMode: runtimeMode)
-            return
-        }
-        let runtime = try BundledWhisperRuntimeInstaller.syncRuntimeCLIOnly(
-            bundle: .main, appName: "WisprLocal")
-        let preset = selectEnginePreset(options: options, runtimeMode: runtimeMode)
-        let modelDescriptor = selectedVoiceModelDescriptor(for: options, runtime: runtime)
-        let modelFile = modelDescriptor.localFileName ?? runtime.defaultModelFileName
-        let modelURL: URL
-        if modelDescriptor.providerID == VoiceProviderID.nvidiaParakeet.rawValue {
-            modelURL = try VoiceModelInstaller.parakeetModelURL(fileName: modelFile)
-        } else {
-            modelURL = runtime.modelsDirectoryURL.appendingPathComponent(modelFile)
-        }
-
-        let latencyProfile = selectLatencyProfile(
-            options: options, preset: preset, runtimeMode: runtimeMode)
-        let translationMode: ASRTranslationMode =
-            modelDescriptor.supportsTranslationToEnglish
-            ? options.translationOutput.asrTranslationMode
-            : .original
-        let config = ASRConfig(
-            languageHint: options.language.asrHint,
-            initialPrompt: options.asrInitialPrompt,
-            translationMode: translationMode,
-            modelID: modelFile,
-            backend: modelDescriptor.providerID == VoiceProviderID.nvidiaParakeet.rawValue ? .nemoSpeech : .whisperCpp,
-            maximumRecordingDurationSeconds: modelDescriptor.maximumRecordingDurationSeconds,
-            latencyProfile: latencyProfile,
-            threadCount: preset.threadCount,
-            beamSize: preset.beamSize,
-            chunkMilliseconds: preset.chunkMilliseconds
-        )
-
-        if loadedModelPath == modelURL, loadedConfig == config {
-            publishDebug("engine.configure.reuse model=\(modelURL.lastPathComponent)")
-            return
-        }
-
-        if !(whisperEngine is WhisperCppEngine) {
-            whisperEngine.resetStreaming()
-            whisperEngine = WhisperCppEngine()
-            bindEngineCallbacks()
-        }
-        try whisperEngine.loadModel(at: modelURL, config: config)
-        loadedModelPath = modelURL
-        loadedConfig = config
-        publishDebug(
-            "engine.configure.loaded model=\(modelURL.lastPathComponent) latency=\(config.latencyProfile.rawValue) threads=\(config.threadCount) beam=\(config.beamSize) chunkMs=\(config.chunkMilliseconds)"
-        )
+        try await speechEngineConfigurationCoordinator.configure(
+            resolvedModel: resolvedModel,
+            runtimeMode: runtimeMode,
+            sessionID: sessionID)
     }
 
-    private func bindEngineCallbacks() {
-        whisperEngine.onPartial = { [weak self] partial in self?.handlePartialText(partial.text) }
-        (whisperEngine as? WhisperCppEngine)?.onDebugEvent = { [weak self] event in self?.publishDebug(event) }
-        (whisperEngine as? FluidSpeechEngine)?.onFailure = { [weak self] error in
-            self?.publishDiagnostic("Live transcription failed: \(error.localizedDescription)")
-        }
+    private func bindEngineCallbacks(forSessionID sessionID: UUID?) {
+        speechEngineConfigurationCoordinator.bindCallbacks(
+            sessionID: sessionID,
+            onEvent: speechRuntimeEventHandler())
     }
 
-    func releaseModelBeforeRemoval(modelID: String) throws {
-        guard loadedConfig?.modelID == modelID else { return }
-        guard !withSessionLock({ isRunning || isStarting }) else {
-            throw WhisperEngineError.backendUnavailable("Stop dictation before removing the active model.")
-        }
-        cancelRuntimeUnloadTask()
-        whisperEngine.resetStreaming()
-        whisperEngine = WhisperCppEngine()
-        bindEngineCallbacks()
-        loadedModelPath = nil
-        loadedConfig = nil
-        runtimePrepared = false
+    private func invalidateASRCallbacks() {
+        speechEngineConfigurationCoordinator.invalidateCallbacks()
     }
 
-    private func configureFluidEngine(options: DictationStartOptions, runtimeMode: DictationMode) async throws {
-        guard let descriptor = LocalVoiceModelCatalog.model(id: options.selectedVoiceModelID, includeParakeet: true),
-              descriptor.localFileName != nil else { throw WhisperEngineError.modelNotLoaded }
-        guard model(descriptor, supports: options.language) else {
-            throw WhisperEngineError.backendUnavailable("Choose a supported language or explicitly select another installed model.")
-        }
-        let url = try VoiceModelInstaller.nativeModelURL(modelID: descriptor.id)
-        let config = ASRConfig(languageHint: options.language.asrHint, initialPrompt: nil,
-            translationMode: .original, modelID: descriptor.id, backend: .fluidAudio,
-            latencyProfile: runtimeMode == .streaming ? .streaming : .quality)
-        if loadedModelPath == url, loadedConfig == config { return }
-        publishStatus("Preparing speech model")
-        publishDiagnostic("Preparing speech model for the Neural Engine. The first preparation can take several minutes.")
-        let engine = FluidSpeechEngine()
-        try await Task.detached {
-            try engine.loadModel(at: url, config: config)
-            try await engine.prepareForInference()
-        }.value
-        try Task.checkCancellation()
-        whisperEngine.resetStreaming()
-        whisperEngine = engine
-        bindEngineCallbacks()
-        loadedModelPath = url
-        loadedConfig = config
-        runtimePrepared = true
+    private func speechRuntimeEventHandler() -> SpeechEngineConfigurationCoordinator.EventHandler {
+        let coordinator = DictationASREventCoordinator(
+            operations: DictationASREventOperations(
+                currentSessionID: { [weak self] in
+                    self?.sessionState.snapshot().sessionID
+                },
+                handlePartial: { [weak self] partial, sessionID in
+                    guard let self else { return }
+                    self.handlePartialText(partial, sessionID: sessionID)
+                },
+                abortSession: { [weak self] reason, sessionID in
+                    guard let self else { return }
+                    await self.abortSession(reason: reason, requiredActiveSession: sessionID)
+                },
+                publishDiagnostic: { [weak self] diagnostic in
+                    guard let self else { return }
+                    self.publishDebug(diagnostic)
+                }))
+        return { event in coordinator.handle(event) }
     }
 
-    private func selectEnginePreset(
-        options: DictationStartOptions, runtimeMode: DictationMode
-    ) -> EnginePreset {
-        let profile = capabilityProfiler.profile()
-        let override: QualityOverride
-        switch options.performance {
-        case .auto:
-            override = .auto
-        case .fast:
-            override = .fast
-        case .balanced:
-            override = .balanced
-        case .accurate:
-            override = .accurate
-        }
-
-        if runtimeMode == .streaming {
-            return capabilityProfiler.streamingPreset(for: profile, override: override)
-        }
-        return capabilityProfiler.qualityPreset(for: profile, override: override)
+    func beginModelRemoval(modelID: String) throws -> SpeechModelRemovalLease {
+        try speechModelRemovalCoordinator.begin(modelID: modelID)
     }
 
-    private func selectLatencyProfile(
-        options: DictationStartOptions, preset: EnginePreset, runtimeMode: DictationMode
-    ) -> LatencyProfile {
-        guard runtimeMode == .streaming else {
-            return .quality
-        }
-
-        switch options.performance {
-        case .fast:
-            return .streaming
-        case .balanced, .accurate:
-            return .quality
-        case .auto:
-            return preset.beamSize > 1 ? .quality : .streaming
-        }
-    }
-
-    private func makeStreamingCommitStabilizer(
-        for options: DictationStartOptions, runtimeMode: DictationMode
-    ) -> StreamingCommitStabilizer {
-        let rewriteScope: StreamingRewriteScope
-        switch options.liveRewriteScope {
-        case .currentSentence:
-            rewriteScope = .currentSentence
-        case .currentSentenceAndPreviousSentence:
-            rewriteScope = .recentContext
-        case .currentSentenceAndTwoPreviousSentences:
-            rewriteScope = .wideContext
-        case .currentParagraph:
-            rewriteScope = .currentParagraph
-        }
-
-        switch options.performance {
-        case .fast:
-            return StreamingCommitStabilizer(
-                stabilityThreshold: 2,
-                minimumCommitExtensionLength: 1,
-                rewriteScope: rewriteScope
-            )
-        case .balanced:
-            return StreamingCommitStabilizer(
-                stabilityThreshold: 3,
-                minimumCommitExtensionLength: 4,
-                rewriteScope: rewriteScope
-            )
-        case .accurate:
-            return StreamingCommitStabilizer(
-                stabilityThreshold: 3,
-                minimumCommitExtensionLength: 6,
-                rewriteScope: rewriteScope
-            )
-        case .auto:
-            let preset = selectEnginePreset(options: options, runtimeMode: runtimeMode)
-            if preset.beamSize > 1 {
-                return StreamingCommitStabilizer(
-                    stabilityThreshold: 3,
-                    minimumCommitExtensionLength: 4,
-                    rewriteScope: rewriteScope
-                )
-            }
-            return StreamingCommitStabilizer(
-                stabilityThreshold: 2,
-                minimumCommitExtensionLength: 2,
-                rewriteScope: rewriteScope
-            )
-        }
-    }
-
-    private func selectedVoiceModelDescriptor(
-        for options: DictationStartOptions,
-        runtime: InstalledWhisperRuntime
-    ) -> VoiceModelDescriptor {
-        let includeParakeet = true
-        var availableModelFiles = Set(runtime.availableModelFileNames)
-        if let parakeetModel = try? VoiceModelInstaller.parakeetModelURL(
-            fileName: "parakeet-tdt-0.6b-v3.q8_0.gguf"),
-            FileManager.default.fileExists(atPath: parakeetModel.path) {
-            availableModelFiles.insert(parakeetModel.lastPathComponent)
-        }
-        let catalogModels = LocalVoiceModelCatalog.availableModels(includeParakeet: includeParakeet)
-        let fallbackDescriptor =
-            LocalVoiceModelCatalog.model(
-                id: LocalVoiceModelCatalog.defaultModelID, includeParakeet: includeParakeet)
-            ?? catalogModels.first
-            ?? VoiceModelDescriptor(
-                id: LocalVoiceModelCatalog.defaultModelID,
-                providerID: VoiceProviderID.whisperCpp.rawValue,
-                displayName: "Standard",
-                languageCode: nil,
-                languageScope: .all,
-                supportsTranslationToEnglish: true,
-                speedScore: 8,
-                accuracyScore: 5,
-                sizeLabel: LocalVoiceModelCatalog.formattedDownloadSize(
-                    LocalVoiceModelCatalog.defaultModelExpectedBytes),
-                installState: .requiredFirstRun,
-                localFileName: runtime.defaultModelFileName,
-                downloadIdentifier: "base"
-            )
-
-        let requestedDescriptor = LocalVoiceModelCatalog.model(
-            id: options.selectedVoiceModelID, includeParakeet: includeParakeet)
-        guard var resolvedDescriptor = requestedDescriptor else {
-            return fallbackDescriptor
-        }
-
-        if !model(resolvedDescriptor, supports: options.language) {
-            let compatibleOverride = catalogModels.first {
-                $0.providerID == resolvedDescriptor.providerID
-                    && $0.id != resolvedDescriptor.id
-                    && model($0, supports: options.language)
-                    && modelFileExists($0, availableModelFiles: availableModelFiles)
-            }
-            resolvedDescriptor = compatibleOverride ?? fallbackDescriptor
-        }
-
-        if modelFileExists(resolvedDescriptor, availableModelFiles: availableModelFiles) {
-            return resolvedDescriptor
-        }
-
-        if modelFileExists(fallbackDescriptor, availableModelFiles: availableModelFiles) {
-            return fallbackDescriptor
-        }
-
-        if let installedCatalogDescriptor = catalogModels.first(where: {
-            modelFileExists($0, availableModelFiles: availableModelFiles)
-        }) {
-            return installedCatalogDescriptor
-        }
-
-        return fallbackDescriptor
-    }
-
-    private func model(_ descriptor: VoiceModelDescriptor, supports language: DictationLanguage) -> Bool {
-        if language == .auto { return descriptor.supportsAutomaticLanguageDetection }
-        if descriptor.languageCode == language.rawValue { return true }
-        guard descriptor.supportsLanguageSelection else { return false }
-        if let fixedCode = descriptor.languageCode, fixedCode != language.rawValue { return false }
-        return descriptor.supportedLanguageCodes?.contains(language.rawValue) ?? true
-    }
-
-    private func modelFileExists(
-        _ descriptor: VoiceModelDescriptor, availableModelFiles: Set<String>
-    ) -> Bool {
-        guard let localFileName = descriptor.localFileName else {
-            return false
-        }
-        return availableModelFiles.contains(localFileName)
-    }
-
-    private func applySnippetsToFinalText(_ text: String, locale: Locale) -> String {
-        guard let snippetMatcher else { return text }
-        return snippetMatcher.applyToFinal(text, locale: locale)
-    }
-
-    private func normalizeText(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    func endModelRemoval(_ lease: SpeechModelRemovalLease) {
+        speechModelRemovalCoordinator.end(lease)
     }
 
     private func currentAIProcessingConfiguration() -> AIProcessingConfiguration {
         withSessionLock {
-            currentOptions?.aiProcessing
+            activeAttempt?.options.aiProcessing
                 ?? AIProcessingConfiguration(enabled: false, selectedModelID: nil)
         }
     }
@@ -1682,381 +1841,129 @@ final class DictationRuntime: @unchecked Sendable {
         _ event: SoundFeedbackEvent, settings: SoundFeedbackConfiguration?
     ) {
         guard let settings, settings.enabled else { return }
-        soundFeedbackPlayer.play(event: event, volume: settings.volume)
-    }
-
-    private func shouldRunFinalAIProcessing() -> Bool {
-        withSessionLock {
-            guard let currentOptions else { return false }
-            return currentOptions.aiProcessing.applyToFinalResult
+        Task { @MainActor in
+            soundFeedbackPlayer.play(event: event, volume: settings.volume)
         }
     }
 
-    private func processLiveTextIfNeeded(_ text: String) -> String {
-        if let cooldownUntil = withSessionLock({ liveAIProcessingCooldownUntil }),
-            cooldownUntil > Date()
-        {
-            return text
-        }
-
-        let request = AIProcessingRequest(
-            text: text,
-            stage: .live,
-            locale: runningLocale,
-            configuration: currentAIProcessingConfiguration(),
-            appContextText: withSessionLock { currentOptions?.liveContextText },
-            dictionaryTerms: withSessionLock { currentOptions?.dictionaryTerms ?? [] }
-        )
-        let processingService = withSessionLock { aiProcessingService }
-
-        let semaphore = DispatchSemaphore(value: 0)
-        var outcome: AIProcessingOutcome = .bypassed(
-            text: text, reason: "AI processing did not run.")
-
-        Task {
-            outcome = await processingService.process(request)
-            semaphore.signal()
-        }
-
-        semaphore.wait()
-        if case .failedFallback(_, _, let reason) = outcome,
-            isTransientAILiveFailure(reason: reason)
-        {
-            withSessionLock {
-                liveAIProcessingCooldownUntil = Date().addingTimeInterval(8)
-            }
-        }
-        emitProcessingDiagnosticIfNeeded(outcome, stage: .live)
-        return outcome.text
+    private func enqueueLivePatchInsertion(_ result: LiveInsertionResult) async {
+        await dictationLivePatchDeliveryCoordinator.deliver(result)
     }
 
-    private func emitProcessingDiagnosticIfNeeded(
-        _ outcome: AIProcessingOutcome, stage: AIProcessingStage
-    ) {
-        switch outcome {
-        case .processed where stage == .final:
-            if let message = outcome.diagnosticMessage {
-                publishDiagnostic(message)
-            }
-        case .failedFallback:
-            if let message = outcome.diagnosticMessage {
-                if stage == .live {
-                    let shouldEmit = withSessionLock { () -> Bool in
-                        let now = Date()
-                        if let lastAt = lastLiveAIFailureDiagnosticAt,
-                            now.timeIntervalSince(lastAt) < 12,
-                            lastLiveAIFailureMessage == message
-                        {
-                            return false
-                        }
-                        lastLiveAIFailureDiagnosticAt = now
-                        lastLiveAIFailureMessage = message
-                        return true
-                    }
-                    guard shouldEmit else { return }
-                }
-                publishDiagnostic(message)
-            }
-        default:
-            break
+    private func insertLivePatch(_ patchText: String) {
+        guard !patchText.isEmpty else { return }
+        let maximumMutableCharacterCount = withSessionLock {
+            activeAttempt?.options.liveRewriteScope.maximumMutableCharacterCount ?? 72
         }
+        liveTextDeliveryCoordinator.insertLivePatch(
+            patchText,
+            maximumMutableCharacterCount: maximumMutableCharacterCount,
+            operations: makeLiveTextDeliveryOperations())
     }
 
-    private func resolvedLanguageCode(from final: FinalTranscript) -> String {
-        let detectedLanguage = final.language?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-
-        if let detectedLanguage, !detectedLanguage.isEmpty {
-            return detectedLanguage
+    private func waitForLiveInsertionTasks() async {
+        let generation = withSessionLock {
+            liveInsertionLifecycleCoordinator.currentGeneration
         }
-
-        return withSessionLock {
-            currentOptions?.language.rawValue ?? "auto"
-        }
+        await dictationLiveTranscriptCoordinator.currentSubmissionTask()?.value
+        await liveCoordinator().waitUntilIdle(generation: generation)
     }
 
-    private func locale(for languageCode: String) -> Locale? {
-        switch languageCode {
-        case "de":
-            return Locale(identifier: "de_DE")
-        case "en":
-            return Locale(identifier: "en_US")
-        default:
-            return nil
-        }
+    private func waitForInsertionQueue() async {
+        await insertionQueue.waitUntilIdle()
     }
 
-    private func cleanupSession() {
-        publishDebug("dictation.cleanup.begin")
-        let tasksToCancel = withSessionLock { () -> (Task<Void, Never>?, Task<Void, Never>?) in
-            let startTask = self.startTask
-            let pendingTask = self.pendingStreamingInsertionTask
-            self.startTask = nil
-            self.isStarting = false
-            self.isRunning = false
-            self.runningMode = nil
-            self.currentOptions = nil
-            self.target = nil
-            self.latestInsertedPreview = ""
-            self.snippetMatcher = nil
-            self.waitingForInsertionTarget = false
-            self.liveAIProcessingCooldownUntil = nil
-            self.lastLiveAIFailureDiagnosticAt = nil
-            self.lastLiveAIFailureMessage = nil
-            self.pendingStreamingInsertionTask = nil
-            self.speechActivityDetected = false
-            self.speechChunkStreak = 0
-            self.maxObservedRMS = 0
-            self.maxObservedPeak = 0
-            self.lastRecoverableInsertDiagnosticAt = nil
-            self.accessibilityPermissionGranted = false
-            return (startTask, pendingTask)
-        }
-        tasksToCancel.0?.cancel()
-        tasksToCancel.1?.cancel()
-        stopAudioCapture()
-        audioEngine.reset()
-        converter = nil
-        audioPreprocessor.reset()
-        whisperEngine.resetStreaming()
-        resumeMediaPlaybackBestEffort()
-        stableCommitter.reset()
-        publishSessionActivity(false)
-        scheduleRuntimeUnloadIfNeeded()
-        publishDebug("dictation.cleanup.end")
+    private func waitForProcessingQueue() async {
+        await audioProcessingQueue.waitUntilIdle()
     }
 
-    private func isTransientAILiveFailure(reason: String) -> Bool {
-        let lowered = reason.lowercased()
-        return lowered.contains("verbindung zum server konnte nicht hergestellt werden")
-            || lowered.contains("connection")
-            || lowered.contains("timed out")
-            || lowered.contains("timeout")
-            || lowered.contains("network")
+    private func invalidateLiveInsertionTasks() {
+        let generation = withSessionLock { () -> UInt64 in
+            liveInsertionLifecycleCoordinator.invalidateTranscriptUpdates()
+        }
+        notifyLiveCoordinatorOfInvalidation(before: generation)
     }
 
-    private func recoverTranscriptAfterStopFailure(_ error: Error) -> Bool {
-        let recoverySnapshot = withSessionLock { () -> (mode: DictationMode?, text: String, languageCode: String) in
-            (
-                mode: runningMode,
-                text: latestInsertedPreview.trimmingCharacters(in: .whitespacesAndNewlines),
-                languageCode: currentOptions?.language.rawValue ?? "auto"
-            )
-        }
-
-        guard recoverySnapshot.mode == .streaming, !recoverySnapshot.text.isEmpty else {
-            return false
-        }
-
-        publishTranscript(recoverySnapshot.text)
-        publishFinalTranscript(
-            FinalTranscriptEvent(
-                text: recoverySnapshot.text,
-                languageCode: recoverySnapshot.languageCode,
-                mode: .streaming,
-                deliveryOutcome: .failed(error.localizedDescription)
-            )
-        )
-        publishStatus("Idle")
-        publishDiagnostic(
-            "ASR-Finalisierung fehlgeschlagen. Letzter stabiler Live-Text wurde in der History gesichert."
-        )
-        playSoundFeedback(.stopped, settings: withSessionLock { currentOptions?.soundFeedback })
-        publishDebug(
-            "dictation.stop.recovered_from_error reason=\(error.localizedDescription) chars=\(recoverySnapshot.text.count)"
-        )
-        return true
+    private func liveCoordinator() -> LiveInsertionCoordinator {
+        withSessionLock { liveInsertionCoordinator }
     }
 
-    private func pauseMediaPlaybackBestEffort() {
-        pauseMediaIfPlaying(appName: "Music", bundleIdentifier: "com.apple.Music")
-        pauseMediaIfPlaying(appName: "Spotify", bundleIdentifier: "com.spotify.client")
-    }
-
-    private func resumeMediaPlaybackBestEffort() {
-        let identifiers = pausedMediaAppIdentifiers
-        guard !identifiers.isEmpty else { return }
-
-        if identifiers.contains("com.apple.Music") {
-            runAppleScriptBestEffort(
-                """
-                tell application "Music"
-                    play
-                end tell
-                """
-            )
-        }
-
-        if identifiers.contains("com.spotify.client") {
-            runAppleScriptBestEffort(
-                """
-                tell application "Spotify"
-                    play
-                end tell
-                """
-            )
-        }
-
-        pausedMediaAppIdentifiers.removeAll()
-    }
-
-    private func pauseMediaIfPlaying(appName: String, bundleIdentifier: String) {
-        guard !NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
-            .isEmpty
-        else { return }
-
-        let descriptor = runAppleScriptBestEffort(
-            """
-            tell application "\(appName)"
-                if player state is playing then
-                    pause
-                    return "paused"
-                end if
-                return "noop"
-            end tell
-            """
-        )
-
-        if descriptor?.stringValue == "paused" {
-            pausedMediaAppIdentifiers.insert(bundleIdentifier)
-        }
+    private func notifyLiveCoordinatorOfInvalidation(before generation: UInt64) {
+        let coordinator = liveCoordinator()
+        _ = liveInsertionLifecycleCoordinator.notifyInsertionCoordinatorAfterUnlock(
+            coordinator,
+            invalidatedBefore: generation)
     }
 
     @discardableResult
-    private func runAppleScriptBestEffort(_ source: String) -> NSAppleEventDescriptor? {
-        guard let script = NSAppleScript(source: source) else {
-            return nil
-        }
-
-        var error: NSDictionary?
-        let descriptor = script.executeAndReturnError(&error)
-        if let error, let message = error[NSAppleScript.errorMessage] as? String {
-            publishDiagnostic("Media control skipped: \(message)")
-        }
-        return descriptor
+    private func cleanupSession(sessionID: UUID) async -> Bool {
+        await sessionCleanupCoordinator.cleanup(sessionID: sessionID)
     }
 
     private func scheduleRuntimeUnloadIfNeeded() {
-        guard withSessionLock({ runtimePrepared }) else {
-            cancelRuntimeUnloadTask()
-            return
-        }
-
-        let timeout = withSessionLock { voiceModelActiveDuration.seconds }
-        guard let timeout else {
-            cancelRuntimeUnloadTask()
-            return
-        }
-
-        cancelRuntimeUnloadTask()
-        let task = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-            guard let self else { return }
-            guard !Task.isCancelled else { return }
-            self.unloadPreparedRuntimeIfNeeded()
-        }
-
-        withSessionLock {
-            runtimeUnloadTask = task
-        }
-        publishDebug("runtime.unload.scheduled after=\(Int(timeout))s")
+        speechRuntimeLifecycleCoordinator.scheduleUnloadIfNeeded()
     }
 
     private func cancelRuntimeUnloadTask() {
-        let task = withSessionLock {
-            let task = runtimeUnloadTask
-            runtimeUnloadTask = nil
-            return task
-        }
-        task?.cancel()
+        speechRuntimeLifecycleCoordinator.cancelPendingUnload()
     }
 
-    private func unloadPreparedRuntimeIfNeeded() {
-        let shouldUnload = withSessionLock {
-            guard runtimePrepared else { return false }
-            guard !isRunning, !isStarting else { return false }
-            runtimePrepared = false
-            loadedModelPath = nil
-            loadedConfig = nil
-            return true
-        }
-
-        guard shouldUnload else {
-            scheduleRuntimeUnloadIfNeeded()
-            return
-        }
-
-        whisperEngine.resetStreaming()
-        whisperEngine = WhisperCppEngine()
-        bindEngineCallbacks()
-        publishDiagnostic(
-            "ASR runtime war im Leerlauf zu lange inaktiv und wird beim nächsten Start neu geladen."
-        )
-        publishDebug("runtime.unload.completed")
+    private func cancelRuntimeUnloadTaskAndWait() async {
+        await speechRuntimeLifecycleCoordinator.cancelPendingUnloadAndWait()
     }
 
-    private func abortSession(reason: String) {
-        let feedback = withSessionLock { currentOptions?.soundFeedback }
-        cleanupSession()
-        publishStatus("Error")
-        publishDiagnostic(reason)
-        playSoundFeedback(.failed, settings: feedback)
+    private func abortSession(reason: String) async {
+        await abortSession(reason: reason, requiredActiveSession: nil)
     }
 
-    private func publishStatus(_ value: String) {
-        DispatchQueue.main.async { [weak self] in
-            self?.onStatus?(value)
+    private func abortSession(reason: String, requiredActiveSession: UUID?) async {
+        await sessionAbortCoordinator.abort(
+            reason: reason,
+            requiredActiveSession: requiredActiveSession)
+    }
+
+    private func finishSessionDelivery(_ outcome: FinalTranscriptDeliveryOutcome, sessionID: UUID) {
+        let operationID = UUID()
+        switch outcome {
+        case .failed(let reason):
+            _ = withSessionLock {
+                sessionState.failDelivery(sessionID: sessionID, operationID: operationID, reason: reason)
+            }
+        case .inserted, .copiedToClipboard, .historyOnlyNoTarget:
+            _ = withSessionLock {
+                sessionState.completeDelivery(sessionID: sessionID, operationID: operationID)
+            }
         }
+    }
+
+    private func publishStatus(
+        _ value: DictationRuntimeStatus,
+        ifSessionStatusGenerationIs generation: UInt64
+    ) {
+        eventPublisher.publishStatus(value, ifSessionStatusGenerationIs: generation)
+    }
+
+    private func publishStatus(_ value: DictationRuntimeStatus, forSessionID sessionID: UUID) {
+        eventPublisher.publishStatus(value, forSessionID: sessionID)
     }
 
     private func publishDiagnostic(_ value: String) {
-        DispatchQueue.main.async { [weak self] in
-            self?.onDiagnostic?(value)
-        }
+        eventPublisher.publishDiagnostic(value)
     }
 
     private func publishDebug(_ value: String) {
-        DispatchQueue.main.async { [weak self] in
-            self?.onDebugEvent?(value)
-        }
+        eventPublisher.publishDebugEvent(value)
     }
 
     private func publishTranscript(_ value: String) {
-        DispatchQueue.main.async { [weak self] in
-            self?.onTranscript?(value)
-        }
+        eventPublisher.publishTranscript(value)
     }
 
     private func publishFinalTranscript(_ value: FinalTranscriptEvent) {
-        DispatchQueue.main.async { [weak self] in
-            self?.onFinalTranscript?(value)
-        }
+        eventPublisher.publishFinalTranscript(value)
     }
 
     private func publishSessionActivity(_ isActive: Bool) {
-        DispatchQueue.main.async { [weak self] in
-            self?.onSessionActivityChanged?(isActive)
-        }
-    }
-}
-
-extension String {
-    fileprivate func commonPrefixLength(with other: String) -> Int {
-        var lhsIndex = startIndex
-        let rhs = other
-        var rhsIndex = rhs.startIndex
-        var length = 0
-
-        while lhsIndex < endIndex,
-            rhsIndex < rhs.endIndex,
-            self[lhsIndex] == rhs[rhsIndex]
-        {
-            length += 1
-            formIndex(after: &lhsIndex)
-            rhs.formIndex(after: &rhsIndex)
-        }
-
-        return length
+        eventPublisher.publishSessionActivityChanged(isActive)
     }
 }

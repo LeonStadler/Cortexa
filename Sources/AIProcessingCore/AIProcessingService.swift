@@ -11,6 +11,7 @@ public enum AIProcessingError: LocalizedError {
     case providerUnavailable(String)
     case modelUnavailable(String)
     case modelNotFound(String)
+    case remoteHTTPStatus(Int)
 
     public var errorDescription: String? {
         switch self {
@@ -19,7 +20,19 @@ public enum AIProcessingError: LocalizedError {
             return reason
         case .modelNotFound(let modelID):
             return "AI model \(modelID) was not found."
+        case .remoteHTTPStatus(let status):
+            return "Remote AI provider request failed (HTTP \(status))."
         }
+    }
+
+    var isTransient: Bool {
+        guard case .remoteHTTPStatus(let status) = self else { return false }
+        return status == 408 || status == 429 || (500...599).contains(status)
+    }
+
+    var requiresConfigurationChange: Bool {
+        guard case .remoteHTTPStatus(let status) = self else { return false }
+        return [400, 401, 403, 404, 422].contains(status)
     }
 }
 
@@ -128,11 +141,19 @@ public struct AIProcessingService: Sendable {
             }
             return .processed(text: normalized, modelID: model.id)
         } catch {
+            let reason = "AI processing failed: \(error.localizedDescription). Keeping the original text."
+            if let providerError = error as? AIProcessingError,
+               case .remoteHTTPStatus(let status) = providerError {
+                return .httpFailure(text: request.text, modelID: model.id, status: status)
+            }
+            if let urlError = error as? URLError,
+               [.timedOut, .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet].contains(urlError.code) {
+                return .retryableFallback(text: request.text, modelID: model.id, reason: reason)
+            }
             return .failedFallback(
                 text: request.text,
                 modelID: model.id,
-                reason:
-                    "AI processing failed: \(error.localizedDescription). Keeping the original text."
+                reason: reason
             )
         }
     }

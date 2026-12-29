@@ -21,7 +21,7 @@ EOF
   exit 1
 }
 
-if [[ $# -lt 1 || $# -gt 2 ]]; then
+if [[ $# -lt 1 || $# -gt 3 ]]; then
   usage
 fi
 
@@ -81,7 +81,7 @@ OUTPUT_BASE="${E2E_DIR}/transcript"
 CLI_STDOUT_LOG="${E2E_DIR}/stdout.log"
 CLI_STDERR_LOG="${E2E_DIR}/stderr.log"
 
-if ! "${CLI_PATH}" \
+if "${CLI_PATH}" \
   -m "${MODEL_PATH}" \
   -f "${SPEECH_SAMPLE_PATH}" \
   -l en \
@@ -90,8 +90,11 @@ if ! "${CLI_PATH}" \
   -nt \
   >"${CLI_STDOUT_LOG}" \
   2>"${CLI_STDERR_LOG}"; then
+  :
+else
+  CLI_EXIT_STATUS="$?"
   E2E_ERROR="$(sed -n '1,20p' "${CLI_STDERR_LOG}")"
-  error "whisper-cli transcription failed: ${E2E_ERROR}"
+  error "whisper-cli transcription failed with exit status ${CLI_EXIT_STATUS}: ${E2E_ERROR:-<empty stderr>}"
 fi
 
 if [[ ! -s "${OUTPUT_BASE}.txt" ]]; then

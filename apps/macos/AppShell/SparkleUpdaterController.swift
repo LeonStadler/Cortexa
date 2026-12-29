@@ -55,22 +55,37 @@ final class SparkleUpdaterController: ObservableObject {
     @Published private(set) var feedURLDescription: String
 
     private let updaterController: SPUStandardUpdaterController?
+    private let checkForUpdatesOperation: (() -> Void)?
+    private let automaticallyChecksOperation: ((Bool) -> Void)?
+    private let stateResetDelayNanoseconds: UInt64
     private var pendingStateResetTask: Task<Void, Never>?
 
-    init(configuration: MacAppConfiguration = .load()) {
+    init(
+        configuration: MacAppConfiguration = .load(),
+        checkForUpdatesOperation: (() -> Void)? = nil,
+        automaticallyChecksOperation: ((Bool) -> Void)? = nil,
+        stateResetDelayNanoseconds: UInt64 = 1_500_000_000
+    ) {
         self.state = configuration.isUpdaterConfigured ? .ready : .notConfigured
         self.feedURLDescription = configuration.sparkleFeedDisplayText
+        self.checkForUpdatesOperation = checkForUpdatesOperation
+        self.automaticallyChecksOperation = automaticallyChecksOperation
+        self.stateResetDelayNanoseconds = stateResetDelayNanoseconds
 
         guard configuration.isUpdaterConfigured else {
             self.updaterController = nil
             return
         }
 
-        self.updaterController = SPUStandardUpdaterController(
-            startingUpdater: true,
-            updaterDelegate: nil,
-            userDriverDelegate: nil
-        )
+        if checkForUpdatesOperation != nil {
+            self.updaterController = nil
+        } else {
+            self.updaterController = SPUStandardUpdaterController(
+                startingUpdater: true,
+                updaterDelegate: nil,
+                userDriverDelegate: nil
+            )
+        }
     }
 
     var statusText: String {
@@ -82,7 +97,7 @@ final class SparkleUpdaterController: ObservableObject {
     }
 
     func checkForUpdates() {
-        guard let updaterController else {
+        guard configurationAllowsManualChecks else {
             state = .notConfigured
             return
         }
@@ -90,19 +105,30 @@ final class SparkleUpdaterController: ObservableObject {
         state = .checking
         pendingStateResetTask?.cancel()
         pendingStateResetTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            try? await Task.sleep(nanoseconds: self?.stateResetDelayNanoseconds ?? 1_500_000_000)
             guard let self else { return }
             guard !Task.isCancelled else { return }
             if self.state == .checking {
                 self.state = .ready
             }
         }
-        updaterController.checkForUpdates(nil)
+        if let checkForUpdatesOperation {
+            checkForUpdatesOperation()
+        } else {
+            updaterController?.checkForUpdates(nil)
+        }
     }
 
     func setAutomaticallyChecksEnabled(_ enabled: Bool) {
-        guard let updaterController else { return }
-        updaterController.updater.automaticallyChecksForUpdates = enabled
+        if let automaticallyChecksOperation {
+            automaticallyChecksOperation(enabled)
+        } else {
+            updaterController?.updater.automaticallyChecksForUpdates = enabled
+        }
+    }
+
+    private var configurationAllowsManualChecks: Bool {
+        state.allowsManualCheck
     }
 }
 #else
@@ -144,6 +170,9 @@ final class SparkleUpdaterController: ObservableObject {
 
     @Published private(set) var state: UpdaterState = .unavailableFramework
     @Published private(set) var feedURLDescription: String = ""
+    private let checkForUpdatesOperation: (() -> Void)?
+    private let automaticallyChecksOperation: ((Bool) -> Void)?
+    private let stateResetDelayNanoseconds: UInt64
     private var pendingStateResetTask: Task<Void, Never>?
 
     var statusText: String {
@@ -154,26 +183,35 @@ final class SparkleUpdaterController: ObservableObject {
         state.allowsManualCheck
     }
 
-    init(configuration: MacAppConfiguration = .load()) {
+    init(
+        configuration: MacAppConfiguration = .load(),
+        checkForUpdatesOperation: (() -> Void)? = nil,
+        automaticallyChecksOperation: ((Bool) -> Void)? = nil,
+        stateResetDelayNanoseconds: UInt64 = 1_500_000_000
+    ) {
         state = configuration.isUpdaterConfigured ? .ready : .notConfigured
         feedURLDescription = configuration.sparkleFeedDisplayText
+        self.checkForUpdatesOperation = checkForUpdatesOperation
+        self.automaticallyChecksOperation = automaticallyChecksOperation
+        self.stateResetDelayNanoseconds = stateResetDelayNanoseconds
     }
 
     func checkForUpdates() {
         state = .checking
         pendingStateResetTask?.cancel()
         pendingStateResetTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            try? await Task.sleep(nanoseconds: self?.stateResetDelayNanoseconds ?? 1_500_000_000)
             guard let self else { return }
             guard !Task.isCancelled else { return }
             if self.state == .checking {
                 self.state = .ready
             }
         }
+        checkForUpdatesOperation?()
     }
 
     func setAutomaticallyChecksEnabled(_ enabled: Bool) {
-        _ = enabled
+        automaticallyChecksOperation?(enabled)
     }
 }
 #endif

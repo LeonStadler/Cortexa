@@ -34,6 +34,16 @@ public enum VoiceModelInstallState: String, Codable, Equatable, Sendable {
     case unavailable
 }
 
+/// Runtime identity derived from the catalog's persisted runtime identifier.
+/// Unknown identifiers stay representable so newer catalogs remain diagnosable.
+public enum VoiceModelRuntime: Equatable, Sendable {
+    case whisperCpp
+    case fluidAudio
+    case nemoSpeech
+    case unregistered
+    case unsupported(String)
+}
+
 public struct VoiceModelDescriptor: Identifiable, Codable, Equatable, Sendable {
     public let id: String
     public let providerID: String
@@ -57,6 +67,40 @@ public struct VoiceModelDescriptor: Identifiable, Codable, Equatable, Sendable {
     public let localFileName: String?
     public let downloadIdentifier: String?
     public let runtimeID: String?
+    private let supportsInitialPromptOverride: Bool?
+
+    public var runtime: VoiceModelRuntime {
+        switch runtimeID {
+        case "whisper.cpp":
+            return .whisperCpp
+        case "fluidAudio":
+            return .fluidAudio
+        case "nemo-speech":
+            return .nemoSpeech
+        case let runtimeID?:
+            return .unsupported(runtimeID)
+        case nil where providerID == VoiceProviderID.whisperCpp.rawValue:
+            return .whisperCpp
+        case nil:
+            return .unregistered
+        }
+    }
+
+    /// Whether this specific model can apply an initial vocabulary prompt.
+    public var supportsInitialPrompt: Bool {
+        if let supportsInitialPromptOverride { return supportsInitialPromptOverride }
+        if case .whisperCpp = runtime { return true }
+        return false
+    }
+
+    public func supports(languageCode: String) -> Bool {
+        if languageCode == "auto" { return supportsAutomaticLanguageDetection }
+        if let fixedLanguageCode = self.languageCode { return fixedLanguageCode == languageCode }
+        if let supportedLanguageCodes {
+            return supportedLanguageCodes.contains(languageCode)
+        }
+        return supportsLanguageSelection
+    }
 
     public init(
         id: String,
@@ -81,6 +125,104 @@ public struct VoiceModelDescriptor: Identifiable, Codable, Equatable, Sendable {
         downloadIdentifier: String? = nil,
         runtimeID: String? = nil
     ) {
+        self.init(
+            id: id,
+            providerID: providerID,
+            displayName: displayName,
+            languageCode: languageCode,
+            languageScope: languageScope,
+            supportsTranslationToEnglish: supportsTranslationToEnglish,
+            supportsLiveTranscription: supportsLiveTranscription,
+            supportsAutomaticLanguageDetection: supportsAutomaticLanguageDetection,
+            supportsLanguageSelection: supportsLanguageSelection,
+            supportsQualityProfile: supportsQualityProfile,
+            preferredCompatibleModelID: preferredCompatibleModelID,
+            supportedLanguageCodes: supportedLanguageCodes,
+            maximumRecordingDurationSeconds: maximumRecordingDurationSeconds,
+            speedScore: speedScore,
+            accuracyScore: accuracyScore,
+            sizeLabel: sizeLabel,
+            expectedDownloadBytes: expectedDownloadBytes,
+            installState: installState,
+            localFileName: localFileName,
+            downloadIdentifier: downloadIdentifier,
+            runtimeID: runtimeID,
+            supportsInitialPromptOverride: nil)
+    }
+
+    public init(
+        id: String,
+        providerID: String,
+        displayName: String,
+        languageCode: String?,
+        languageScope: VoiceModelLanguageScope,
+        supportsTranslationToEnglish: Bool,
+        supportsLiveTranscription: Bool = true,
+        supportsAutomaticLanguageDetection: Bool = true,
+        supportsLanguageSelection: Bool = true,
+        supportsQualityProfile: Bool = true,
+        preferredCompatibleModelID: String? = nil,
+        supportedLanguageCodes: Set<String>? = nil,
+        maximumRecordingDurationSeconds: Int? = nil,
+        speedScore: Int,
+        accuracyScore: Int,
+        sizeLabel: String,
+        expectedDownloadBytes: Int64? = nil,
+        installState: VoiceModelInstallState,
+        localFileName: String? = nil,
+        downloadIdentifier: String? = nil,
+        runtimeID: String? = nil,
+        supportsInitialPrompt: Bool
+    ) {
+        self.init(
+            id: id,
+            providerID: providerID,
+            displayName: displayName,
+            languageCode: languageCode,
+            languageScope: languageScope,
+            supportsTranslationToEnglish: supportsTranslationToEnglish,
+            supportsLiveTranscription: supportsLiveTranscription,
+            supportsAutomaticLanguageDetection: supportsAutomaticLanguageDetection,
+            supportsLanguageSelection: supportsLanguageSelection,
+            supportsQualityProfile: supportsQualityProfile,
+            preferredCompatibleModelID: preferredCompatibleModelID,
+            supportedLanguageCodes: supportedLanguageCodes,
+            maximumRecordingDurationSeconds: maximumRecordingDurationSeconds,
+            speedScore: speedScore,
+            accuracyScore: accuracyScore,
+            sizeLabel: sizeLabel,
+            expectedDownloadBytes: expectedDownloadBytes,
+            installState: installState,
+            localFileName: localFileName,
+            downloadIdentifier: downloadIdentifier,
+            runtimeID: runtimeID,
+            supportsInitialPromptOverride: supportsInitialPrompt)
+    }
+
+    init(
+        id: String,
+        providerID: String,
+        displayName: String,
+        languageCode: String?,
+        languageScope: VoiceModelLanguageScope,
+        supportsTranslationToEnglish: Bool,
+        supportsLiveTranscription: Bool,
+        supportsAutomaticLanguageDetection: Bool,
+        supportsLanguageSelection: Bool,
+        supportsQualityProfile: Bool,
+        preferredCompatibleModelID: String?,
+        supportedLanguageCodes: Set<String>?,
+        maximumRecordingDurationSeconds: Int?,
+        speedScore: Int,
+        accuracyScore: Int,
+        sizeLabel: String,
+        expectedDownloadBytes: Int64?,
+        installState: VoiceModelInstallState,
+        localFileName: String?,
+        downloadIdentifier: String?,
+        runtimeID: String?,
+        supportsInitialPromptOverride: Bool?
+    ) {
         self.id = id
         self.providerID = providerID
         self.displayName = displayName
@@ -102,6 +244,7 @@ public struct VoiceModelDescriptor: Identifiable, Codable, Equatable, Sendable {
         self.localFileName = localFileName
         self.downloadIdentifier = downloadIdentifier
         self.runtimeID = runtimeID
+        self.supportsInitialPromptOverride = supportsInitialPromptOverride
     }
 }
 
@@ -136,6 +279,12 @@ public enum LocalVoiceModelCatalog {
     public static let proModelExpectedBytes: Int64 = 487_601_958
     /// NVIDIA Parakeet TDT v3 Q8 GGUF (Hugging Face file metadata).
     public static let parakeetExpectedBytes: Int64 = 713_975_456
+
+    /// Immutable Hugging Face commits used by newly installed model artifacts.
+    public static let whisperModelRepository = "ggerganov/whisper.cpp"
+    public static let whisperModelRevision = "5359861c739e955e79d9a303bcbc70fb988958b1"
+    public static let parakeetModelRepository = "nvidia/parakeet-tdt-0.6b-v3"
+    public static let parakeetModelRevision = "541d1f99c6b0c3cd0b11a95167540bb8edefd82b"
 
     public static func formattedDownloadSize(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
@@ -218,13 +367,14 @@ public enum LocalVoiceModelCatalog {
             displayName: "Ultra V3 Turbo", languageCode: nil, languageScope: .all,
             supportsTranslationToEnglish: true, speedScore: 8, accuracyScore: 8,
             sizeLabel: "1.6 GB", installState: .downloadable,
-            localFileName: "ggml-large-v3-turbo.bin", downloadIdentifier: "large-v3-turbo"),
+            localFileName: "ggml-large-v3-turbo.bin", downloadIdentifier: "large-v3-turbo",
+            supportsInitialPrompt: true),
         VoiceModelDescriptor(
             id: "whisper.ultra", providerID: VoiceProviderID.whisperCpp.rawValue,
             displayName: "Ultra", languageCode: nil, languageScope: .all,
             supportsTranslationToEnglish: true, speedScore: 6, accuracyScore: 10, sizeLabel: "3 GB",
             installState: .downloadable, localFileName: "ggml-large-v3.bin",
-            downloadIdentifier: "large-v3"),
+            downloadIdentifier: "large-v3", supportsInitialPrompt: true),
         VoiceModelDescriptor(
             id: "whisper.pro", providerID: VoiceProviderID.whisperCpp.rawValue, displayName: "Pro",
             languageCode: nil, languageScope: .all, supportsTranslationToEnglish: true,
@@ -232,7 +382,8 @@ public enum LocalVoiceModelCatalog {
             sizeLabel: formattedDownloadSize(proModelExpectedBytes),
             expectedDownloadBytes: proModelExpectedBytes,
             installState: .downloadable,
-            localFileName: "ggml-small.bin", downloadIdentifier: "small"),
+            localFileName: "ggml-small.bin", downloadIdentifier: "small",
+            supportsInitialPrompt: true),
         VoiceModelDescriptor(
             id: "whisper.pro.en", providerID: VoiceProviderID.whisperCpp.rawValue,
             displayName: "Pro (English)", languageCode: "en", languageScope: .english,
@@ -242,7 +393,7 @@ public enum LocalVoiceModelCatalog {
             sizeLabel: formattedDownloadSize(proModelExpectedBytes),
             expectedDownloadBytes: proModelExpectedBytes,
             installState: .downloadable, localFileName: "ggml-small.en.bin",
-            downloadIdentifier: "small.en"),
+            downloadIdentifier: "small.en", supportsInitialPrompt: true),
         VoiceModelDescriptor(
             id: defaultModelID, providerID: VoiceProviderID.whisperCpp.rawValue,
             displayName: "Standard", languageCode: nil, languageScope: .all,
@@ -250,7 +401,7 @@ public enum LocalVoiceModelCatalog {
             sizeLabel: formattedDownloadSize(defaultModelExpectedBytes),
             expectedDownloadBytes: defaultModelExpectedBytes,
             installState: .requiredFirstRun, localFileName: defaultModelFileName,
-            downloadIdentifier: "base"),
+            downloadIdentifier: "base", supportsInitialPrompt: true),
         VoiceModelDescriptor(
             id: "whisper.standard.en", providerID: VoiceProviderID.whisperCpp.rawValue,
             displayName: "Standard (English)", languageCode: "en", languageScope: .english,
@@ -260,13 +411,13 @@ public enum LocalVoiceModelCatalog {
             sizeLabel: formattedDownloadSize(defaultModelExpectedBytes),
             expectedDownloadBytes: defaultModelExpectedBytes,
             installState: .downloadable, localFileName: "ggml-base.en.bin",
-            downloadIdentifier: "base.en"),
+            downloadIdentifier: "base.en", supportsInitialPrompt: true),
         VoiceModelDescriptor(
             id: "whisper.nano", providerID: VoiceProviderID.whisperCpp.rawValue,
             displayName: "Nano", languageCode: nil, languageScope: .all,
             supportsTranslationToEnglish: true, speedScore: 9, accuracyScore: 3,
             sizeLabel: "150 MB", installState: .downloadable, localFileName: "ggml-base-q5_1.bin",
-            downloadIdentifier: "base-q5_1"),
+            downloadIdentifier: "base-q5_1", supportsInitialPrompt: true),
         VoiceModelDescriptor(
             id: "whisper.nano.en", providerID: VoiceProviderID.whisperCpp.rawValue,
             displayName: "Nano (English)", languageCode: "en", languageScope: .english,
@@ -274,13 +425,14 @@ public enum LocalVoiceModelCatalog {
             preferredCompatibleModelID: "whisper.nano",
             speedScore: 9, accuracyScore: 3,
             sizeLabel: "150 MB", installState: .downloadable,
-            localFileName: "ggml-base.en-q5_1.bin", downloadIdentifier: "base.en-q5_1"),
+            localFileName: "ggml-base.en-q5_1.bin", downloadIdentifier: "base.en-q5_1",
+            supportsInitialPrompt: true),
         VoiceModelDescriptor(
             id: "whisper.fast", providerID: VoiceProviderID.whisperCpp.rawValue,
             displayName: "Fast", languageCode: nil, languageScope: .all,
             supportsTranslationToEnglish: true, speedScore: 10, accuracyScore: 1,
             sizeLabel: "75 MB", installState: .downloadable, localFileName: "ggml-tiny.bin",
-            downloadIdentifier: "tiny"),
+            downloadIdentifier: "tiny", supportsInitialPrompt: true),
         VoiceModelDescriptor(
             id: "whisper.fast.en", providerID: VoiceProviderID.whisperCpp.rawValue,
             displayName: "Fast (English)", languageCode: "en", languageScope: .english,
@@ -288,7 +440,7 @@ public enum LocalVoiceModelCatalog {
             preferredCompatibleModelID: "whisper.fast",
             speedScore: 10, accuracyScore: 1,
             sizeLabel: "75 MB", installState: .downloadable, localFileName: "ggml-tiny.en.bin",
-            downloadIdentifier: "tiny.en"),
+            downloadIdentifier: "tiny.en", supportsInitialPrompt: true),
     ]
 
     private static let parakeetModels: [VoiceModelDescriptor] = [

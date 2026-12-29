@@ -10,22 +10,13 @@ final class MacAppStateLifecyclePolicyFacade {
 
     private let appConfiguration: MacAppConfiguration
     private let appendDiagnostic: (String) -> Void
-    private let currentOpenSettingsHandler: () -> (() -> Void)?
-    private let currentDockPolicySettingsReopenWorkItem: () -> DispatchWorkItem?
-    private let setDockPolicySettingsReopenWorkItem: (DispatchWorkItem?) -> Void
 
     init(
         appConfiguration: MacAppConfiguration,
-        appendDiagnostic: @escaping (String) -> Void,
-        currentOpenSettingsHandler: @escaping () -> (() -> Void)?,
-        currentDockPolicySettingsReopenWorkItem: @escaping () -> DispatchWorkItem?,
-        setDockPolicySettingsReopenWorkItem: @escaping (DispatchWorkItem?) -> Void
+        appendDiagnostic: @escaping (String) -> Void
     ) {
         self.appConfiguration = appConfiguration
         self.appendDiagnostic = appendDiagnostic
-        self.currentOpenSettingsHandler = currentOpenSettingsHandler
-        self.currentDockPolicySettingsReopenWorkItem = currentDockPolicySettingsReopenWorkItem
-        self.setDockPolicySettingsReopenWorkItem = setDockPolicySettingsReopenWorkItem
     }
 
     func bindUpdater(_ updaterController: SparkleUpdaterController?) {
@@ -47,21 +38,6 @@ final class MacAppStateLifecyclePolicyFacade {
             )
         }
         return ok
-    }
-
-    func scheduleSettingsReopenAfterDockPolicyChange() {
-        guard currentOpenSettingsHandler() != nil else { return }
-
-        currentDockPolicySettingsReopenWorkItem()?.cancel()
-
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.setDockPolicySettingsReopenWorkItem(nil)
-            self.currentOpenSettingsHandler()?()
-        }
-
-        setDockPolicySettingsReopenWorkItem(work)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.065, execute: work)
     }
 
     func syncLaunchOnLogin(isEnabled: Bool) {
@@ -87,6 +63,12 @@ final class MacAppStateLifecyclePolicyFacade {
     }
 
     func updaterStateSnapshot() -> (configured: Bool, feedURLText: String, statusText: String) {
+        if let updaterController {
+            return (
+                configured: updaterController.isConfigured,
+                feedURLText: updaterController.feedURLDescription,
+                statusText: updaterController.statusText)
+        }
         let configured = appConfiguration.isUpdaterConfigured
         let feedURLText = appConfiguration.sparkleFeedURL?.absoluteString ?? ""
         let statusText = configured ? "Updater konfiguriert" : "Updater nicht konfiguriert"
@@ -113,10 +95,6 @@ extension MacAppState {
         lifecyclePolicyFacade.applyActivationPolicy(showInDock: showInDock)
     }
 
-    func scheduleSettingsReopenAfterDockPolicyChange() {
-        lifecyclePolicyFacade.scheduleSettingsReopenAfterDockPolicyChange()
-    }
-
     func syncLaunchOnLogin() {
         lifecyclePolicyFacade.syncLaunchOnLogin(isEnabled: launchOnLoginEnabled)
     }
@@ -125,10 +103,4 @@ extension MacAppState {
         lifecyclePolicyFacade.syncAutomaticUpdateChecks(automaticallyCheckForUpdates)
     }
 
-    func updateUpdaterState() {
-        let snapshot = lifecyclePolicyFacade.updaterStateSnapshot()
-        updaterConfigured = snapshot.configured
-        updaterFeedURLText = snapshot.feedURLText
-        updaterStatusText = snapshot.statusText
-    }
 }

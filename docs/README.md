@@ -6,6 +6,8 @@
 | ---------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | [features-and-implementation.md](features-and-implementation.md) | Funktionsumfang nach Plattform und Zuordnung zu Swift-Paketen / AppShell  |
 | [system-design.md](system-design.md)                             | Architektur, Datenflüsse, Session-State-Machine, Sicherheit & Performance |
+| [architecture-review-and-roadmap.md](architecture-review-and-roadmap.md) | Aktuelles Architektur-Review, Modell-Lifecycle, Entscheidungen und Umsetzungsplan für Issue #28 |
+| [architecture-manual-acceptance.md](architecture-manual-acceptance.md) | Schrittweise manuelle Abnahme für den Architekturbranch und lokale Test-DMGs |
 | [api-design.md](api-design.md)                                   | Öffentliche Protokolle, Konfigurationstypen, Pipeline-Reihenfolge         |
 | [licensing.md](licensing.md)                                     | Apache-2.0, Marken und Weitergabe                                         |
 | [third-party-notices.md](third-party-notices.md)                 | Mitgelieferte Drittanbieter-Lizenztexte und Modellattributionen            |

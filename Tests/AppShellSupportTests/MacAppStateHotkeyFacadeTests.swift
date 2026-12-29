@@ -85,6 +85,8 @@ final class MacAppStateHotkeyFacadeTests: XCTestCase {
 }
 
 private final class HotkeyManagerSpy: GlobalHotkeyRegistering {
+    var onBindTarget: (() -> Void)?
+    func registerBindTargetShortcut(_ shortcut: HotkeyBinding?) -> Bool { true }
     struct RegisterCall {
         let shortcut: HotkeyBinding
         let shortcutEnabled: Bool

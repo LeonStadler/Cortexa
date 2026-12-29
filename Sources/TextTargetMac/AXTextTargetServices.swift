@@ -2,7 +2,8 @@ import Foundation
 
 #if os(macOS)
 import AppKit
-import ApplicationServices
+// The SDK exposes the immutable AX prompt key as a mutable C global. Read it only on main.
+@preconcurrency import ApplicationServices
 
 private func runOnMainThread<T>(_ work: () throws -> T) throws -> T {
     if Thread.isMainThread {
@@ -21,66 +22,11 @@ private enum AXFocusedElementProbe {
 
 private enum AXAccessEvaluator {
     static func permissionSnapshot(promptIfNeeded: Bool = false) -> AccessibilityTrustSnapshot {
-        let fallbackProbe = FocusedTextTargetProbeResult.noFocusedElement(
-            frontmostBundleIdentifier: NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        )
-        return (try? runOnMainThread {
-            if AXIsProcessTrusted() {
-                return AccessibilityTrustSnapshot(
-                    permissionState: .granted,
-                    probeResult: focusedTextTargetProbe(),
-                    frontmostBundleIdentifier: NSWorkspace.shared.frontmostApplication?
-                        .bundleIdentifier
-                )
-            }
-
-            let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-            let options = [promptKey: promptIfNeeded] as CFDictionary
-            if AXIsProcessTrustedWithOptions(options) {
-                return AccessibilityTrustSnapshot(
-                    permissionState: .granted,
-                    probeResult: focusedTextTargetProbe(),
-                    frontmostBundleIdentifier: NSWorkspace.shared.frontmostApplication?
-                        .bundleIdentifier
-                )
-            }
-
-            let probe = focusedTextTargetProbe()
-            switch probe {
-            case .target, .noFocusedElement:
-                return AccessibilityTrustSnapshot(
-                    permissionState: .denied,
-                    probeResult: probe,
-                    frontmostBundleIdentifier: NSWorkspace.shared.frontmostApplication?
-                        .bundleIdentifier
-                )
-            case .apiDisabled:
-                return AccessibilityTrustSnapshot(
-                    permissionState: .denied,
-                    probeResult: probe,
-                    frontmostBundleIdentifier: NSWorkspace.shared.frontmostApplication?
-                        .bundleIdentifier
-                )
-            case .unsupportedTarget, .unableToReadValue:
-                return AccessibilityTrustSnapshot(
-                    permissionState: .denied,
-                    probeResult: probe,
-                    frontmostBundleIdentifier: NSWorkspace.shared.frontmostApplication?
-                        .bundleIdentifier
-                )
-            case .probeFailed:
-                return AccessibilityTrustSnapshot(
-                    permissionState: .denied,
-                    probeResult: probe,
-                    frontmostBundleIdentifier: NSWorkspace.shared.frontmostApplication?
-                        .bundleIdentifier
-                )
-            }
-        }) ?? AccessibilityTrustSnapshot(
-            permissionState: .denied,
-            probeResult: fallbackProbe,
-            frontmostBundleIdentifier: NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        )
+        let trusted = AXTextAccess.isTrusted(promptIfNeeded: promptIfNeeded)
+        return AccessibilityTrustSnapshot(
+            permissionState: trusted ? .granted : .denied,
+            probeResult: focusedTextTargetProbe(),
+            frontmostBundleIdentifier: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
     }
 
     static func permissionState(promptIfNeeded: Bool = false) -> TextTargetPermissionState {
@@ -107,65 +53,20 @@ private enum AXAccessEvaluator {
                         nil
                     )
                 case .element(let element):
-                    var roleRef: CFTypeRef?
-                    let roleResult = AXUIElementCopyAttributeValue(
-                        element,
-                        kAXRoleAttribute as CFString,
-                        &roleRef
-                    )
-                    let role = roleResult == .success ? roleRef as? String : nil
-
-                    var isValueSettable = DarwinBoolean(false)
-                    let settableResult = AXUIElementIsAttributeSettable(
-                        element,
-                        kAXValueAttribute as CFString,
-                        &isValueSettable
-                    )
-                    guard settableResult == .success, isValueSettable.boolValue else {
-                        return (
-                            .unsupportedTarget(
-                                frontmostBundleIdentifier: NSWorkspace.shared.frontmostApplication?
-                                    .bundleIdentifier,
-                                role: role,
-                                valueSettable: isValueSettable.boolValue
-                            ),
-                            nil
-                        )
+                    guard let binding = AXTextBinding.capture(element) else {
+                        return (.unsupportedTarget(
+                            frontmostBundleIdentifier: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+                            role: AXTextBinding.attribute(element, kAXRoleAttribute) as? String,
+                            valueSettable: false), nil)
                     }
-
-                    var valueRef: CFTypeRef?
-                    let valueResult = AXUIElementCopyAttributeValue(
-                        element,
-                        kAXValueAttribute as CFString,
-                        &valueRef
-                    )
-                    guard valueResult == .success else {
-                        return (
-                            .unableToReadValue(
-                                frontmostBundleIdentifier: NSWorkspace.shared.frontmostApplication?
-                                    .bundleIdentifier),
-                            nil
-                        )
-                    }
-
-                    let value = (valueRef as? String) ?? ""
-                    let selection = selectedRange(from: element, currentValueLength: value.count)
-
-                    var owningPID: pid_t = 0
-                    let owningPIDResult = AXUIElementGetPid(element, &owningPID)
-                    let app =
-                        owningPIDResult == .success
-                        ? NSRunningApplication(processIdentifier: owningPID)
-                        : NSWorkspace.shared.frontmostApplication
-
                     let snapshot = TextTargetSnapshot(
                         bindingID: UUID(),
                         capturedAt: Date(),
-                        insertionRange: selection,
-                        capturedValue: value,
-                        fallbackBundleIdentifier: app?.bundleIdentifier,
-                        element: element
-                    )
+                        insertionRange: binding.selection,
+                        capturedValue: binding.expectedValue,
+                        fallbackBundleIdentifier: binding.fallbackBundleIdentifier,
+                        element: element,
+                        binding: binding)
                     return (.target, snapshot)
                 }
             }
@@ -192,7 +93,7 @@ private enum AXAccessEvaluator {
 
         switch focusedResult {
         case .success:
-            if let focused {
+            if let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() {
                 return .element(focused as! AXUIElement)
             }
             return .noFocusedElement(frontmostBundleIdentifier: frontmostBundleIdentifier)
@@ -234,27 +135,6 @@ private enum AXAccessEvaluator {
         }
     }
 
-    private static func selectedRange(from element: AXUIElement, currentValueLength: Int) -> NSRange {
-        var selectedRangeRef: CFTypeRef?
-        let rangeResult = AXUIElementCopyAttributeValue(
-            element,
-            kAXSelectedTextRangeAttribute as CFString,
-            &selectedRangeRef
-        )
-
-        if rangeResult == .success,
-            let selectedRangeRef,
-            CFGetTypeID(selectedRangeRef) == AXValueGetTypeID()
-        {
-            let axValue = selectedRangeRef as! AXValue
-            var range = CFRange()
-            if AXValueGetType(axValue) == .cfRange, AXValueGetValue(axValue, .cfRange, &range) {
-                return NSRange(location: max(0, range.location), length: max(0, range.length))
-            }
-        }
-
-        return NSRange(location: currentValueLength, length: 0)
-    }
 }
 
 public enum TextTargetError: Error, LocalizedError {
@@ -287,6 +167,12 @@ public enum TextTargetError: Error, LocalizedError {
 }
 
 public enum AXTextAccess {
+    public static func isTrusted(promptIfNeeded: Bool) -> Bool {
+        guard promptIfNeeded else { return AXIsProcessTrusted() }
+        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        return AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+    }
+
     public static func permissionState(promptIfNeeded: Bool = false) -> TextTargetPermissionState {
         AXAccessEvaluator.permissionState(promptIfNeeded: promptIfNeeded)
     }
@@ -326,136 +212,228 @@ public final class AXTextTargetResolver: TextTargetResolver {
     }
 }
 
-private struct PasteboardSnapshot {
-    let items: [NSPasteboardItem]
+/// UTF-16 offsets are AX offsets. Reject invalid or split grapheme ranges, never clamp them.
+public struct TextReplacement: Equatable, Sendable {
+    public let value: String
+    public let caret: NSRange
 
-    static func capture(from pasteboard: NSPasteboard) -> PasteboardSnapshot {
-        let copiedItems =
-            pasteboard.pasteboardItems?.compactMap { item in
-                item.copy() as? NSPasteboardItem
-            } ?? []
-        return PasteboardSnapshot(items: copiedItems)
+    public init?(value: String, range: NSRange, text: String) {
+        guard range.location >= 0, range.length >= 0,
+              range.location <= value.utf16.count, range.length <= value.utf16.count - range.location,
+              let indices = Range(range, in: value),
+              (indices.lowerBound == value.endIndex || value.indices.contains(indices.lowerBound)),
+              (indices.upperBound == value.endIndex || value.indices.contains(indices.upperBound)) else { return nil }
+        self.value = value.replacingCharacters(in: indices, with: text)
+        caret = NSRange(location: range.location + text.utf16.count, length: 0)
+    }
+}
+
+/// Keeps only a verified common prefix when preparing a streaming paste.
+public struct StreamingTextReplacement: Equatable, Sendable {
+    public let range: NSRange
+    public let suffix: String
+
+    public init?(value: String, insertedRange: NSRange, text: String, requestedPrefix: Int) {
+        guard insertedRange.location >= 0, insertedRange.length >= 0,
+              insertedRange.location <= value.utf16.count,
+              insertedRange.length <= value.utf16.count - insertedRange.location,
+              let oldRange = Range(insertedRange, in: value),
+              (oldRange.lowerBound == value.endIndex || value.indices.contains(oldRange.lowerBound)),
+              (oldRange.upperBound == value.endIndex || value.indices.contains(oldRange.upperBound)) else { return nil }
+        let oldText = String(value[oldRange])
+        var oldIndex = oldText.startIndex
+        var newIndex = text.startIndex
+        var count = 0
+        while count < max(0, requestedPrefix), oldIndex < oldText.endIndex, newIndex < text.endIndex,
+              String(oldText[oldIndex]).utf16.elementsEqual(String(text[newIndex]).utf16) {
+            oldText.formIndex(after: &oldIndex)
+            text.formIndex(after: &newIndex)
+            count += 1
+        }
+        let prefixLength = oldText[..<oldIndex].utf16.count
+        range = NSRange(location: insertedRange.location + prefixLength, length: insertedRange.length - prefixLength)
+        suffix = String(text[newIndex...])
+    }
+}
+
+/// Value snapshots are copied between queues. AX handles are immutable identities, used
+/// synchronously only for capture and validation. No live target is encoded or persisted.
+public struct AXTextBinding: @unchecked Sendable {
+    public let element: AXUIElement
+    public let insertionLocation: Int
+    public let originalSelectedLength: Int
+    public let fallbackBundleIdentifier: String?
+    public let prefersKeyboardInsertion: Bool
+    public var insertedLength: Int
+    public private(set) var expectedValue = ""
+    public private(set) var selection = NSRange()
+    public var permitsAutoSend = true
+    private var window: AXUIElement?
+    private var pid: pid_t = 0
+
+    public init(element: AXUIElement, insertionLocation: Int, originalSelectedLength: Int,
+                fallbackBundleIdentifier: String?, prefersKeyboardInsertion: Bool, insertedLength: Int) {
+        self.element = element
+        self.insertionLocation = insertionLocation
+        self.originalSelectedLength = originalSelectedLength
+        self.fallbackBundleIdentifier = fallbackBundleIdentifier
+        self.prefersKeyboardInsertion = prefersKeyboardInsertion
+        self.insertedLength = insertedLength
     }
 
-    var isEmpty: Bool {
-        items.isEmpty
+    fileprivate static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
+        return value
     }
 
-    func restore(to pasteboard: NSPasteboard) {
-        pasteboard.clearContents()
-        guard !items.isEmpty else { return }
-        pasteboard.writeObjects(items)
+    private static func selectedRange(_ element: AXUIElement) -> NSRange? {
+        guard let value = attribute(element, kAXSelectedTextRangeAttribute),
+              CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(value as! AXValue, .cfRange, &range),
+              range.location >= 0, range.length >= 0 else { return nil }
+        return NSRange(location: range.location, length: range.length)
+    }
+
+    private static func canWrite(_ element: AXUIElement, _ key: String) -> Bool {
+        var writable = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(element, key as CFString, &writable) == .success && writable.boolValue
+    }
+
+    private static func supportsInput(_ element: AXUIElement) -> Bool {
+        guard let role = attribute(element, kAXRoleAttribute) as? String,
+              [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole].contains(role),
+              attribute(element, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
+              attribute(element, kAXEnabledAttribute) as? Bool != false else { return false }
+        return canWrite(element, kAXValueAttribute) || canWrite(element, kAXSelectedTextAttribute)
+            || attribute(element, "AXEditable") as? Bool == true
+    }
+
+    fileprivate static func capture(_ element: AXUIElement) -> Self? {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success, pid != ProcessInfo.processInfo.processIdentifier,
+              let app = NSWorkspace.shared.frontmostApplication, pid == app.processIdentifier,
+              supportsInput(element),
+              let window = attribute(element, kAXWindowAttribute), CFGetTypeID(window) == AXUIElementGetTypeID(),
+              let value = attribute(element, kAXValueAttribute) as? String,
+              let range = selectedRange(element),
+              range.location <= value.utf16.count, range.length <= value.utf16.count - range.location,
+              Range(range, in: value) != nil else { return nil }
+        var target = Self(
+            element: element, insertionLocation: range.location, originalSelectedLength: range.length,
+            fallbackBundleIdentifier: app.bundleIdentifier,
+            prefersKeyboardInsertion: !canWrite(element, kAXValueAttribute), insertedLength: range.length)
+        target.window = (window as! AXUIElement)
+        target.pid = pid
+        target.expectedValue = value
+        target.selection = range
+        return target.isFocused ? target : nil
+    }
+
+    public var isFocused: Bool {
+        guard let window, pid > 0, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let current = Self.attribute(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute),
+              CFEqual(current, element),
+              let currentWindow = Self.attribute(element, kAXWindowAttribute), CFEqual(window, currentWindow)
+        else { return false }
+        return true
+    }
+
+    public var isUnchanged: Bool {
+        guard isFocused, Self.supportsInput(element),
+              let value = Self.attribute(element, kAXValueAttribute) as? String,
+              value.utf16.elementsEqual(expectedValue.utf16),
+              Self.selectedRange(element) == selection else { return false }
+        return true
+    }
+
+    private func select(_ range: NSRange) throws {
+        if Self.selectedRange(element) == range { return }
+        var cfRange = CFRange(location: range.location, length: range.length)
+        guard isFocused, let axRange = AXValueCreate(.cfRange, &cfRange),
+              AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, axRange) == .success,
+              Self.selectedRange(element) == range else { throw TextTargetError.unableToWriteValue }
+    }
+
+    public func replacing(_ text: String, allowPaste: Bool, restoreClipboard: Bool, preservingPrefixLength: Int) throws
+        -> (target: Self, path: String, restoreScheduled: Bool) {
+        let range = NSRange(location: insertionLocation, length: insertedLength)
+        guard isFocused else { throw TextTargetError.focusedElementUnavailable }
+        guard isUnchanged, let edit = TextReplacement(value: expectedValue, range: range, text: text)
+        else { throw TextTargetError.unableToReadValue }
+        var updated = self
+        updated.selection = edit.caret
+        updated.expectedValue = edit.value
+        updated.insertedLength = text.utf16.count
+        if !prefersKeyboardInsertion {
+            guard isFocused else { throw TextTargetError.focusedElementUnavailable }
+            let status = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, edit.value as CFString)
+            if status == .success {
+                try select(edit.caret)
+                guard updated.isUnchanged else { throw TextTargetError.unableToWriteValue }
+                return (updated, "axValueSet", false)
+            }
+            // Only definitive non-writes are safe to follow with a paste.
+            guard status == .attributeUnsupported || status == .notImplemented else {
+                throw TextTargetError.unableToWriteValue
+            }
+        }
+        guard allowPaste, let patch = StreamingTextReplacement(
+            value: expectedValue, insertedRange: range, text: text, requestedPrefix: preservingPrefixLength
+        ) else { throw TextTargetError.unableToWriteValue }
+        let restored = try paste(patch.suffix, range: patch.range, restoreClipboard: restoreClipboard)
+        return (updated, "clipboardPaste", restored)
+    }
+
+    public func paste(_ text: String, range: NSRange, restoreClipboard: Bool) throws -> Bool {
+        guard isUnchanged else { throw TextTargetError.unsafeClipboardFallback }
+        try select(range)
+        return try runOnMainThread {
+            try MainActor.assumeIsolated {
+                try ClipboardPasteRestorationCoordinator.shared.paste(text, restorePreviousContents: restoreClipboard) {
+                    guard let source = CGEventSource(stateID: .combinedSessionState),
+                          let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
+                          let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false),
+                          isFocused, Self.selectedRange(element) == range,
+                          let current = Self.attribute(element, kAXValueAttribute) as? String,
+                          current.utf16.elementsEqual(expectedValue.utf16)
+                    else { throw TextTargetError.unsafeClipboardFallback }
+                    down.flags = .maskCommand
+                    up.flags = .maskCommand
+                    down.postToPid(pid)
+                    up.postToPid(pid)
+                }
+            }
+        }
     }
 }
 
 public final class AXTextInserter: TextInserter {
     private let useClipboardFallback: Bool
-    private let allowUnsafeStreamingClipboardFallback: Bool
-    private var insertedLengthByBinding: [UUID: Int] = [:]
+    private let allowStreamingPaste: Bool
+    private var active: (id: UUID, binding: AXTextBinding)?
 
     public init(useClipboardFallback: Bool = true, allowUnsafeStreamingClipboardFallback: Bool = false) {
         self.useClipboardFallback = useClipboardFallback
-        self.allowUnsafeStreamingClipboardFallback = allowUnsafeStreamingClipboardFallback
+        allowStreamingPaste = useClipboardFallback && allowUnsafeStreamingClipboardFallback
     }
 
     public func insertFinalize(_ text: String, into target: TextTargetSnapshot) throws {
-        if try replaceInValue(text: text, into: target, replaceLength: target.insertionRange.length) {
-            insertedLengthByBinding[target.bindingID] = text.count
-            return
-        }
-
-        if useClipboardFallback {
-            try pasteWithClipboard(text, target: target)
-            insertedLengthByBinding[target.bindingID] = text.count
-            return
-        }
-
-        throw TextTargetError.unableToWriteValue
+        try replace(text, into: target, allowPaste: useClipboardFallback)
+        active = nil
     }
 
     public func applyStreamingPatch(committed: String, tail: String, into target: TextTargetSnapshot) throws {
-        let desired = committed + tail
-        let previousLength = insertedLengthByBinding[target.bindingID] ?? target.insertionRange.length
-
-        if try replaceInValue(text: desired, into: target, replaceLength: previousLength) {
-            insertedLengthByBinding[target.bindingID] = desired.count
-            return
-        }
-
-        if useClipboardFallback, allowUnsafeStreamingClipboardFallback {
-            try pasteWithClipboard(desired, target: target)
-            insertedLengthByBinding[target.bindingID] = desired.count
-            return
-        }
-
-        throw TextTargetError.unableToWriteValue
+        try replace(committed + tail, into: target, allowPaste: allowStreamingPaste)
     }
 
-    private func replaceInValue(text: String, into target: TextTargetSnapshot, replaceLength: Int) throws -> Bool {
+    private func replace(_ text: String, into target: TextTargetSnapshot, allowPaste: Bool) throws {
         try runOnMainThread {
-            var valueRef: CFTypeRef?
-            let readResult = AXUIElementCopyAttributeValue(target.element, kAXValueAttribute as CFString, &valueRef)
-            guard readResult == .success else {
-                throw TextTargetError.unableToReadValue
-            }
-
-            let currentValue = (valueRef as? String) ?? ""
-            let location = min(max(0, target.insertionRange.location), currentValue.count)
-            let upperBound = min(location + max(0, replaceLength), currentValue.count)
-
-            let startIndex = currentValue.index(currentValue.startIndex, offsetBy: location)
-            let endIndex = currentValue.index(currentValue.startIndex, offsetBy: upperBound)
-
-            var updatedValue = currentValue
-            updatedValue.replaceSubrange(startIndex..<endIndex, with: text)
-
-            let setResult = AXUIElementSetAttributeValue(target.element, kAXValueAttribute as CFString, updatedValue as CFTypeRef)
-            guard setResult == .success else {
-                return false
-            }
-
-            let newCursor = location + text.count
-            var range = CFRange(location: newCursor, length: 0)
-            if let axRange = AXValueCreate(.cfRange, &range) {
-                _ = AXUIElementSetAttributeValue(target.element, kAXSelectedTextRangeAttribute as CFString, axRange)
-            }
-
-            return true
-        }
-    }
-
-    private func pasteWithClipboard(_ text: String, target: TextTargetSnapshot) throws {
-        try runOnMainThread {
-            if let expectedBundleIdentifier = target.fallbackBundleIdentifier {
-                let frontmostBundleIdentifier = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-                guard frontmostBundleIdentifier == expectedBundleIdentifier else {
-                    throw TextTargetError.unsafeClipboardFallback
-                }
-            }
-
-            let pasteboard = NSPasteboard.general
-            let previousSnapshot = PasteboardSnapshot.capture(from: pasteboard)
-
-            pasteboard.clearContents()
-
-            defer {
-                usleep(50_000)
-                previousSnapshot.restore(to: pasteboard)
-            }
-
-            pasteboard.setString(text, forType: .string)
-
-            guard let source = CGEventSource(stateID: .hidSystemState) else {
-                throw TextTargetError.unableToWriteValue
-            }
-
-            let vDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true)
-            vDown?.flags = .maskCommand
-            let vUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false)
-            vUp?.flags = .maskCommand
-
-            vDown?.post(tap: .cghidEventTap)
-            vUp?.post(tap: .cghidEventTap)
+            guard let binding = active?.id == target.bindingID ? active?.binding : target.binding
+            else { throw TextTargetError.focusedElementUnavailable }
+            let result = try binding.replacing(text, allowPaste: allowPaste, restoreClipboard: true, preservingPrefixLength: 0)
+            active = (target.bindingID, result.target)
         }
     }
 }

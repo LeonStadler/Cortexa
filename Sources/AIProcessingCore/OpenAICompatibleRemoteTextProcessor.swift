@@ -5,17 +5,17 @@ public struct OpenAICompatibleRemoteTextProcessor: AITextProcessingProviding {
     public let providerKind: AIProviderKind = .remoteAPI
 
     private let configuration: AIRemoteProviderConfiguration
-    private let apiKey: String
+    private let credentialProvider: any AIRemoteProviderCredentialProviding
     private let session: URLSession
 
     public init(
         configuration: AIRemoteProviderConfiguration,
-        apiKey: String,
+        credentialProvider: any AIRemoteProviderCredentialProviding,
         session: URLSession = .shared
     ) {
         self.providerID = configuration.id
         self.configuration = configuration
-        self.apiKey = apiKey
+        self.credentialProvider = credentialProvider
         self.session = session
     }
 
@@ -39,6 +39,13 @@ public struct OpenAICompatibleRemoteTextProcessor: AITextProcessingProviding {
         var urlRequest = URLRequest(url: endpoint)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let apiKey = credentialProvider.loadAPIKey(providerID: providerID) ?? ""
+        if configuration.requiresAPIKey,
+            apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            throw AIProcessingError.providerUnavailable(
+                "API key for remote provider \(configuration.displayName) is not available in Keychain.")
+        }
         Self.applyAuthentication(to: &urlRequest, apiKey: apiKey)
 
         if configuration.preset.supportsOpenRouterHeaders {
@@ -66,8 +73,8 @@ public struct OpenAICompatibleRemoteTextProcessor: AITextProcessingProviding {
         }
 
         guard (200 ..< 300).contains(httpResponse.statusCode) else {
-            let message = String(data: data, encoding: .utf8) ?? "HTTP \(httpResponse.statusCode)"
-            throw AIProcessingError.providerUnavailable("Remote AI provider request failed: \(message)")
+            // Provider error bodies can echo private prompts, transcripts, or credentials.
+            throw AIProcessingError.remoteHTTPStatus(httpResponse.statusCode)
         }
 
         let decoded = try JSONDecoder().decode(ChatCompletionsResponse.self, from: data)
@@ -104,8 +111,7 @@ public struct OpenAICompatibleRemoteTextProcessor: AITextProcessingProviding {
         }
 
         guard (200 ..< 300).contains(httpResponse.statusCode) else {
-            let message = String(data: data, encoding: .utf8) ?? "HTTP \(httpResponse.statusCode)"
-            throw AIProcessingError.providerUnavailable("Remote model catalog request failed: \(message)")
+            throw AIProcessingError.providerUnavailable("Remote model catalog request failed (HTTP \(httpResponse.statusCode)).")
         }
 
         let decoded = try JSONDecoder().decode(RemoteModelsResponse.self, from: data)

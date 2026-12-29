@@ -1,5 +1,413 @@
 # Changelog
 
+## Chores
+
+- 2026-12-29: Architekturabnahme und Test-Isolation für macOS-CI.
+  - `Tests/AppShellSupportTests/DictationRuntimeLifecycleIntegrationTests.swift`, `DictationSessionLifecycleCommandTests.swift`, `DictationStartRequestCoordinatorTests.swift` und `SpeechRecognitionRuntimeControllerTests.swift` verwenden explizit sendbare Test-Tasks.
+  - `Tests/AppShellSupportTests/DictationSessionStartCoordinatorTests.swift`, `Tests/SessionCoreTests/SynchronizedSessionStateTests.swift` und `Tests/AudioCoreTests/AudioCaptureStartPermitTests.swift` sichern konkurrierende Testzustände und verwerfen einen ungenutzten Rückgabewert.
+  - `docs/architecture-baseline.md` und `docs/architecture-manual-acceptance.md` enthalten die aktuellen Nachweise und den geprüften Test-DMG.
+
+- 2026-12-19: Architekturmodernisierung und lokale Laufzeitverträge für Version `0.69.7`.
+  - Funktionalität: Die macOS-Projektdefinition kopiert Runtime-Ressourcen ausschließlich als Ordner. Der Release-Build prüft, dass keine Sprachmodelle mitgeliefert werden. Swift 6 für Paket und macOS-App, gerichtete Modulverantwortung, typisierte Session- und ASR-Verträge, begrenzte Audioverarbeitung, serialisierte Modelloperationen und getrennte AppShell-Projektionen. Bestehende Modelle und lokale Zustellung bleiben integriert.
+
+## Features
+
+- 2026-12-19: Wiederherstellbare Diktatjobs, explizite Ergebnisversionen und getrennte Zielwahl für Live- und Finalize-Zustellung.
+  - Funktionalität: Versionierte SQLite-Persistenz, Audio-Checkpoints, explizite Wiederverarbeitung und Aufbewahrung; Kontext aus privaten Textfeldern wird nicht in Job-Snapshots gespeichert.
+
+## Fixes
+
+- 2026-12-19: Abbruch, Modellwechsel, Löschung und Zustellung gegen verspätete Vorgänge abgesichert.
+  - Funktionalität: Sessiongebundene Capture-Freigaben, geordnete Engine-Freigabe, konsistente Audio- und Ergebnisaufbewahrung sowie explizite Zustellung bei unsicherem Ziel. Tests decken Prozessabbrüche, Migration und Speicherfehler ab.
+
+### Geänderte Dateien der Architekturmodernisierung
+
+- Werkzeuge und Konfiguration
+  - `Package.resolved`
+  - `Package.swift`
+  - `VERSION`
+  - `changelog.md`
+  - `scripts/measure_asr_performance.sh`
+  - `scripts/preflight_macos_release.sh`
+  - `scripts/smoke_test_macos_app.sh`
+  - `scripts/validate_macos_app_runtime.sh`
+  - `scripts/verify_whisper_cli_runtime.sh`
+- Dokumentation
+  - `README.md`
+  - `docs/README.md`
+  - `docs/api-design.md`
+  - `docs/architecture-baseline.md`
+  - `docs/architecture-manual-acceptance.md`
+  - `docs/architecture-review-and-roadmap.md`
+  - `docs/macos-release-checklist.md`
+  - `docs/permissions-macos.md`
+  - `docs/system-design.md`
+- Quellmodule
+  - `Sources/AIProcessingCore/AIProcessingSelectionPolicy.swift`
+  - `Sources/AIProcessingCore/AIProcessingService.swift`
+  - `Sources/AIProcessingCore/AIProcessingTypes.swift`
+  - `Sources/AIProcessingCore/AIRemoteProviderCredentialProviding.swift`
+  - `Sources/AIProcessingCore/OpenAICompatibleRemoteTextProcessor.swift`
+  - `Sources/ASRCore/ASRProcessCancellationControl.swift`
+  - `Sources/ASRCore/ASRTypes.swift`
+  - `Sources/ASRCore/AudioCaptureStartPermit.swift`
+  - `Sources/ASRCore/BoundedAudioWindow.swift`
+  - `Sources/ASRCore/BundledWhisperRuntime.swift`
+  - `Sources/ASRCore/FileSHA256.swift`
+  - `Sources/ASRCore/ModelRegistry.swift`
+  - `Sources/ASRCore/NativeVoiceModelBundle.swift`
+  - `Sources/ASRCore/NemoSpeechEngine.swift`
+  - `Sources/ASRCore/Protocols.swift`
+  - `Sources/ASRCore/VoiceModelArtifactProvenance.swift`
+  - `Sources/ASRCore/VoiceModelCatalog.swift`
+  - `Sources/ASRCore/VoiceModelInstaller.swift`
+  - `Sources/ASRCore/VoiceModelSuppressionStore.swift`
+  - `Sources/ASRCore/WhisperCLIExecutor.swift`
+  - `Sources/ASRCore/WhisperCppEngine.swift`
+  - `Sources/AudioCore/AVAudioCaptureService.swift`
+  - `Sources/AudioCore/AudioCaptureSessionCoordinator.swift`
+  - `Sources/AudioCore/AudioCaptureStartPermit.swift`
+  - `Sources/AudioCore/AudioProcessingQueue.swift`
+  - `Sources/AudioCore/BoundedAudioChunkDispatcher.swift`
+  - `Sources/AudioCore/PCMJournalWAVConverter.swift`
+  - `Sources/AudioCore/PCMJournalWriter.swift`
+  - `Sources/AudioCore/SpeechActivityDetector.swift`
+  - `Sources/DictationOrchestrationCore/DictationFinalTextUseCase.swift`
+  - `Sources/DictationOrchestrationCore/DictationFinalizationPipeline.swift`
+  - `Sources/DictationOrchestrationCore/DictationLiveTextUseCase.swift`
+  - `Sources/DictationOrchestrationCore/DictationReprocessingAttemptRunner.swift`
+  - `Sources/DictationOrchestrationCore/DictationReprocessingSourcePolicy.swift`
+  - `Sources/DictationOrchestrationCore/DictationReprocessingTextUseCase.swift`
+  - `Sources/DictationOrchestrationCore/FinalTextPipeline.swift`
+  - `Sources/DictationOrchestrationCore/FinalTranscriptAcceptancePolicy.swift`
+  - `Sources/DictationOrchestrationCore/LivePartialTransformation.swift`
+  - `Sources/DictationOrchestrationCore/LiveTextPipeline.swift`
+  - `Sources/DictationOrchestrationCore/LiveTranscriptUpdateCoordinator.swift`
+  - `Sources/FluidASRMac/FluidSpeechEngine.swift`
+  - `Sources/FluidASRMac/FluidStreamingAudioBuffer.swift`
+  - `Sources/JobPersistence/DictationJobRepository.swift`
+  - `Sources/JobPersistence/JobModels.swift`
+  - `Sources/JobPersistence/SQLiteDatabaseSnapshot.swift`
+  - `Sources/JobPersistence/SQLiteJobSchemaMigrator.swift`
+  - `Sources/JobPersistence/SQLiteSchemaBackupStore.swift`
+  - `Sources/SessionCore/SessionCommandPolicy.swift`
+  - `Sources/SessionCore/SessionStateMachine.swift`
+  - `Sources/SessionCore/SynchronizedSessionState.swift`
+  - `Sources/TextTargetMac/AXTextTargetServices.swift`
+  - `Sources/TextTargetMac/ClipboardPasteRestorationCoordinator.swift`
+  - `Sources/TextTargetMac/TextTargetTypes.swift`
+- Tests
+  - `Tests/AIProcessingCoreTests/AIProcessingSelectionPolicyTests.swift`
+  - `Tests/AIProcessingCoreTests/OpenAICompatibleRemoteTextProcessorTests.swift`
+  - `Tests/ASRCoreTests/ASRConfigFinalizationTests.swift`
+  - `Tests/ASRCoreTests/BundledWhisperRuntimeTests.swift`
+  - `Tests/ASRCoreTests/ModelRegistryTests.swift`
+  - `Tests/ASRCoreTests/NativeVoiceModelBundleTests.swift`
+  - `Tests/ASRCoreTests/NemoSpeechEngineTests.swift`
+  - `Tests/ASRCoreTests/ParakeetIntegrationSmokeTests.swift`
+  - `Tests/ASRCoreTests/VoiceModelCatalogTests.swift`
+  - `Tests/ASRCoreTests/VoiceModelDownloadWorkspaceTests.swift`
+  - `Tests/ASRCoreTests/VoiceModelSuppressionStoreTests.swift`
+  - `Tests/ASRCoreTests/WhisperCLIExecutorTests.swift`
+  - `Tests/ASRCoreTests/WhisperCppEngineLifecycleTests.swift`
+  - `Tests/ASRCoreTests/WhisperCppEngineSmokeTests.swift`
+  - `Tests/AppShellSupportTests/AIProcessingServiceSessionStoreTests.swift`
+  - `Tests/AppShellSupportTests/AIProcessingSettingsControllerTests.swift`
+  - `Tests/AppShellSupportTests/AIProviderControllerTests.swift`
+  - `Tests/AppShellSupportTests/ASRCallbackBindingTests.swift`
+  - `Tests/AppShellSupportTests/AppLifecycleSettingsControllerTests.swift`
+  - `Tests/AppShellSupportTests/AppOperationalRefreshCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/AppShellCharacterizationTests.swift`
+  - `Tests/AppShellSupportTests/AppShellSupportTestFixtures.swift`
+  - `Tests/AppShellSupportTests/AppStartupCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/AppStartupMaintenanceCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/AppStartupMaintenanceDiagnosticMapperTests.swift`
+  - `Tests/AppShellSupportTests/AppUninstallerTests.swift`
+  - `Tests/AppShellSupportTests/AudioJournalAccessLeaseTests.swift`
+  - `Tests/AppShellSupportTests/AudioProcessingSettingsControllerTests.swift`
+  - `Tests/AppShellSupportTests/BundledWhisperCLIRuntimeCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DataRetentionSettingsControllerTests.swift`
+  - `Tests/AppShellSupportTests/DiagnosticsControllerTests.swift`
+  - `Tests/AppShellSupportTests/DictationASREventCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationAudioIngestionCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationCaptureStartGateTests.swift`
+  - `Tests/AppShellSupportTests/DictationConfigurationSnapshotFactoryTests.swift`
+  - `Tests/AppShellSupportTests/DictationDurableJobStartCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationFinalTextUseCaseTests.swift`
+  - `Tests/AppShellSupportTests/DictationJobMaintenanceRetentionPolicyTests.swift`
+  - `Tests/AppShellSupportTests/DictationJobOperationAdmissionTests.swift`
+  - `Tests/AppShellSupportTests/DictationJobPersistenceTestSupport.swift`
+  - `Tests/AppShellSupportTests/DictationLiveInsertionLifecycleCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationLivePatchDeliveryCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationLiveTranscriptCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationModeSettingsControllerTests.swift`
+  - `Tests/AppShellSupportTests/DictationPendingTargetRetryCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationProcessingOutcomeReporterTests.swift`
+  - `Tests/AppShellSupportTests/DictationReprocessingCheckpointTests.swift`
+  - `Tests/AppShellSupportTests/DictationReprocessingPriorityTests.swift`
+  - `Tests/AppShellSupportTests/DictationRuntimeEventBridgeTests.swift`
+  - `Tests/AppShellSupportTests/DictationRuntimeEventHandlerStoreTests.swift`
+  - `Tests/AppShellSupportTests/DictationRuntimeEventPublisherTests.swift`
+  - `Tests/AppShellSupportTests/DictationRuntimeLifecycleIntegrationTests.swift`
+  - `Tests/AppShellSupportTests/DictationRuntimeServicesTests.swift`
+  - `Tests/AppShellSupportTests/DictationRuntimeSessionJobOperationsTests.swift`
+  - `Tests/AppShellSupportTests/DictationSessionAbortCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationSessionCleanupCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationSessionLifecycleCommandTests.swift`
+  - `Tests/AppShellSupportTests/DictationSessionLifecycleTaskTests.swift`
+  - `Tests/AppShellSupportTests/DictationSessionOwnerTests.swift`
+  - `Tests/AppShellSupportTests/DictationSessionSetupCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationSessionStartCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationSessionStatusCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationSessionStopCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationSessionTargetBindingCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationSessionTerminationCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationSpeechEngineOperationGateTests.swift`
+  - `Tests/AppShellSupportTests/DictationSpeechRuntimeLifecycleCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationSpeechSessionPreparationCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationStartOptionsProviderTests.swift`
+  - `Tests/AppShellSupportTests/DictationStartRequestCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DictationStatusProjectionControllerTests.swift`
+  - `Tests/AppShellSupportTests/DictationTextDeliveryAdapterTests.swift`
+  - `Tests/AppShellSupportTests/DictationTextInsertionQueueTests.swift`
+  - `Tests/AppShellSupportTests/DictationTextTargetPreparationCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/DurableDictationJobCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/EffectiveDictationAttemptResolverTests.swift`
+  - `Tests/AppShellSupportTests/FinalDictationEventCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/FinalizeAudioCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/HotkeySettingsControllerTests.swift`
+  - `Tests/AppShellSupportTests/JournalCrashRecoveryTests.swift`
+  - `Tests/AppShellSupportTests/JournalFinalTranscriptionServiceTests.swift`
+  - `Tests/AppShellSupportTests/LiveInsertionCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/LiveTextDeliveryCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/LiveTextPipelineTests.swift`
+  - `Tests/AppShellSupportTests/MacAppPreferencesStoreTests.swift`
+  - `Tests/AppShellSupportTests/MacAppStateHotkeyFacadeTests.swift`
+  - `Tests/AppShellSupportTests/MacAppStateLifecycleAndContextFacadeTests.swift`
+  - `Tests/AppShellSupportTests/MediaPlaybackServiceTests.swift`
+  - `Tests/AppShellSupportTests/MenuBarPresentationSettingsControllerTests.swift`
+  - `Tests/AppShellSupportTests/OnboardingStoreTests.swift`
+  - `Tests/AppShellSupportTests/PCMJournalRecordingStoreTests.swift`
+  - `Tests/AppShellSupportTests/PendingStreamingInsertionCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/PermissionCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/PersonalDictionaryControllerTests.swift`
+  - `Tests/AppShellSupportTests/RecoverableDictationsCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/SQLiteDictationJobDeletionRecoveryTests.swift`
+  - `Tests/AppShellSupportTests/SessionCleanupGateTests.swift`
+  - `Tests/AppShellSupportTests/SessionConfigurationBuilderTests.swift`
+  - `Tests/AppShellSupportTests/SessionEntryControllerTests.swift`
+  - `Tests/AppShellSupportTests/SettingsSearchPresentationTests.swift`
+  - `Tests/AppShellSupportTests/SnippetControllerTests.swift`
+  - `Tests/AppShellSupportTests/SoundFeedbackSettingsControllerTests.swift`
+  - `Tests/AppShellSupportTests/SpeechModelArtifactLocatorTests.swift`
+  - `Tests/AppShellSupportTests/SpeechModelControllerTests.swift`
+  - `Tests/AppShellSupportTests/SpeechModelRemovalActionCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/SpeechModelRemovalCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/SpeechModelRemovalLifecycleTests.swift`
+  - `Tests/AppShellSupportTests/SpeechRecognitionEngineFactoryTests.swift`
+  - `Tests/AppShellSupportTests/SpeechRecognitionRuntimeControllerTests.swift`
+  - `Tests/AppShellSupportTests/SpeechRuntimeAdapterTests.swift`
+  - `Tests/AppShellSupportTests/SpeechRuntimeConfigurationResolverTests.swift`
+  - `Tests/AppShellSupportTests/SpeechRuntimePreparationCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/SpeechRuntimeRetentionCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/SpeechRuntimeSettingsControllerTests.swift`
+  - `Tests/AppShellSupportTests/SynchronizedLazyValueTests.swift`
+  - `Tests/AppShellSupportTests/TextDeliverySettingsControllerTests.swift`
+  - `Tests/AppShellSupportTests/TranscriptHistoryControllerTests.swift`
+  - `Tests/AppShellSupportTests/TranscriptHistoryStoreTests.swift`
+  - `Tests/AppShellSupportTests/VisibleMenuBarLanguagePolicyTests.swift`
+  - `Tests/AppShellSupportTests/VoiceModelCapabilityPolicyTests.swift`
+  - `Tests/AppShellSupportTests/VoiceModelCapabilityPromptPresenterTests.swift`
+  - `Tests/AppShellSupportTests/VoiceModelSelectionCoordinatorTests.swift`
+  - `Tests/AppShellSupportTests/VoiceSelectionRevisionTrackerTests.swift`
+  - `Tests/AudioCoreTests/AVAudioCaptureInterruptionTests.swift`
+  - `Tests/AudioCoreTests/AudioCaptureBufferGateTests.swift`
+  - `Tests/AudioCoreTests/AudioCaptureSessionCoordinatorTests.swift`
+  - `Tests/AudioCoreTests/AudioCaptureStartPermitTests.swift`
+  - `Tests/AudioCoreTests/AudioProcessingQueueTests.swift`
+  - `Tests/AudioCoreTests/BoundedAudioChunkDispatcherTests.swift`
+  - `Tests/AudioCoreTests/PCMJournalWriterTests.swift`
+  - `Tests/AudioCoreTests/SpeechActivityDetectorTests.swift`
+  - `Tests/DictationOrchestrationCoreTests/DictationReprocessingAttemptRunnerTests.swift`
+  - `Tests/DictationOrchestrationCoreTests/DictationReprocessingSourcePolicyTests.swift`
+  - `Tests/DictationOrchestrationCoreTests/DictationReprocessingTextUseCaseTests.swift`
+  - `Tests/DictationOrchestrationCoreTests/DictationSessionFinalizationCoordinatorTests.swift`
+  - `Tests/DictationOrchestrationCoreTests/DictationTextProcessorTests.swift`
+  - `Tests/DictationOrchestrationCoreTests/FinalTextPipelineTests.swift`
+  - `Tests/DictationOrchestrationCoreTests/FinalTranscriptAcceptancePolicyTests.swift`
+  - `Tests/DictationOrchestrationCoreTests/LivePartialTransformerTests.swift`
+  - `Tests/DictationOrchestrationCoreTests/LiveTranscriptUpdateCoordinatorTests.swift`
+  - `Tests/DocsContractTests/DocsContractTests.swift`
+  - `Tests/Fixtures/JobPersistence/README.md`
+  - `Tests/Fixtures/JobPersistence/schema-v2-with-result.sql`
+  - `Tests/Fixtures/JobPersistence/snapshot-v1.json`
+  - `Tests/FluidASRMacTests/FluidSpeechEngineSmokeTests.swift`
+  - `Tests/JobPersistenceTests/CompletedAudioRetentionCandidateTests.swift`
+  - `Tests/JobPersistenceTests/JobPersistenceTests.swift`
+  - `Tests/SessionCoreTests/SessionStateMachineTests.swift`
+  - `Tests/SessionCoreTests/SynchronizedSessionStateTests.swift`
+  - `Tests/TextTargetMacTests/ClipboardPasteRestorationCoordinatorTests.swift`
+- macOS-App
+  - `apps/macos/AppShell/AIProcessingServiceSessionStore.swift`
+  - `apps/macos/AppShell/AIProcessingSettingsController.swift`
+  - `apps/macos/AppShell/AIProviderController.swift`
+  - `apps/macos/AppShell/AIRemoteProviderSecretStore.swift`
+  - `apps/macos/AppShell/ASRCallbackBinding.swift`
+  - `apps/macos/AppShell/ActiveDictationSessionContext.swift`
+  - `apps/macos/AppShell/AgentSessionDebugLog.swift`
+  - `apps/macos/AppShell/AppLifecycleCoordinator.swift`
+  - `apps/macos/AppShell/AppLifecycleSettingsController.swift`
+  - `apps/macos/AppShell/AppOperationalRefreshCoordinator.swift`
+  - `apps/macos/AppShell/AppShellObservationBridge.swift`
+  - `apps/macos/AppShell/AppShellPorts.swift`
+  - `apps/macos/AppShell/AppShellStoragePaths.swift`
+  - `apps/macos/AppShell/AppStartupCoordinator.swift`
+  - `apps/macos/AppShell/AppStartupMaintenanceCoordinator.swift`
+  - `apps/macos/AppShell/AppStartupMaintenanceDiagnosticMapper.swift`
+  - `apps/macos/AppShell/AppUninstaller.swift`
+  - `apps/macos/AppShell/AudioFeedback.swift`
+  - `apps/macos/AppShell/AudioJournalArtifactStore.swift`
+  - `apps/macos/AppShell/AudioProcessingSettingsController.swift`
+  - `apps/macos/AppShell/AudioRetentionPolicy.swift`
+  - `apps/macos/AppShell/AuditLogger.swift`
+  - `apps/macos/AppShell/BundleSigningDiagnostics.swift`
+  - `apps/macos/AppShell/BundledWhisperCLIRuntimeCoordinator.swift`
+  - `apps/macos/AppShell/DataRetentionSettingsController.swift`
+  - `apps/macos/AppShell/DiagnosticsController.swift`
+  - `apps/macos/AppShell/DictationASREventCoordinator.swift`
+  - `apps/macos/AppShell/DictationAudioIngestionCoordinator.swift`
+  - `apps/macos/AppShell/DictationAudioProcessingCoordinator.swift`
+  - `apps/macos/AppShell/DictationCaptureStartGate.swift`
+  - `apps/macos/AppShell/DictationConfigurationSnapshotFactory.swift`
+  - `apps/macos/AppShell/DictationContracts.swift`
+  - `apps/macos/AppShell/DictationDurableJobStartCoordinator.swift`
+  - `apps/macos/AppShell/DictationFinalizationSessionAdapter.swift`
+  - `apps/macos/AppShell/DictationJobLifecyclePorts.swift`
+  - `apps/macos/AppShell/DictationJobMaintenanceCoordinator.swift`
+  - `apps/macos/AppShell/DictationJobOperationAdmission.swift`
+  - `apps/macos/AppShell/DictationJobOperationCoordinator.swift`
+  - `apps/macos/AppShell/DictationJobPersistenceAdapter.swift`
+  - `apps/macos/AppShell/DictationLiveInsertionLifecycleCoordinator.swift`
+  - `apps/macos/AppShell/DictationLivePatchDeliveryCoordinator.swift`
+  - `apps/macos/AppShell/DictationLiveTranscriptCoordinator.swift`
+  - `apps/macos/AppShell/DictationModeSettingsController.swift`
+  - `apps/macos/AppShell/DictationPendingTargetRetryCoordinator.swift`
+  - `apps/macos/AppShell/DictationProcessingOutcomeReporter.swift`
+  - `apps/macos/AppShell/DictationReprocessingAudioTranscriber.swift`
+  - `apps/macos/AppShell/DictationReprocessingController.swift`
+  - `apps/macos/AppShell/DictationReprocessingCoordinator.swift`
+  - `apps/macos/AppShell/DictationReprocessingTextStage.swift`
+  - `apps/macos/AppShell/DictationRuntime.swift`
+  - `apps/macos/AppShell/DictationRuntimeAdapters.swift`
+  - `apps/macos/AppShell/DictationRuntimeEventBridge.swift`
+  - `apps/macos/AppShell/DictationRuntimeEventHandlerStore.swift`
+  - `apps/macos/AppShell/DictationRuntimeEventPublisher.swift`
+  - `apps/macos/AppShell/DictationRuntimeServices.swift`
+  - `apps/macos/AppShell/DictationRuntimeSessionJobOperations.swift`
+  - `apps/macos/AppShell/DictationSessionAbortCoordinator.swift`
+  - `apps/macos/AppShell/DictationSessionCleanupCoordinator.swift`
+  - `apps/macos/AppShell/DictationSessionLifecycleCoordinator.swift`
+  - `apps/macos/AppShell/DictationSessionOwner.swift`
+  - `apps/macos/AppShell/DictationSessionSetupCoordinator.swift`
+  - `apps/macos/AppShell/DictationSessionStartAdmissionCoordinator.swift`
+  - `apps/macos/AppShell/DictationSessionStartCoordinator.swift`
+  - `apps/macos/AppShell/DictationSessionStatusCoordinator.swift`
+  - `apps/macos/AppShell/DictationSessionStopCoordinator.swift`
+  - `apps/macos/AppShell/DictationSessionTargetBindingCoordinator.swift`
+  - `apps/macos/AppShell/DictationSpeechEngineOperationGate.swift`
+  - `apps/macos/AppShell/DictationSpeechRuntimeLifecycleCoordinator.swift`
+  - `apps/macos/AppShell/DictationSpeechSessionPreparationCoordinator.swift`
+  - `apps/macos/AppShell/DictationStartOptionsProvider.swift`
+  - `apps/macos/AppShell/DictationStartRequestCoordinator.swift`
+  - `apps/macos/AppShell/DictationStatusProjectionController.swift`
+  - `apps/macos/AppShell/DictationTextDeliveryAdapter.swift`
+  - `apps/macos/AppShell/DictationTextInsertionQueue.swift`
+  - `apps/macos/AppShell/DictationTextTargetPreparationCoordinator.swift`
+  - `apps/macos/AppShell/DurableDictationJobCoordinator.swift`
+  - `apps/macos/AppShell/DurableDictationJobStartGate.swift`
+  - `apps/macos/AppShell/EffectiveDictationAttempt.swift`
+  - `apps/macos/AppShell/EffectiveDictationAttemptResolver.swift`
+  - `apps/macos/AppShell/FinalDictationEventCoordinator.swift`
+  - `apps/macos/AppShell/FinalizeAudioCoordinator.swift`
+  - `apps/macos/AppShell/GlobalHotkeyManager.swift`
+  - `apps/macos/AppShell/HotkeySettingsController.swift`
+  - `apps/macos/AppShell/JournalFinalTranscriptionService.swift`
+  - `apps/macos/AppShell/LiveInsertionCoordinator.swift`
+  - `apps/macos/AppShell/LiveTextDeliveryCoordinator.swift`
+  - `apps/macos/AppShell/MacAppPreferencesStore.swift`
+  - `apps/macos/AppShell/MacAppPresentationModels.swift`
+  - `apps/macos/AppShell/MacAppState+AIProcessingSettings.swift`
+  - `apps/macos/AppShell/MacAppState+AIProviderSettings.swift`
+  - `apps/macos/AppShell/MacAppState+Presentation.swift`
+  - `apps/macos/AppShell/MacAppState.swift`
+  - `apps/macos/AppShell/MacAppStateContextSuggestionFacade.swift`
+  - `apps/macos/AppShell/MacAppStateFacadeActions.swift`
+  - `apps/macos/AppShell/MacAppStateHotkeyFacade.swift`
+  - `apps/macos/AppShell/MacAppStateLifecyclePolicyFacade.swift`
+  - `apps/macos/AppShell/MacAppStateModelCapabilities.swift`
+  - `apps/macos/AppShell/MacAppStatePersistenceFacade.swift`
+  - `apps/macos/AppShell/MediaPlaybackService.swift`
+  - `apps/macos/AppShell/MenuBarContentView.swift`
+  - `apps/macos/AppShell/MenuBarPresentationSettingsController.swift`
+  - `apps/macos/AppShell/Onboarding/OnboardingView.swift`
+  - `apps/macos/AppShell/Onboarding/OnboardingWindowPresenter.swift`
+  - `apps/macos/AppShell/PCMJournalAppendBuffer.swift`
+  - `apps/macos/AppShell/PCMJournalRecordingStore.swift`
+  - `apps/macos/AppShell/PendingStreamingInsertionCoordinator.swift`
+  - `apps/macos/AppShell/PermissionCoordinator.swift`
+  - `apps/macos/AppShell/PersonalDictionaryController.swift`
+  - `apps/macos/AppShell/RecoverableDictationsCoordinator.swift`
+  - `apps/macos/AppShell/SQLiteDictationJobMaintenanceStore.swift`
+  - `apps/macos/AppShell/SQLiteDictationJobRepositoryProvider.swift`
+  - `apps/macos/AppShell/SessionCleanupGate.swift`
+  - `apps/macos/AppShell/SessionConfigurationInputFactory.swift`
+  - `apps/macos/AppShell/SessionEntryController.swift`
+  - `apps/macos/AppShell/SettingsChromeComponents.swift`
+  - `apps/macos/AppShell/SettingsFormPages.swift`
+  - `apps/macos/AppShell/SettingsSearchPresentation.swift`
+  - `apps/macos/AppShell/SettingsView.swift`
+  - `apps/macos/AppShell/SettingsViewAIProviderSections.swift`
+  - `apps/macos/AppShell/SettingsViewGeneralSections.swift`
+  - `apps/macos/AppShell/SettingsViewProductivitySections.swift`
+  - `apps/macos/AppShell/SettingsViewSpeechDictationSections.swift`
+  - `apps/macos/AppShell/SettingsWindowPresenter.swift`
+  - `apps/macos/AppShell/SnapshotASRConfigurationResolver.swift`
+  - `apps/macos/AppShell/SnippetController.swift`
+  - `apps/macos/AppShell/SoundFeedbackSettingsController.swift`
+  - `apps/macos/AppShell/SparkleUpdaterController.swift`
+  - `apps/macos/AppShell/SpeechEngineConfigurationCoordinator.swift`
+  - `apps/macos/AppShell/SpeechModelArtifactLocator.swift`
+  - `apps/macos/AppShell/SpeechModelController.swift`
+  - `apps/macos/AppShell/SpeechModelRemovalActionCoordinator.swift`
+  - `apps/macos/AppShell/SpeechModelRemovalCoordinator.swift`
+  - `apps/macos/AppShell/SpeechModelRemovalLifecycle.swift`
+  - `apps/macos/AppShell/SpeechModelRuntimeAdapter.swift`
+  - `apps/macos/AppShell/SpeechRecognitionEngineFactory.swift`
+  - `apps/macos/AppShell/SpeechRecognitionRuntimeController.swift`
+  - `apps/macos/AppShell/SpeechRuntimeConfigurationResolver.swift`
+  - `apps/macos/AppShell/SpeechRuntimePreparationCoordinator.swift`
+  - `apps/macos/AppShell/SpeechRuntimeRetentionCoordinator.swift`
+  - `apps/macos/AppShell/SpeechRuntimeSettingsController.swift`
+  - `apps/macos/AppShell/SynchronizedLazyValue.swift`
+  - `apps/macos/AppShell/TextDeliverySettingsController.swift`
+  - `apps/macos/AppShell/TranscriptHistoryController.swift`
+  - `apps/macos/AppShell/TranscriptHistoryLoader.swift`
+  - `apps/macos/AppShell/TranscriptHistoryStore.swift`
+  - `apps/macos/AppShell/VisibleMenuBarLanguagePolicy.swift`
+  - `apps/macos/AppShell/VoiceModelCapabilityPolicy.swift`
+  - `apps/macos/AppShell/VoiceModelCapabilityPromptPresenter.swift`
+  - `apps/macos/AppShell/VoiceModelSelectionCoordinator.swift`
+  - `apps/macos/AppShell/VoiceSelectionRevisionTracker.swift`
+  - `apps/macos/AppShell/WisprLocalMacApp.swift`
+  - `apps/macos/README.md`
+  - `apps/macos/WisprLocalMac/project.yml`
+- Release- und Vertragsprüfung
+  - `scripts/build_macos_open_source_release.sh`
+  - `Tests/DocsContractTests/DocsContractTests.swift`
+- Versions- und Änderungsübersicht
+  - `VERSION`
+  - `changelog.md`
+
 ## Features
 
 - 2026-10-29: Phonon-2 und Parakeet Redux als lokale Core-ML-Spracherkennungsmodelle ergänzt.
@@ -8,9 +416,90 @@
 
 ## Fixes
 
+- 2026-12-10: Der Einrichtungsassistent zeigt keine zusätzliche Berechtigungs-Warnbox mehr.
+  - Dateien: `apps/macos/AppShell/Onboarding/OnboardingView.swift`, `docs/architecture-manual-acceptance.md`, `VERSION`, `changelog.md`.
+  - Funktionalität: Die Mikrofon- und Bedienungshilfen-Berechtigung bleibt in den vorhandenen Statuszeilen sichtbar. Redundante Warnbanner mit zusätzlichen Aktionen wurden aus dem Assistenten entfernt. Die separate Korrektur, die das Wizard-Fenster nach der Mikrofonfreigabe wieder nach vorne holt, bleibt erhalten. Patch-Version `0.49.7`.
+
+- 2026-12-10: Deinstallation beendet Cortexa nach bestätigter Helferübergabe und läuft sichtbar im Hintergrund weiter.
+  - Dateien: `apps/macos/AppShell/AppUninstaller.swift`, `apps/macos/AppShell/WisprLocalMacApp.swift`, `apps/macos/AppShell/MenuBarContentView.swift`, `Tests/AppShellSupportTests/AppUninstallerTests.swift`, `Tests/DocsContractTests/DocsContractTests.swift`, `docs/architecture-manual-acceptance.md`, `VERSION`, `changelog.md`.
+  - Funktionalität: Nach erfolgreichem Start und bestätigter Bereitschaft des separaten Deinstallationshelfers beendet sich die App ohne den normalen asynchronen Diktat-Lifecycle abzuwarten. Der Helfer wartet auf das Prozessende, entfernt die App-Daten samt Sprachmodellen und verschiebt anschließend das Bundle in den Papierkorb. Wiederholte Auslösung erzeugt keinen zweiten Helfer; ein bereits verschobenes Bundle wird als erledigt behandelt. Erfolg und Fehler erscheinen jeweils genau einmal im Ergebnisdialog. Das sichtbare Menüleisten-⌘Q ist jetzt als echte Tastenkombination registriert. Automatisierte Tests und der manuelle Retest sind getrennt dokumentiert. Patch-Version `0.49.6`.
+
+- 2026-12-10: Kompatible Modell-Downloads überspringen den Konfliktdialog; Mikrofonfreigabe bringt das Onboarding zurück nach vorne.
+  - Dateien: `apps/macos/AppShell/VoiceModelSelectionCoordinator.swift`, `Tests/AppShellSupportTests/VoiceModelSelectionCoordinatorTests.swift`, `apps/macos/AppShell/PermissionCoordinator.swift`, `apps/macos/AppShell/MacAppState.swift`, `apps/macos/AppShell/WisprLocalMacApp.swift`, `apps/macos/AppShell/SettingsViewGeneralSections.swift`, `docs/architecture-manual-acceptance.md`, `VERSION`, `changelog.md`.
+  - Funktionalität: Bereits installierte kompatible Modelle werden direkt gewählt; kompatible, noch nicht installierte Modelle werden ohne Konfliktdialog installiert. Der Dialog bleibt tatsächlichen Sprach- oder Fähigkeitskonflikten vorbehalten. Nach erteilter Mikrofonfreigabe wird ein noch offenes Onboarding-Fenster wieder aktiviert. Die NeMo-Runtime-Information ist den Sprachmodell-Einstellungen zugeordnet. Neue Regressionstests und die vollständige SwiftPM-Suite bestehen. Patch-Version `0.49.5`.
+
+- 2026-12-09: Deinstallation ist bei wiederholtem Start idempotent und prüft Modellfamilien vollständig.
+  - Dateien: `apps/macos/AppShell/AppUninstaller.swift`, `Tests/AppShellSupportTests/AppUninstallerTests.swift`, `docs/system-design.md`, `docs/architecture-manual-acceptance.md`, `VERSION`, `changelog.md`.
+  - Funktionalität: Mehrfaches Auslösen startet im selben Prozess keinen zweiten Deinstallationshelfer. Wurde das App-Bundle zwischenzeitlich bereits verschoben, wird der Lauf nach erfolgreichem Cleanup als abgeschlossen gemeldet, statt mit „Datei existiert nicht“ fehlzuschlagen. Tests prüfen alle Whisper-Katalogmodelle im gelöschten Cortexa-Speicher sowie Parakeet, Core-ML-Bundles und wiederholtes Verschieben. Patch-Version `0.49.4`.
+
+- 2026-12-09: Streaming-Diktate brechen nicht mehr beim ersten unbestätigten Audiojournal-Checkpoint ab.
+  - Dateien: `apps/macos/AppShell/PCMJournalRecordingStore.swift`, `Tests/AppShellSupportTests/PCMJournalRecordingStoreTests.swift`, `docs/architecture-baseline.md`, `docs/architecture-manual-acceptance.md`, `docs/architecture-review-and-roadmap.md`, `VERSION`, `changelog.md`.
+  - Funktionalität: Das Journal bestätigt Audio jetzt in 4.000-Sample-Batches (250 ms) statt erst nach 16.000 Samples. Das einsekündige Limit für unbestätigtes Audio bleibt bestehen, erhält aber Platz für laufende Datei- und SQLite-Checkpoints. Ein zeitlich getakteter Capture-/Journal-Test mit verzögerten Checkpoints reproduzierte zuvor den Abbruch und besteht jetzt. Patch-Version `0.49.3`.
+
+- 2026-12-08: „Letztes Diktat kopieren“ folgt jetzt der gelöschten Verlaufshistorie.
+  - Dateien: `apps/macos/AppShell/DictationStatusProjectionController.swift`, `apps/macos/AppShell/TranscriptHistoryController.swift`, `apps/macos/AppShell/MacAppState.swift`, `Tests/AppShellSupportTests/DictationStatusProjectionControllerTests.swift`, `Tests/AppShellSupportTests/TranscriptHistoryControllerTests.swift`, `VERSION`, `changelog.md`.
+  - Funktionalität: Nach dem Löschen eines Verlaufseintrags wird die Cache-Projektion auf den neuesten verbleibenden Eintrag aktualisiert. Ist der Verlauf leer, wird der zwischengespeicherte Text gelöscht und die Kopieraktion deaktiviert. Fehlgeschlagene Löschungen behalten ihren Eintrag. Geprüft mit 42 gezielten Tests, der vollständigen Suite und einem erfolgreichen macOS-App-Build. Patch-Version `0.49.2`.
+
+- 2026-12-07: Debug-Builds prüfen die Whisper-Runtime vor dem Kompilieren.
+  - Dateien: `apps/macos/WisprLocalMac/project.yml`, `README.md`, `Tests/FluidASRMacTests/FluidSpeechEngineSmokeTests.swift`, `docs/architecture-baseline.md`, `docs/architecture-review-and-roadmap.md`, `VERSION`, `changelog.md`.
+  - Funktionalität: Der Xcode-Pre-Build-Schritt stoppt Builds mit einer konkreten Anleitung, wenn `whisper-cli` oder das Runtime-Manifest fehlen; eine verfügbare vorbereitete Runtime wird eingebunden. Damit entsteht kein startbares Debug-Bundle mehr, das erst beim Diktat mit „Bundled runtime directory not found“ scheitert. Der 30-Minuten-FluidAudio-Smoke lässt sich für gezielte Einzelmodellläufe konfigurieren. Die Regression wurde mit einem absichtlich fehlenden Runtime-Artefakt und mit einem erfolgreichen arm64-Debug-Build einschließlich Runtime-Validierung geprüft. Patch-Version `0.49.1`.
+
+## Docs
+
+- 2026-12-10: Manuelle Cortexa-Abnahme um Nutzerbefunde und Erwartungsregeln ergänzt.
+  - Dateien: `docs/architecture-manual-acceptance.md`, `changelog.md`.
+  - Funktionalität: Recovery-Ergebnis, Audio-Aufbewahrung, Verhalten von „Letztes Diktat kopieren“, Clipboard-Fallback ohne Textziel und Aufnahmebindung beim Fokuswechsel werden als bestätigte Beobachtungen festgehalten. Der Begriff „Testkonto“ wird als separater lokaler macOS-Benutzer erklärt; Modellkonfliktdialog und erneutes Vorholen des Onboardings erhalten explizite Abnahmeschritte.
+
+- 2026-12-09: Nutzerabnahme des Test-DMGs und kurze Mikrofon-Smokes erfasst.
+  - Dateien: `docs/architecture-manual-acceptance.md`, `docs/architecture-baseline.md`, `changelog.md`.
+  - Funktionalität: Installations-, Onboarding-, Berechtigungs- und kurze Aufnahme-/Zustellungsnachweise für 0.49.3 dokumentiert. Abweichende Erkennungstexte und noch offene Langlauf-, Recovery- und Ziel-App-Prüfungen sind als unvollständige Abnahme festgehalten.
+
+- 2026-12-09: Manuelle Abnahmeanleitung deckt Beenden während laufender Aufnahme ab.
+  - Dateien: `docs/architecture-manual-acceptance.md`, `Tests/DocsContractTests/DocsContractTests.swift`, `changelog.md`.
+  - Funktionalität: Der Installations-Smoke prüft die drei `⌘Q`-Optionen `Fertigstellen & Beenden`, `Sichern & Beenden` und `Weiterarbeiten` sowie Recovery ohne automatische Zustellung. Ein Dokumentations-Vertragstest hält Überlastungs-, Beenden-, Recovery-, Zustell- und Ziel-App-Prüfungen dauerhaft in der Anleitung fest.
+
+- 2026-12-09: Wiederholte Whisper-Adapter-Performance auf synthetischem Audio dokumentiert.
+  - Dateien: `docs/architecture-baseline.md`, `changelog.md`.
+  - Funktionalität: Drei erfolgreiche Läufe von `WhisperCppEngine.prepare` und `transcribeFile` auf identischer Referenzhardware, mit festgehaltenen Audio-, Modell- und CLI-Hashes sowie dem klar begrenzten Messumfang.
+
+- 2026-12-09: E2E-Transkription mit der Whisper-Runtime aus dem aktuellen DMG nachgewiesen.
+  - Dateien: `docs/architecture-baseline.md`, `changelog.md`.
+  - Funktionalität: Das read-only gemountete Cortexa-0.49.3-Bundle transkribierte eine lokale synthetische Sprachdatei mit der gebündelten `whisper-cli` und dem bereits installierten `ggml-base.bin`; auch `WhisperCppEngine.prepare` und `transcribeFile` bestanden mit der Release-Bundle-CLI. Der GPU-Standardlauf bestand außerhalb der Sandbox; der Sandbox-Lauf ohne Metal-Zugriff wird als Umgebungsbeschränkung dokumentiert. Die Prüfung umfasst keine App-UI oder reale Mikrofonzustellung.
+
+- 2026-12-09: Architektur-Issue-Audit mit aktuellen Bundle-, Cross-Build- und Geräteabnahmegrenzen nachgeführt.
+  - Dateien: `docs/architecture-baseline.md`, `docs/architecture-review-and-roadmap.md`, `changelog.md`.
+  - Funktionalität: Restumfang von #37–#46, erneute SwiftPM-Suite, iOS-17-Shared-Core-Cross-Builds, Release-App-/Runtime-Prüfung und weiterhin offene manuelle, hardwareabhängige sowie persönliche Migrations-Gates konsistent dokumentiert; Größenangaben der zwei großen AppShell-Dateien auf den aktuellen Stand gebracht.
+
+- 2026-12-09: Die synchrone Sessionzustandsmaschine und den asynchronen Lifecycle-Actor als bewusste Architekturgrenze festgehalten.
+  - Dateien: `docs/architecture-review-and-roadmap.md`, `docs/architecture-baseline.md`, `changelog.md`.
+  - Funktionalität: Die Roadmap unterscheidet jetzt explizit Actor-Ownership für asynchrone Lifecycle-Kommandos und Tasks von synchronen Audio-/ASR-Übergängen in `SessionCore.SynchronizedSessionState`. Damit ist der Verzicht auf Actor-Hops in zeitkritischen Callback-Pfaden als Performance- und Reihenfolgeentscheidung dokumentiert.
+
+- 2026-12-09: Manuelle Architekturabnahme um Modell-, Rechte-, Streaming- und Recovery-Prüfungen erweitert.
+  - Dateien: `docs/architecture-manual-acceptance.md`, `changelog.md`.
+  - Funktionalität: Die Anleitung führt jetzt durch First-Run und Modellwahl in einem separaten Testkonto, Rechte/Hotkey/Sleep-Wake, `Finalize Insert` und `Streaming Insert` mit mindestens zwei Minuten Laufzeit, mehrere Ziel-Apps, Verlauf/Löschung sowie Abbruch und Wiederaufnahme. Der frühere Audioüberlastungsfehler ist als explizites Abnahmekriterium aufgeführt. Dokumentationsänderung; keine Produktversionsänderung.
+
+- 2026-12-09: Den iOS-Shared-Core-Cross-Build mit dem aktuellen Architekturstand erneut geprüft.
+  - Dateien: `docs/architecture-baseline.md`, `changelog.md`.
+  - Funktionalität: Acht gemeinsame SwiftPM-Module wurden einzeln für `arm64-apple-ios17.0` gegen das installierte iPhoneOS-SDK gebaut. Die Baseline unterscheidet diesen Core-Nachweis weiterhin von einer vollständigen iOS-App, Keyboard-Extension, Archivierung oder Geräteabnahme.
+
+- 2026-12-09: Den Issue-Bestand des Architekturprogramms live aktualisiert.
+  - Dateien: `docs/architecture-baseline.md`, `changelog.md`.
+  - Funktionalität: Die Baseline unterscheidet den aktuellen GitHub-Status von der früheren Triage, vermerkt das inzwischen geschlossene Duplikat #19 und bestätigt, dass die Architektur- und Zukunfts-Issues #37–#47 weiter offen sind. Die nachgelagerten Features #16 und #24–#27 bleiben außerhalb des aktuellen Scopes.
+
+- 2026-12-09: Aktuelle SwiftPM-, Projektgenerator- und macOS-Release-Build-Nachweise in der Architektur-Baseline ergänzt.
+  - Dateien: `docs/architecture-baseline.md`, `changelog.md`.
+  - Funktionalität: Die aktuelle Baseline nennt den erneuten Vollsuite-Lauf mit 934 Fällen, die fünf übersprungenen optionalen ASR-Fixtures, den bestandenen Xcode-Projektcheck, den macOS-26-arm64-Release-Build, die Runtime-Bundle-Prüfung sowie die verifizierte DMG-Prüfsumme. Die verbleibende reale Installation und Mikrofon-/Ziel-App-Abnahme bleiben ausdrücklich offen. Dokumentationsänderung; keine Produktversionsänderung.
+
+- 2026-12-08: Manuelle Abnahmeschritte für den Architekturbranch und lokale Test-DMGs zusammengefasst.
+  - Dateien: `docs/architecture-manual-acceptance.md`, `docs/README.md`, `changelog.md`.
+  - Funktionalität: Die Anleitung führt durch Installation, Runtime-Start, Berechtigungen, Hotkey, lokales Mikrofon, Fokusbindung, Zustellung, Verlaufslöschung, Clipboard-Abgrenzung und Recovery. Sie nennt den aktuell geprüften Test-DMG samt Prüfsumme und hält die Rückmeldeschablone bereit. Dokumentationsänderung; keine Produktversionsänderung.
+
+- 2026-12-08: Erneute opt-in-Audiosmokes und offene Geräteabnahmen in der Architektur-Baseline dokumentiert.
+  - Dateien: `docs/architecture-baseline.md`, `docs/architecture-review-and-roadmap.md`, `changelog.md`.
+  - Funktionalität: Die aktuelle Baseline enthält Fixture-Herkunft, Messwerte und Grenzen für alle fünf bestandenen lokalen ASR-Smokes: Fluid Live/Finalize/Reset, 30-Minuten-Datei, Redux Deutsch, gebündelte Whisper-Runtime und NeMo/Parakeet TDT v3. Die weiterhin offenen realen Mikrofon-, App-, Berechtigungs-, Recovery- und Zielzustellungsabnahmen sind ausdrücklich markiert. Dokumentationsänderung; keine Produktversionsänderung.
 - 2026-12-29: Unscharfen DMG-Hintergrund auf Retina-Displays behoben.
   - Dateien: `scripts/create_macos_dmg.sh`, `scripts/render_macos_dmg_background.swift`, `Tests/DocsContractTests/DocsContractTests.swift`, `docs/distribution.md`, `VERSION`, `changelog.md`.
-  - Funktionalität: Der SVG-Hintergrund wird nativ mit 800 × 500 und 1600 × 1000 Pixeln gerendert. `dmgbuild` fasst beide Auflösungen für Finder in einem TIFF zusammen. Der bestehende DMG-Vertrag prüft beide Renderstufen. Version `0.49.1`.
+  - Funktionalität: Der SVG-Hintergrund wird nativ mit 800 × 500 und 1600 × 1000 Pixeln gerendert. `dmgbuild` fasst beide Auflösungen für Finder in einem TIFF zusammen. Der bestehende DMG-Vertrag prüft beide Renderstufen. Im Architekturstand `0.69.7` enthalten.
 
 - 2026-10-29: Phonon-2 übernimmt bei expliziter Modellauswahl automatisch Englisch; Bedienungshilfen-Abfragen laufen serialisiert auf dem Main Thread.
   - Dateien: `apps/macos/AppShell/SpeechModelController.swift`, `apps/macos/AppShell/MacAppStateModelCapabilities.swift`, `apps/macos/AppShell/DictationRuntimeServices.swift`, `Tests/AppShellSupportTests/SpeechModelControllerTests.swift`, `changelog.md`.
@@ -121,6 +610,10 @@
   - Funktionalität: Ein einzelner lokaler Build-Befehl initialisiert Whisper bei Bedarf, baut und validiert Cortexa samt Whisper-Runtime gezielt für arm64 mit ad-hoc Signatur, erstellt einen überprüften DMG mit SHA-256 und Installationshinweisen und räumt frühere Build-Ausgaben des Checkouts auf. Die DMG-Verpackung erlaubt ad-hoc signierte Apps ausschließlich für diesen expliziten Open-Source-Pfad. Dokumentation erklärt die erstmalige macOS-Freigabe sowie mögliche erneute Berechtigungsabfragen bei Updates. Kein Produktversionsbump, da dies eine Release-Tooling-Änderung ist.
 
 ## Docs
+
+- 2026-10-29: Architektur-Review und umfassenden Umsetzungsplan für das lokale Diktat-Fundament ergänzt.
+  - Dateien: `docs/architecture-review-and-roadmap.md`, `docs/README.md`, `changelog.md`.
+  - Funktionalität: Beschreibt den gegen `main` geprüften Modulaufbau einschließlich FluidASRMac/Phonon-2/Redux, bestehende Verhaltensverträge, Persistenz, Verarbeitung, Performance, Sicherheit und Datenlebenszyklus. Enthält Architekturentscheidungen, zwölf Arbeitspakete für Issue #28, Modell-Lifecycle, Concurrency, Migration, Recovery, Tests, Alt-Issue-Triage und offene Produktfragen. Meetings, RAG, MCP, Agenten und Synchronisierung bleiben außerhalb des Refactors. Kein Produktversionsbump, da ausschließlich Planungsdokumentation ergänzt wurde.
 
 - 2026-09-28: Release-Ablauf nach PR-Merge und direkten Änderungen auf `main` präzisiert.
   - Dateien: `AGENTS.md`, `changelog.md`.

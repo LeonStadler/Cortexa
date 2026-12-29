@@ -192,9 +192,11 @@ struct AISettingsPage: View {
 struct HistorySettingsPage: View {
     let actionsSectionTitle: String
     let retentionSectionTitle: String
+    let recoverySectionTitle: String
     let entriesSectionTitle: String
     let actionsContent: AnyView
     let retentionContent: AnyView
+    let recoveryContent: AnyView
     let entriesContent: AnyView
 
     var body: some View {
@@ -209,6 +211,11 @@ struct HistorySettingsPage: View {
                     id: "retention",
                     title: retentionSectionTitle,
                     content: retentionContent
+                ),
+                SettingsPageSection(
+                    id: "recovery",
+                    title: recoverySectionTitle,
+                    content: recoveryContent
                 ),
                 SettingsPageSection(
                     id: "entries",

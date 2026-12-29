@@ -19,6 +19,37 @@ final class DocsContractTests: XCTestCase {
         XCTAssertTrue(systemDesign.contains("live rewrite scope"))
     }
 
+    func testManualArchitectureAcceptanceCoversCriticalRuntimeGates() throws {
+        let guide = try readRepositoryFile("docs/architecture-manual-acceptance.md")
+        let requiredChecks = [
+            "Streaming Insert",
+            "Audioverarbeitung ist überlastet",
+            "Fertigstellen & Beenden",
+            "Sichern & Beenden",
+            "Weiterarbeiten",
+            "TextEdit",
+            "Notes",
+            "VS Code",
+            "Recovery sichtbar",
+            "Auto-Send",
+            "Letztes Diktat kopieren",
+        ]
+
+        for check in requiredChecks {
+            XCTAssertTrue(guide.localizedCaseInsensitiveContains(check), "Missing manual acceptance check: \(check)")
+        }
+    }
+
+    func testUninstallUsesImmediateHandoffAndRegistersQuitShortcut() throws {
+        let app = try readRepositoryFile("apps/macos/AppShell/WisprLocalMacApp.swift")
+        let menu = try readRepositoryFile("apps/macos/AppShell/MenuBarContentView.swift")
+        let uninstall = try readRepositoryFile("apps/macos/AppShell/AppUninstaller.swift")
+
+        XCTAssertTrue(app.contains("AppUninstaller.isTerminationHandoffPending"))
+        XCTAssertTrue(menu.contains(".keyboardShortcut(\"q\", modifiers: [.command])"))
+        XCTAssertTrue(uninstall.contains("static var isTerminationHandoffPending"))
+    }
+
     func testLicensingAndReadmeMatchDistributionAndUpdateBehavior() throws {
         let licensing = try readRepositoryFile("docs/licensing.md")
         let readme = try readRepositoryFile("README.md")
@@ -40,6 +71,30 @@ final class DocsContractTests: XCTestCase {
         XCTAssertTrue(projectGenerator.contains(#"cat "${ROOT_DIR}/VERSION""#))
     }
 
+    func testMacOSMinimumVersionDocumentationMatchesProjectTarget() throws {
+        let projectConfiguration = try readRepositoryFile("apps/macos/WisprLocalMac/project.yml")
+        let packageManifest = try readRepositoryFile("Package.swift")
+        let macOSReadme = try readRepositoryFile("apps/macos/README.md")
+
+        XCTAssertTrue(projectConfiguration.contains("MACOSX_DEPLOYMENT_TARGET: '26.0'"))
+        XCTAssertTrue(packageManifest.contains(".macOS(.v26)"))
+        XCTAssertTrue(macOSReadme.contains("the app's minimum supported version is macOS 26"))
+        XCTAssertFalse(macOSReadme.contains("macOS 14 minimum"))
+    }
+
+    func testDictationCompositionUsesTheASREngineFactoryBoundary() throws {
+        let runtime = try readRepositoryFile("apps/macos/AppShell/DictationRuntime.swift")
+        let appState = try readRepositoryFile("apps/macos/AppShell/MacAppState.swift")
+        let factory = try readRepositoryFile("apps/macos/AppShell/SpeechRecognitionEngineFactory.swift")
+        let concreteEngineTypes = ["WhisperCppEngine", "NemoSpeechEngine", "FluidSpeechEngine"]
+
+        for engineType in concreteEngineTypes {
+            XCTAssertFalse(runtime.contains(engineType), "DictationRuntime must stay independent of \(engineType).")
+            XCTAssertFalse(appState.contains(engineType), "MacAppState must stay independent of \(engineType).")
+            XCTAssertTrue(factory.contains(engineType), "The ASR factory must own the \(engineType) adapter mapping.")
+        }
+    }
+
     func testMacOSPackagingValidatesBundledRuntimeBeforeArchiveAndSmoke() throws {
         let archiveScript = try readRepositoryFile("scripts/archive_macos_release.sh")
         let dmgScript = try readRepositoryFile("scripts/create_macos_dmg.sh")
@@ -53,6 +108,16 @@ final class DocsContractTests: XCTestCase {
         XCTAssertTrue(runtimeValidationScript.contains("runtime-manifest.json"))
         XCTAssertTrue(runtimeValidationScript.contains("python3 -m json.tool"))
         XCTAssertTrue(runtimeValidationScript.contains("--help"))
+    }
+
+    func testReleaseRuntimeIsCopiedOnlyAsFolderResource() throws {
+        let project = try readRepositoryFile("apps/macos/WisprLocalMac/project.yml")
+        let release = try readRepositoryFile("scripts/build_macos_open_source_release.sh")
+
+        XCTAssertTrue(project.contains("- Resources/Runtime\n"))
+        XCTAssertTrue(project.contains("- Resources/Runtime/**\n"))
+        XCTAssertTrue(project.contains("- path: ../AppShell/Resources/Runtime\n"))
+        XCTAssertTrue(release.contains("The open-source release must not include a speech model."))
     }
 
     func testDMGBackgroundMatchesFinderWindowCanvas() throws {
@@ -87,7 +152,7 @@ final class DocsContractTests: XCTestCase {
         let stackedLogo = try readRepositoryFile(
             "apps/macos/AppShell/Resources/Assets.xcassets/CortexaLogoStacked.imageset/Contents.json")
 
-        XCTAssertTrue(project.contains("path: ../AppShell/Resources/Cortexa.icon"))
+        XCTAssertTrue(project.contains("- path: ../AppShell\n"))
         XCTAssertTrue(project.contains("ASSETCATALOG_COMPILER_APPICON_NAME: Cortexa"))
         XCTAssertTrue(iconComposer.contains("\"fill\" : \"automatic\""))
         XCTAssertTrue(iconComposer.contains("\"translucency\""))

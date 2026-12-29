@@ -1,5 +1,5 @@
 {
-  "originHash" : "99b1b74f562a107d6351d636f42866c3bd7401e8aad60aeb4b29a8afa9130ebd",
+  "originHash" : "4c71f619ff5c8d3981fd2ab389b6bf50283bb3351dcdb6003ebe174c481e0ef8",
   "pins" : [
     {
       "identity" : "fluidaudio",
@@ -8,15 +8,6 @@
       "state" : {
         "revision" : "503b4bd1bbf7220882de39fe8ae6716aae4132da",
         "version" : "0.17.7"
-      }
-    },
-    {
-      "identity" : "sparkle",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/sparkle-project/Sparkle",
-      "state" : {
-        "revision" : "ab7d71291238df6e0492143b120c9b696a35f603",
-        "version" : "2.10.1"
       }
     }
   ],

@@ -67,9 +67,7 @@ enum SpeechModelLanguageFilter: Hashable, Identifiable {
 
 enum SpeechModelManagementMatcher {
     static func supports(_ language: DictationLanguage, model: VoiceModelDescriptor) -> Bool {
-        if language == .auto { return model.supportsAutomaticLanguageDetection }
-        if let fixedCode = model.languageCode { return fixedCode == language.rawValue }
-        return model.supportedLanguageCodes?.contains(language.rawValue) ?? true
+        model.supports(languageCode: language.rawValue)
     }
 
     static func matches(
@@ -93,7 +91,7 @@ enum SpeechModelManagementMatcher {
             model.sizeLabel, model.localFileName ?? "", model.downloadIdentifier ?? "",
             model.runtimeID ?? "", "größe", "size"
         ]
-        if model.runtimeID != "fluidAudio" {
+        if model.runtime != .fluidAudio {
             details += ["\(model.speedScore)/10", "\(model.accuracyScore)/10",
                 "geschwindigkeit", "speed", "genauigkeit", "accuracy"]
         }
@@ -129,6 +127,15 @@ enum SpeechModelManagementMatcher {
 }
 
 extension SettingsView {
+    private func targetPicker(_ title: String, _ selection: Binding<TextTargetPolicy>) -> some View {
+        Picker(title, selection: selection) {
+            Text(text("Startfeld oder erstes Feld während der Aufnahme",
+                      "Initial or first field during recording")).tag(TextTargetPolicy.startOrFirst)
+            Text(text("Nur Startfeld", "Initial field only")).tag(TextTargetPolicy.startOnly)
+            Text(text("Per Kurzbefehl", "By shortcut")).tag(TextTargetPolicy.shortcut)
+        }
+    }
+
     @ViewBuilder
     var speechModelSelectionContent: some View {
         if speechHasMatches {
@@ -268,7 +275,7 @@ extension SettingsView {
                         Text(
                             "\(text("Übersetzung", "Translation")): \(selectedModel.supportsTranslationToEnglish ? text("Ja", "Yes") : text("Nein", "No"))"
                         )
-                        if selectedModel.runtimeID == "fluidAudio" {
+                        if selectedModel.runtime == .fluidAudio {
                             Text(selectedModel.sizeLabel)
                         } else {
                             Text(
@@ -547,7 +554,7 @@ extension SettingsView {
                 }
                 return text("Mehrsprachig", "Multilingual")
             }()
-            Text(model.runtimeID == "fluidAudio"
+            Text(model.runtime == .fluidAudio
                 ? "\(providerName) • \(languageSummary) • \(model.sizeLabel)"
                 : "\(providerName) • \(languageSummary) • Speed \(model.speedScore)/10 • Accuracy \(model.accuracyScore)/10 • \(model.sizeLabel)")
                 .font(.footnote)
@@ -618,7 +625,7 @@ extension SettingsView {
         if appState.isVoiceModelBusy(model) {
             EmptyView()
         } else if appState.isVoiceModelInstalled(model) {
-            if model.runtimeID == "nemo-speech",
+            if model.runtime == .nemoSpeech,
                 appState.voiceProviders.first(where: { $0.id == model.providerID })?.isAvailable != true {
                 Button(text("Runtime installieren", "Install runtime")) {
                     appState.installVoiceModel(model)
@@ -776,6 +783,24 @@ extension SettingsView {
                         "Uses the clipboard as a fallback when macOS does not currently report a directly writable text target."
                     )
                 )
+            }
+            .disabled(appState.finalResultDeliveryMode == .clipboardOnly)
+
+            Group {
+                targetPicker(text("Live-Textziel", "Live text target"), $appState.textTargetPreferences.live)
+                Toggle(text("Bei Rückkehr zum unveränderten Feld Live-Text nachholen",
+                            "Catch up when returning to the unchanged field"),
+                       isOn: $appState.textTargetPreferences.resumeAfterFocusLoss)
+                targetPicker(text("Textziel nach Aufnahme", "Finalize target"), $appState.textTargetPreferences.finalize)
+                if appState.textDeliverySettingsController.activeTargetShortcut != nil {
+                    LabeledContent(text("Textfeld festlegen", "Bind text field")) {
+                        HotkeyRecorderField(
+                            hotkey: $appState.targetBindingShortcut,
+                            label: text("Textfeld festlegen", "Bind text field"),
+                            language: effectiveLanguage)
+                            .frame(width: 260)
+                    }
+                }
             }
             .disabled(appState.finalResultDeliveryMode == .clipboardOnly)
 

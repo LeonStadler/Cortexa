@@ -113,9 +113,13 @@ final class MacAppStateHotkeyFacade {
 
 extension MacAppState {
     func registerSelectedHotkey(force: Bool) {
+        registerSelectedHotkey(force: force, settings: hotkeySettingsController.settings)
+    }
+
+    func registerSelectedHotkey(force: Bool, settings: HotkeySettingsSnapshot) {
         hotkeyRegistrationFacade.register(
             force: force,
-            state: hotkeyRegistrationState(),
+            state: hotkeyRegistrationState(settings: settings),
             appendDiagnostic: { [weak self] line in
                 self?.appendDiagnostic(line)
             },
@@ -123,18 +127,31 @@ extension MacAppState {
                 self?.appendAudit(line)
             }
         )
+        let requested = textDeliverySettingsController.activeTargetShortcut
+        let conflicts = requested.map { shortcut in
+            (settings.toggleShortcutEnabled && shortcut == settings.selectedHotkey)
+                || (settings.holdToDictateEnabled && shortcut == settings.holdShortcut)
+                || (settings.cancelShortcutEnabled && shortcut == settings.cancelShortcut)
+                || (settings.modeSwitchShortcutEnabled && shortcut == settings.modeSwitchShortcut)
+        } ?? false
+        if conflicts {
+            _ = hotkeyManager.registerBindTargetShortcut(nil)
+            appendDiagnostic("Zielauswahl-Shortcut wegen Konflikt nicht registriert.")
+        } else if !hotkeyManager.registerBindTargetShortcut(requested) {
+            appendDiagnostic("Zielauswahl-Shortcut konnte nicht registriert werden.")
+        }
     }
 
-    private func hotkeyRegistrationState() -> HotkeyRegistrationState {
+    private func hotkeyRegistrationState(settings: HotkeySettingsSnapshot) -> HotkeyRegistrationState {
         HotkeyRegistrationState(
-            selectedHotkey: selectedHotkey,
-            toggleShortcutEnabled: toggleShortcutEnabled,
-            holdToDictateEnabled: holdToDictateEnabled,
-            holdShortcut: holdShortcut,
-            cancelShortcutEnabled: cancelShortcutEnabled,
-            cancelShortcut: cancelShortcut,
-            modeSwitchShortcutEnabled: modeSwitchShortcutEnabled,
-            modeSwitchShortcut: modeSwitchShortcut,
+            selectedHotkey: settings.selectedHotkey,
+            toggleShortcutEnabled: settings.toggleShortcutEnabled,
+            holdToDictateEnabled: settings.holdToDictateEnabled,
+            holdShortcut: settings.holdShortcut,
+            cancelShortcutEnabled: settings.cancelShortcutEnabled,
+            cancelShortcut: settings.cancelShortcut,
+            modeSwitchShortcutEnabled: settings.modeSwitchShortcutEnabled,
+            modeSwitchShortcut: settings.modeSwitchShortcut,
             hotkeyAdvisory: hotkeyAdvisory,
             holdShortcutAdvisory: holdShortcutAdvisory,
             cancelShortcutAdvisory: cancelShortcutAdvisory,

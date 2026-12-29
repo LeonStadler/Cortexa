@@ -1,65 +1,101 @@
 import Foundation
+import OSLog
 import SnippetCore
 
+@MainActor
 protocol AuditLogging {
     var fileURL: URL { get }
     func append(_ line: String)
-    func export(to destinationURL: URL) throws
+    func export(to destinationURL: URL) async throws
 }
 
+/// Each log has one serial writer. Exports enter the same queue after all accepted entries.
+@MainActor
 final class AuditLogger: AuditLogging {
-    private let maxSizeBytes = 2 * 1024 * 1024
+    private nonisolated static let maxSizeBytes = 2 * 1024 * 1024
+    private let queue = DispatchQueue(label: "cortexa.diagnostics.writer", qos: .utility)
+    private let capacity = DispatchSemaphore(value: 512)
+    private var dropped = 0
     let fileURL: URL
-    private let fileManager: FileManager
 
-    init(fileURL: URL, fileManager: FileManager = .default) {
+    init(fileURL: URL) {
         self.fileURL = fileURL
-        self.fileManager = fileManager
     }
 
     func append(_ line: String) {
-        do {
-            try rotateIfNeeded()
-
-            let output = "[\(Self.timestampFormatter.string(from: Date()))] \(line)\n"
-            let currentData = fileManager.fileExists(atPath: fileURL.path) ? (try Data(contentsOf: fileURL)) : Data()
-            var combinedData = currentData
-            combinedData.append(Data(output.utf8))
-            try SecurePersistence.writeData(combinedData, to: fileURL, fileManager: fileManager)
-        } catch {
-            // Keep audit logging non-fatal.
+        guard capacity.wait(timeout: .now()) == .success else {
+            dropped += 1
+            return
+        }
+        let prefix = dropped == 0 ? "" : "events_dropped=\(dropped) "
+        dropped = 0
+        let entry = DiagnosticPrivacy.safeLine(line)
+        queue.async { [fileURL, capacity] in
+            defer { capacity.signal() }
+            do {
+                let output = "[\(Date().ISO8601Format())] \(prefix)\(entry)\n"
+                try Self.write(Data(output.utf8), to: fileURL)
+            } catch {
+                Logger(subsystem: "Cortexa", category: "diagnostics").error("audit.write.failed")
+            }
         }
     }
 
-    func export(to destinationURL: URL) throws {
-        guard fileManager.fileExists(atPath: fileURL.path) else {
-            throw NSError(domain: "AuditLogger", code: 404, userInfo: [NSLocalizedDescriptionKey: "Audit log is empty"])
+    func export(to destinationURL: URL) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { [fileURL] in
+                continuation.resume(with: Result {
+                    let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+                    guard attributes[.type] as? FileAttributeType == .typeRegular,
+                          fileURL.standardizedFileURL != destinationURL.standardizedFileURL else {
+                        throw CocoaError(.fileReadNoPermission)
+                    }
+                    // Do not change permissions of a user-selected parent directory.
+                    try Data(contentsOf: fileURL).write(to: destinationURL, options: .atomic)
+                    try SecurePersistence.hardenFileIfPresent(at: destinationURL)
+                })
+            }
         }
-
-        if fileManager.fileExists(atPath: destinationURL.path) {
-            try fileManager.removeItem(at: destinationURL)
-        }
-
-        try fileManager.copyItem(at: fileURL, to: destinationURL)
     }
 
-    private func rotateIfNeeded() throws {
-        guard fileManager.fileExists(atPath: fileURL.path) else { return }
-
-        let attributes = try fileManager.attributesOfItem(atPath: fileURL.path)
-        let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
-        guard size >= maxSizeBytes else { return }
-
-        let backupURL = fileURL.deletingPathExtension().appendingPathExtension("1.log")
-        if fileManager.fileExists(atPath: backupURL.path) {
-            try fileManager.removeItem(at: backupURL)
+    private nonisolated static func write(_ data: Data, to url: URL) throws {
+        let manager = FileManager.default
+        if manager.fileExists(atPath: url.path) {
+            let attributes = try manager.attributesOfItem(atPath: url.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular,
+                  let size = attributes[.size] as? NSNumber else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            if size.intValue + data.count > maxSizeBytes {
+                let backup = url.deletingPathExtension().appendingPathExtension("1.log")
+                if manager.fileExists(atPath: backup.path) {
+                    let type = try manager.attributesOfItem(atPath: backup.path)[.type] as? FileAttributeType
+                    guard type == .typeRegular else { throw CocoaError(.fileWriteNoPermission) }
+                    try manager.removeItem(at: backup)
+                }
+                try manager.moveItem(at: url, to: backup)
+            }
         }
-        try fileManager.moveItem(at: fileURL, to: backupURL)
-        try SecurePersistence.hardenFileIfPresent(at: backupURL, fileManager: fileManager)
+        guard manager.fileExists(atPath: url.path) else {
+            try SecurePersistence.writeData(data, to: url)
+            return
+        }
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: data)
+        try handle.close()
     }
+}
 
-    private static let timestampFormatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        return formatter
-    }()
+enum DiagnosticPrivacy {
+    static func safeLine(_ value: String) -> String {
+        guard value.utf8.count <= 1024, !value.contains(where: \.isNewline) else {
+            return "diagnostic.redacted"
+        }
+        let lower = value.lowercased()
+        let sensitive = ["://", "/users/", "/private/", "/var/", "/tmp/", "~/", "path=",
+                         "authorization", "bearer ", "sk-", "api_key", "apikey=", "token=",
+                         "prompt=", "transcript=", "context=", "password="]
+        return sensitive.contains(where: lower.contains) ? "diagnostic.redacted" : value
+    }
 }

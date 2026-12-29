@@ -5,13 +5,10 @@ import AppKit
 extension MacAppState {
     func bindUpdater(_ updaterController: SparkleUpdaterController) {
         lifecyclePolicyFacade.bindUpdater(updaterController)
-        updaterConfigured = updaterController.isConfigured
-        updaterStatusText = updaterController.statusText
-        updaterFeedURLText = updaterController.feedURLDescription
+        observeUpdaterStatus(updaterController)
         syncAutomaticUpdateChecks()
-        checkForUpdatesHandler = { [weak self, weak updaterController] in
+        checkForUpdatesHandler = { [weak updaterController] in
             updaterController?.checkForUpdates()
-            self?.updaterStatusText = updaterController?.statusText ?? "Updater nicht verfügbar"
         }
     }
 
@@ -20,11 +17,7 @@ extension MacAppState {
     }
 
     func openSettingsWindow() {
-        if let openSettingsHandler {
-            openSettingsHandler()
-        } else {
-            NSApplication.shared.activate(ignoringOtherApps: true)
-        }
+        openSettingsHandler?()
     }
 
     func openHistorySettingsWindow() {
@@ -38,19 +31,36 @@ extension MacAppState {
     }
 
     func toggleVisibleMenuBarLanguage(_ language: DictationLanguage) {
-        guard language != .auto else { return }
-        if visibleMenuBarLanguages.contains(language.rawValue) {
-            visibleMenuBarLanguages.removeAll { $0 == language.rawValue }
-        } else {
-            visibleMenuBarLanguages.append(language.rawValue)
-        }
-        sanitizeVisibleMenuBarLanguages()
+        toggleMenuBarPresentationLanguage(language)
     }
 
     func cancelTranscriptionFromUI() {
-        sessionEntryController.cancelPendingRestoreStart()
         appendAudit("session.cancel")
-        dictationRuntime.cancel()
+        sessionEntryController.cancelRuntime()
+    }
+
+    func refreshRecoverableDictations() async {
+        await recoverableDictationsCoordinator.refresh()
+    }
+
+    func reprocessDictation(_ jobID: UUID) {
+        recoverableDictationsCoordinator.reprocess(jobID)
+    }
+
+    func copyRecoverableDictationTranscript(_ jobID: UUID) {
+        recoverableDictationsCoordinator.copyTranscript(jobID)
+    }
+
+    func discardRecoverableDictation(_ jobID: UUID) {
+        recoverableDictationsCoordinator.discard(jobID)
+    }
+
+    func finishDictationAndPrepareForTermination() async {
+        await dictationRuntime.finishDictationAndPrepareForTermination()
+    }
+
+    func saveDictationAndPrepareForTermination() async {
+        await dictationRuntime.saveDictationAndPrepareForTermination()
     }
 
     func toggleDictationModeFromShortcut() {
@@ -74,6 +84,10 @@ extension MacAppState {
         aiProviderController.addRemoteProvider(preset: preset)
     }
 
+    func selectRemoteProvider(id: String?) {
+        aiProviderController.selectRemoteProvider(id: id)
+    }
+
     func removeSelectedRemoteProvider() {
         aiProviderController.removeSelectedRemoteProvider()
     }
@@ -84,6 +98,10 @@ extension MacAppState {
 
     func saveSelectedRemoteProviderAPIKey() {
         aiProviderController.saveSelectedRemoteProviderAPIKey()
+    }
+
+    func removeSelectedRemoteProviderAPIKey() {
+        aiProviderController.removeSelectedRemoteProviderAPIKey()
     }
 
     func saveSelectedRemoteProvider() {
@@ -127,11 +145,9 @@ extension MacAppState {
     }
 
     func removeVoiceModel(_ descriptor: VoiceModelDescriptor) {
-        do {
-            try dictationRuntime.releaseModelBeforeRemoval(modelID: descriptor.id)
-            speechModelController.removeVoiceModel(descriptor)
-        } catch {
-            appendDiagnostic("Speech-Modell kann derzeit nicht entfernt werden: \(error.localizedDescription)")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.speechModelRemovalActionCoordinator.remove(descriptor)
         }
     }
 

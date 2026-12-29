@@ -6,7 +6,7 @@ import XCTest
 
 @MainActor
 final class AIProviderControllerTests: XCTestCase {
-    func testSelectedRemoteProviderDidChangeLoadsStoredAPIKeyDraft() {
+    func testSelectedRemoteProviderChangeClearsDraftWithoutLoadingStoredAPIKey() {
         let state = AIProviderControllerState()
         let secretStore = AppShellTestSecretStore()
         let provider = AIRemoteProviderConfiguration.template(for: .openAI)
@@ -15,10 +15,14 @@ final class AIProviderControllerTests: XCTestCase {
         secretStore.keys[provider.id] = "stored-key"
 
         let controller = makeController(state: state, secretStore: secretStore)
+        controller.setRemoteProviderAPIKeyDraft("stale draft")
 
-        controller.selectedRemoteProviderDidChange()
+        controller.selectRemoteProvider(id: provider.id)
 
-        XCTAssertEqual(state.remoteProviderAPIKeyDraft, "stored-key")
+        XCTAssertEqual(controller.remoteProviderAPIKeyDraft, "")
+        XCTAssertEqual(state.selectedRemoteProviderID, provider.id)
+        XCTAssertEqual(state.persistSelectedRemoteProviderIDCallCount, 1)
+        XCTAssertTrue(secretStore.loadCalls.isEmpty)
     }
 
     func testAddRemoteProviderSelectsNewProviderAndKeepsItDisabled() {
@@ -42,15 +46,42 @@ final class AIProviderControllerTests: XCTestCase {
 
         let controller = makeController(state: state, secretStore: secretStore)
 
-        state.remoteProviderAPIKeyDraft = "  fresh-key  "
+        controller.setRemoteProviderAPIKeyDraft("  fresh-key  ")
         controller.saveSelectedRemoteProviderAPIKey()
         XCTAssertEqual(secretStore.keys[provider.id], "fresh-key")
+        XCTAssertEqual(controller.remoteProviderAPIKeyDraft, "")
         XCTAssertEqual(secretStore.saveCalls.last?.providerID, provider.id)
 
-        state.remoteProviderAPIKeyDraft = ""
+        controller.setRemoteProviderAPIKeyDraft("")
         controller.saveSelectedRemoteProviderAPIKey()
+        XCTAssertEqual(secretStore.keys[provider.id], "fresh-key")
+        XCTAssertTrue(secretStore.removeCalls.isEmpty)
+
+        controller.setRemoteProviderAPIKeyDraft("discard on remove")
+        controller.removeSelectedRemoteProviderAPIKey()
         XCTAssertNil(secretStore.keys[provider.id])
+        XCTAssertEqual(controller.remoteProviderAPIKeyDraft, "")
         XCTAssertEqual(secretStore.removeCalls.last, provider.id)
+    }
+
+    func testFailedAPIKeySaveRetainsDraftAndStoredKey() {
+        let state = AIProviderControllerState()
+        let secretStore = AppShellTestSecretStore()
+        let provider = AIRemoteProviderConfiguration.template(for: .openAI)
+        state.remoteProviders = [provider]
+        state.selectedRemoteProviderID = provider.id
+        secretStore.keys[provider.id] = "stored-key"
+        secretStore.saveError = NSError(domain: "AIProviderControllerTests", code: 1)
+
+        let controller = makeController(state: state, secretStore: secretStore)
+        controller.setRemoteProviderAPIKeyDraft("fresh-key")
+
+        controller.saveSelectedRemoteProviderAPIKey()
+
+        XCTAssertEqual(controller.remoteProviderAPIKeyDraft, "fresh-key")
+        XCTAssertEqual(secretStore.keys[provider.id], "stored-key")
+        XCTAssertTrue(secretStore.saveCalls.isEmpty)
+        XCTAssertTrue(state.diagnostics.last?.contains("konnte nicht gespeichert") == true)
     }
 
     func testRemoveSelectedRemoteProviderClearsSelectionAndKey() {
@@ -62,13 +93,32 @@ final class AIProviderControllerTests: XCTestCase {
         state.selectedRemoteProviderID = first.id
         secretStore.keys[first.id] = "stored-key"
 
-        let controller = makeController(state: state, secretStore: secretStore)
+        let runtime = AppShellTestDictationRuntime()
+        let controller = makeController(state: state, secretStore: secretStore, runtime: runtime)
 
         controller.removeSelectedRemoteProvider()
 
         XCTAssertEqual(state.remoteProviders.map(\.id), [second.id])
         XCTAssertEqual(state.selectedRemoteProviderID, second.id)
         XCTAssertEqual(secretStore.removeCalls, [first.id])
+        XCTAssertEqual(state.persistCallCount, 1)
+        XCTAssertEqual(state.persistSelectedRemoteProviderIDCallCount, 1)
+        XCTAssertEqual(runtime.aiProcessingServiceCount, 1)
+    }
+
+    func testRemoteProviderEditRebuildsAIStackOnce() {
+        let state = AIProviderControllerState()
+        let runtime = AppShellTestDictationRuntime()
+        let controller = makeController(state: state, runtime: runtime)
+
+        controller.addRemoteProvider(preset: .customOpenAICompatible)
+        XCTAssertEqual(runtime.aiProcessingServiceCount, 1)
+        XCTAssertEqual(state.persistCallCount, 1)
+
+        controller.updateSelectedRemoteProvider { $0.displayName = "Updated" }
+        XCTAssertEqual(runtime.aiProcessingServiceCount, 2)
+        XCTAssertEqual(state.persistCallCount, 2)
+        XCTAssertEqual(state.persistSelectedRemoteProviderIDCallCount, 1)
     }
 
     func testSelectedAIModelRefreshFallsBackWhenSelectionNoLongerExists() {
@@ -79,9 +129,27 @@ final class AIProviderControllerTests: XCTestCase {
 
         controller.selectedAIModelDidChange()
 
-        XCTAssertFalse(state.aiModels.isEmpty)
+        XCTAssertFalse(controller.aiModels.isEmpty)
         XCTAssertNotEqual(state.selectedAIModelID, "missing-model")
-        XCTAssertTrue(state.aiModels.contains(where: { $0.id == state.selectedAIModelID }))
+        XCTAssertTrue(controller.aiModels.contains(where: { $0.id == state.selectedAIModelID }))
+    }
+
+    func testFallbackSelectionDoesNotRebuildTheAIStackTwice() {
+        let state = AIProviderControllerState()
+        let runtime = AppShellTestDictationRuntime()
+        var controller: AIProviderController?
+        controller = makeController(
+            state: state,
+            secretStore: AppShellTestSecretStore(),
+            runtime: runtime,
+            onSelectedAIModelIDChange: {
+                controller?.selectedAIModelDidChange()
+            })
+
+        controller?.rebuildAIProcessingStack(reason: "initial-load")
+
+        XCTAssertNotNil(state.selectedAIModelID)
+        XCTAssertEqual(runtime.aiProcessingServiceCount, 1)
     }
 
     func testSelectedAIModelRefreshKeepsExistingSelectionWhenItIsStillAvailable() {
@@ -96,7 +164,28 @@ final class AIProviderControllerTests: XCTestCase {
         controller.selectedAIModelDidChange()
 
         XCTAssertEqual(state.selectedAIModelID, initialSelection)
-        XCTAssertTrue(state.aiModels.contains(where: { $0.id == state.selectedAIModelID }))
+        XCTAssertTrue(controller.aiModels.contains(where: { $0.id == state.selectedAIModelID }))
+    }
+
+    func testRemoteProviderCatalogStillRequiresAStoredKeyWithoutLoadingItsValue() {
+        let state = AIProviderControllerState()
+        var provider = AIRemoteProviderConfiguration.template(for: .openAI)
+        provider.isEnabled = true
+        provider.discoveredModels = [AIRemoteModel(id: "gpt-test", displayName: "Test model")]
+        state.remoteProviders = [provider]
+        let secretStore = AppShellTestSecretStore()
+        let controller = makeController(state: state, secretStore: secretStore)
+
+        controller.selectedAIModelDidChange()
+
+        XCTAssertFalse(controller.aiModels.contains(where: { $0.providerID == provider.id }))
+        XCTAssertTrue(secretStore.loadCalls.isEmpty)
+
+        secretStore.keys[provider.id] = "stored-key"
+        controller.selectedAIModelDidChange()
+
+        XCTAssertTrue(controller.aiModels.contains(where: { $0.providerID == provider.id }))
+        XCTAssertTrue(secretStore.loadCalls.isEmpty)
     }
 
     private func makeController(
@@ -104,21 +193,39 @@ final class AIProviderControllerTests: XCTestCase {
         secretStore: AppShellTestSecretStore = AppShellTestSecretStore(),
         runtime: AppShellTestDictationRuntime = AppShellTestDictationRuntime()
     ) -> AIProviderController {
+        makeController(
+            state: state,
+            secretStore: secretStore,
+            runtime: runtime,
+            onSelectedAIModelIDChange: {})
+    }
+
+    private func makeController(
+        state: AIProviderControllerState,
+        secretStore: AppShellTestSecretStore,
+        runtime: AppShellTestDictationRuntime,
+        onSelectedAIModelIDChange: @escaping () -> Void
+    ) -> AIProviderController {
         AIProviderController(
             aiRemoteProviderSecretStore: secretStore,
             dictationRuntime: runtime,
-            currentRemoteProviders: { state.remoteProviders },
-            setRemoteProviders: { state.remoteProviders = $0 },
-            currentSelectedRemoteProviderID: { state.selectedRemoteProviderID },
-            setSelectedRemoteProviderID: { state.selectedRemoteProviderID = $0 },
-            currentRemoteProviderAPIKeyDraft: { state.remoteProviderAPIKeyDraft },
-            setRemoteProviderAPIKeyDraft: { state.remoteProviderAPIKeyDraft = $0 },
+            remoteProviders: state.remoteProviders,
+            selectedRemoteProviderID: state.selectedRemoteProviderID,
             currentSelectedAIModelID: { state.selectedAIModelID },
-            setSelectedAIModelID: { state.selectedAIModelID = $0 },
+            setSelectedAIModelID: {
+                state.selectedAIModelID = $0
+                onSelectedAIModelIDChange()
+            },
             currentAIProcessingEnabled: { state.aiProcessingEnabled },
             setAIProcessingEnabled: { state.aiProcessingEnabled = $0 },
-            setAIModels: { state.aiModels = $0 },
-            persistRemoteProviders: { state.persistCallCount += 1 },
+            persistRemoteProviders: {
+                state.remoteProviders = $0
+                state.persistCallCount += 1
+            },
+            persistSelectedRemoteProviderID: {
+                state.selectedRemoteProviderID = $0
+                state.persistSelectedRemoteProviderIDCallCount += 1
+            },
             appendDiagnostic: { state.diagnostics.append($0) },
             appendAudit: { state.auditLines.append($0) }
         )
@@ -128,11 +235,10 @@ final class AIProviderControllerTests: XCTestCase {
 private final class AIProviderControllerState {
     var remoteProviders: [AIRemoteProviderConfiguration] = []
     var selectedRemoteProviderID: String?
-    var remoteProviderAPIKeyDraft = ""
     var selectedAIModelID: String?
     var aiProcessingEnabled = false
-    var aiModels: [AIModelDescriptor] = []
     var persistCallCount = 0
+    var persistSelectedRemoteProviderIDCallCount = 0
     var diagnostics: [String] = []
     var auditLines: [String] = []
 }

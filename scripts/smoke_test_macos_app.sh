@@ -19,6 +19,7 @@ PREVIOUS_SIGNING_RAW="${SIGNING_ARTIFACT_DIR}/debug-signing.previous.raw.txt"
 KEEP_RUNNING=0
 SKIP_LAUNCH=0
 SKIP_BUILD=0
+USE_USER_PROFILE=0
 EXERCISE_UI=1
 
 log() {
@@ -55,6 +56,10 @@ while [[ $# -gt 0 ]]; do
       SKIP_LAUNCH=1
       shift
       ;;
+    --use-user-profile)
+      USE_USER_PROFILE=1
+      shift
+      ;;
     --skip-build)
       SKIP_BUILD=1
       shift
@@ -69,10 +74,32 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "${SKIP_LAUNCH}" -eq 0 ]]; then
+  if [[ "${USE_USER_PROFILE}" -eq 0 ]]; then
+    error "App launch uses your real Cortexa data and settings. Use --skip-launch to validate the bundle, or explicitly pass --use-user-profile to launch with your profile."
+  fi
+  log "App launch explicitly enabled: Cortexa will use your real user data and settings."
+fi
+
 require_command xcodebuild
 require_command codesign
 require_command plutil
 require_command pgrep
+
+# Do not stop or replace a running instance: it may be recording or own the
+# user's persistent data. Check before build cleanup as well as before launch.
+ensure_no_running_cortexa() {
+  if pgrep -f '[C]ortexa[.]app/Contents/MacOS/Cortexa' >/dev/null 2>&1; then
+    error "Cortexa is already running. Quit it normally before building or launching the smoke app."
+  else
+    local status=$?
+    [[ "${status}" -eq 1 ]] || error "Could not check for a running Cortexa process (pgrep status ${status})."
+  fi
+}
+
+if [[ "${SKIP_BUILD}" -eq 0 || "${SKIP_LAUNCH}" -eq 0 ]]; then
+  ensure_no_running_cortexa
+fi
 
 mkdir -p "${ROOT_DIR}/artifacts/mac"
 mkdir -p "${SIGNING_ARTIFACT_DIR}"
@@ -240,8 +267,7 @@ if [[ "${SKIP_LAUNCH}" -eq 1 ]]; then
   exit 0
 fi
 
-log "Killing any previous Cortexa process"
-pkill -f "Cortexa.app/Contents/MacOS/Cortexa" >/dev/null 2>&1 || true
+ensure_no_running_cortexa
 
 LAUNCH_ARGS=()
 if [[ "${EXERCISE_UI}" -eq 1 ]]; then

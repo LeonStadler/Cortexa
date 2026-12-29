@@ -1,75 +1,83 @@
 import AppKit
+import Combine
 import Foundation
 import UniformTypeIdentifiers
 
 @MainActor
-final class DiagnosticsController {
+final class DiagnosticsController: ObservableObject {
+    @Published private(set) var diagnosticsText = "Initializing ASR runtime..."
+    @Published private(set) var debugLogText = ""
+    @Published private(set) var debugModeEnabled: Bool
+
     private let auditLogger: AuditLogging
     private let debugLogger: AuditLogging
+    private let preferencesStore: MacAppPreferencesStore
     private let currentRecordingStatus: () -> String
     private let currentPermissionSummary: () -> String
     private let currentCapabilitySummary: () -> String
     private let currentUpdaterStatusText: () -> String
-    private let currentDebugModeEnabled: () -> Bool
-    private let currentDiagnosticsText: () -> String
-    private let currentDebugLogText: () -> String
-    private let setDiagnosticsText: (String) -> Void
-    private let setDebugLogText: (String) -> Void
-
     private var diagnosticLines: [String] = []
     private var debugLines: [String] = []
 
     init(
         auditLogger: AuditLogging,
         debugLogger: AuditLogging,
+        preferencesStore: MacAppPreferencesStore,
+        initialDebugModeEnabled: Bool,
         currentRecordingStatus: @escaping () -> String,
         currentPermissionSummary: @escaping () -> String,
         currentCapabilitySummary: @escaping () -> String,
-        currentUpdaterStatusText: @escaping () -> String,
-        currentDebugModeEnabled: @escaping () -> Bool,
-        currentDiagnosticsText: @escaping () -> String,
-        currentDebugLogText: @escaping () -> String,
-        setDiagnosticsText: @escaping (String) -> Void,
-        setDebugLogText: @escaping (String) -> Void
+        currentUpdaterStatusText: @escaping () -> String
     ) {
         self.auditLogger = auditLogger
         self.debugLogger = debugLogger
+        self.preferencesStore = preferencesStore
+        self.debugModeEnabled = initialDebugModeEnabled
         self.currentRecordingStatus = currentRecordingStatus
         self.currentPermissionSummary = currentPermissionSummary
         self.currentCapabilitySummary = currentCapabilitySummary
         self.currentUpdaterStatusText = currentUpdaterStatusText
-        self.currentDebugModeEnabled = currentDebugModeEnabled
-        self.currentDiagnosticsText = currentDiagnosticsText
-        self.currentDebugLogText = currentDebugLogText
-        self.setDiagnosticsText = setDiagnosticsText
-        self.setDebugLogText = setDebugLogText
     }
 
-    func appendDiagnostic(_ line: String) {
-        let timestamp = ISO8601DateFormatter().string(from: Date())
+    func setDebugModeEnabled(_ isEnabled: Bool) {
+        guard debugModeEnabled != isEnabled else { return }
+        preferencesStore.save(isEnabled, forKey: MacAppPreferencesStore.Keys.debugModeEnabled)
+        debugModeEnabled = isEnabled
+        if isEnabled {
+            appendDebug("debug-mode.enabled")
+        } else {
+            appendAudit("debug-mode.disabled")
+        }
+    }
+
+    func appendDiagnostic(_ value: String) {
+        let line = DiagnosticPrivacy.safeLine(value)
+        let timestamp = Date().ISO8601Format()
         diagnosticLines.append("[\(timestamp)] \(line)")
         if diagnosticLines.count > 200 {
             diagnosticLines = Array(diagnosticLines.suffix(200))
         }
-        setDiagnosticsText(diagnosticLines.joined(separator: "\n"))
+        diagnosticsText = diagnosticLines.joined(separator: "\n")
         appendAudit("diag \(line)")
     }
 
-    func appendDebug(_ line: String) {
-        guard currentDebugModeEnabled() else { return }
+    func appendDebug(_ value: String) {
+        let line = DiagnosticPrivacy.safeLine(value)
+        guard debugModeEnabled else { return }
 
-        let timestamp = ISO8601DateFormatter().string(from: Date())
+        let timestamp = Date().ISO8601Format()
         let entry = "[\(timestamp)] \(line)"
         debugLines.append(entry)
         if debugLines.count > 400 {
             debugLines = Array(debugLines.suffix(400))
         }
-        setDebugLogText(debugLines.joined(separator: "\n"))
+        debugLogText = debugLines.joined(separator: "\n")
         debugLogger.append(line)
         appendAudit("debug \(line)")
     }
 
-    func appendAudit(_ line: String) {
+    func appendAudit(_ value: String) {
+        let line = DiagnosticPrivacy.safeLine(value)
         auditLogger.append(line)
     }
 
@@ -84,24 +92,24 @@ final class DiagnosticsController {
 
         let report = [
             "Cortexa Diagnostics",
-            "Status: \(currentRecordingStatus())",
-            "Permissions: \(currentPermissionSummary())",
-            "Capability: \(currentCapabilitySummary())",
-            "Updater: \(currentUpdaterStatusText())",
-            "Technical logging: \(currentDebugModeEnabled() ? "enabled" : "disabled")",
+            "Status: \(DiagnosticPrivacy.safeLine(currentRecordingStatus()))",
+            "Permissions: \(DiagnosticPrivacy.safeLine(currentPermissionSummary()))",
+            "Capability: \(DiagnosticPrivacy.safeLine(currentCapabilitySummary()))",
+            "Updater: \(DiagnosticPrivacy.safeLine(currentUpdaterStatusText()))",
+            "Technical logging: \(debugModeEnabled ? "enabled" : "disabled")",
             "",
-            currentDiagnosticsText(),
+            diagnosticsText,
             "",
             "Technical Diagnostic Log",
-            currentDebugLogText().isEmpty ? "No technical diagnostic events captured." : currentDebugLogText(),
+            debugLogText.isEmpty ? "No technical diagnostic events captured." : debugLogText,
         ].joined(separator: "\n")
 
         do {
             try report.write(to: url, atomically: true, encoding: .utf8)
             appendDiagnostic("Diagnose exportiert")
-            appendAudit("diagnostics.export path=\(url.path)")
+            appendAudit("diagnostics.export")
         } catch {
-            appendDiagnostic("Diagnose-Export fehlgeschlagen: \(error.localizedDescription)")
+            appendDiagnostic("Diagnose-Export fehlgeschlagen")
         }
     }
 
@@ -114,22 +122,24 @@ final class DiagnosticsController {
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
-        do {
-            try auditLogger.export(to: url)
-            appendDiagnostic("Audit-Log exportiert")
-            appendAudit("audit.export path=\(url.path)")
-        } catch {
-            appendDiagnostic("Audit-Export fehlgeschlagen: \(error.localizedDescription)")
+        Task {
+            do {
+                try await auditLogger.export(to: url)
+                appendDiagnostic("Audit-Log exportiert")
+                appendAudit("audit.export")
+            } catch {
+                appendDiagnostic("Audit-Export fehlgeschlagen")
+            }
         }
     }
 
     func diagnosticsAndDebugCombinedForClipboard() -> String {
         [
             "=== Diagnostics ===",
-            currentDiagnosticsText(),
+            diagnosticsText,
             "",
             "=== Technical log ===",
-            currentDebugLogText().isEmpty ? "(empty)" : currentDebugLogText(),
+            debugLogText.isEmpty ? "(empty)" : debugLogText,
         ].joined(separator: "\n")
     }
 
@@ -142,13 +152,15 @@ final class DiagnosticsController {
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
-        do {
-            try debugLogger.export(to: url)
-            appendDiagnostic("Diagnoseprotokoll exportiert")
-            appendAudit("diagnostic-log.export path=\(url.path)")
-        } catch {
-            appendDiagnostic(
-                "Diagnoseprotokoll-Export fehlgeschlagen: \(error.localizedDescription)")
+        Task {
+            do {
+                try await debugLogger.export(to: url)
+                appendDiagnostic("Diagnoseprotokoll exportiert")
+                appendAudit("diagnostic-log.export")
+            } catch {
+                appendDiagnostic(
+                    "Diagnoseprotokoll-Export fehlgeschlagen")
+            }
         }
     }
 

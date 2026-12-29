@@ -3,6 +3,100 @@ import XCTest
 @testable import ASRCore
 
 final class VoiceModelCatalogTests: XCTestCase {
+    func testRuntimeClassificationPreservesLegacyAndUnknownCatalogValues() {
+        let whisperWithoutRuntime = model(
+            id: "legacy-whisper", providerID: VoiceProviderID.whisperCpp.rawValue,
+            runtimeID: nil)
+        let explicitWhisper = model(
+            id: "whisper", providerID: "future-provider", runtimeID: "whisper.cpp")
+        let fluid = model(
+            id: "fluid", providerID: VoiceProviderID.fermionPhonon.rawValue,
+            runtimeID: "fluidAudio")
+        let nemo = model(
+            id: "nemo", providerID: VoiceProviderID.nvidiaParakeet.rawValue,
+            runtimeID: "nemo-speech")
+        let unregistered = model(
+            id: "unregistered", providerID: "future-provider", runtimeID: nil)
+        let unsupported = model(
+            id: "future", providerID: "future-provider", runtimeID: "future-runtime")
+
+        XCTAssertEqual(whisperWithoutRuntime.runtime, .whisperCpp)
+        XCTAssertEqual(explicitWhisper.runtime, .whisperCpp)
+        XCTAssertEqual(fluid.runtime, .fluidAudio)
+        XCTAssertEqual(nemo.runtime, .nemoSpeech)
+        XCTAssertEqual(unregistered.runtime, .unregistered)
+        XCTAssertEqual(unsupported.runtime, .unsupported("future-runtime"))
+    }
+
+    func testRuntimeClassificationDoesNotChangePersistedDescriptorShape() throws {
+        let descriptor = model(
+            id: "legacy-whisper", providerID: VoiceProviderID.whisperCpp.rawValue,
+            runtimeID: "whisper.cpp")
+        let encoded = try JSONEncoder().encode(descriptor)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+
+        XCTAssertNil(object["runtime"])
+        XCTAssertEqual(object["runtimeID"] as? String, "whisper.cpp")
+        let decoded = try JSONDecoder().decode(VoiceModelDescriptor.self, from: encoded)
+        XCTAssertEqual(decoded.runtimeID, descriptor.runtimeID)
+        XCTAssertEqual(decoded.runtime, .whisperCpp)
+    }
+
+    func testInitialPromptCapabilityIsModelSpecificAndBackwardCompatible() throws {
+        let legacyWhisper = model(
+            id: "legacy-whisper", providerID: VoiceProviderID.whisperCpp.rawValue,
+            runtimeID: "whisper.cpp")
+        let promptUnsupportedWhisper = VoiceModelDescriptor(
+            id: "whisper-without-prompt",
+            providerID: VoiceProviderID.whisperCpp.rawValue,
+            displayName: "Whisper without prompt support",
+            languageCode: nil,
+            languageScope: .all,
+            supportsTranslationToEnglish: false,
+            speedScore: 1,
+            accuracyScore: 1,
+            sizeLabel: "unknown",
+            installState: .unavailable,
+            runtimeID: "whisper.cpp",
+            supportsInitialPrompt: false)
+        let futureRuntimeWithPrompt = VoiceModelDescriptor(
+            id: "future-model",
+            providerID: "future-provider",
+            displayName: "Future model",
+            languageCode: nil,
+            languageScope: .all,
+            supportsTranslationToEnglish: false,
+            speedScore: 1,
+            accuracyScore: 1,
+            sizeLabel: "unknown",
+            installState: .unavailable,
+            runtimeID: "future-runtime",
+            supportsInitialPrompt: true)
+
+        XCTAssertTrue(legacyWhisper.supportsInitialPrompt)
+        XCTAssertFalse(promptUnsupportedWhisper.supportsInitialPrompt)
+        XCTAssertTrue(futureRuntimeWithPrompt.supportsInitialPrompt)
+
+        let legacyData = try JSONEncoder().encode(legacyWhisper)
+        var legacyObject = try XCTUnwrap(JSONSerialization.jsonObject(with: legacyData) as? [String: Any])
+        legacyObject.removeValue(forKey: "supportsInitialPromptOverride")
+        let decodedLegacyData = try JSONSerialization.data(withJSONObject: legacyObject)
+        let decodedLegacy = try JSONDecoder().decode(VoiceModelDescriptor.self, from: decodedLegacyData)
+        XCTAssertTrue(decodedLegacy.supportsInitialPrompt)
+
+        let explicitData = try JSONEncoder().encode(promptUnsupportedWhisper)
+        let decodedExplicit = try JSONDecoder().decode(VoiceModelDescriptor.self, from: explicitData)
+        XCTAssertFalse(decodedExplicit.supportsInitialPrompt)
+    }
+
+    private func model(id: String, providerID: String, runtimeID: String?) -> VoiceModelDescriptor {
+        VoiceModelDescriptor(
+            id: id, providerID: providerID, displayName: id, languageCode: nil,
+            languageScope: .all, supportsTranslationToEnglish: false,
+            speedScore: 1, accuracyScore: 1, sizeLabel: "unknown",
+            installState: .unavailable, runtimeID: runtimeID)
+    }
+
     func testDefaultSelectionUsesRequiredFirstRunStandardModel() {
         XCTAssertEqual(LocalVoiceModelCatalog.defaultProviderID, VoiceProviderID.whisperCpp.rawValue)
         XCTAssertEqual(LocalVoiceModelCatalog.defaultModelID, "whisper.standard")
@@ -60,6 +154,22 @@ final class VoiceModelCatalogTests: XCTestCase {
         XCTAssertEqual(model?.supportedLanguageCodes?.count, 25)
         XCTAssertEqual(model?.installState, .downloadable)
         XCTAssertEqual(model?.runtimeID, "nemo-speech")
+    }
+
+    func testLanguageCapabilityResolutionUsesCatalogRules() throws {
+        let germanWhisper = try XCTUnwrap(LocalVoiceModelCatalog.model(id: "whisper.nano"))
+        let englishWhisper = try XCTUnwrap(LocalVoiceModelCatalog.model(id: "whisper.nano.en"))
+        let redux = try XCTUnwrap(LocalVoiceModelCatalog.model(id: "moondream.parakeet-redux"))
+        let nemo = try XCTUnwrap(LocalVoiceModelCatalog.model(id: "parakeet.multilingual"))
+
+        XCTAssertTrue(germanWhisper.supports(languageCode: "de"))
+        XCTAssertTrue(germanWhisper.supports(languageCode: "auto"))
+        XCTAssertFalse(englishWhisper.supports(languageCode: "de"))
+        XCTAssertTrue(englishWhisper.supports(languageCode: "en"))
+        XCTAssertTrue(redux.supports(languageCode: "de"))
+        XCTAssertTrue(redux.supports(languageCode: "auto"))
+        XCTAssertTrue(nemo.supports(languageCode: "de"))
+        XCTAssertTrue(nemo.supports(languageCode: "auto"))
     }
 }
 #endif

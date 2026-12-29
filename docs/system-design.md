@@ -8,14 +8,14 @@ Cortexa is an offline-first dictation/transcription product for Apple platforms.
 
 - Primary platform: macOS (Apple Silicon optimized)
 - Secondary platforms: iOS + iPadOS (keyboard-extension based insertion)
-- ASR backend: `whisper.cpp` (primary), Core ML/ANE optional strategy
+- Speech processing uses a neutral inference configuration; the selected model descriptor chooses the local runtime adapter.
 
 ## High-level Components
 
 1. `ASRCore`
 
-- Whisper engine protocol
-- runtime backend strategy
+- runtime-neutral engine lifecycle and model capability contracts
+- model catalogue with runtime identity and capability declarations; macOS adapters implement the shared protocol
 - model registry/checksum verification
 - bundled runtime installer (app resources -> local app-support runtime)
 - local speech-model catalog with explicit provider/model descriptors, install state, and per-language selection
@@ -26,10 +26,10 @@ Cortexa is an offline-first dictation/transcription product for Apple platforms.
 
 2. `AudioCore`
 
-- AVAudioEngine capture
-- 16k mono normalized chunk output
-- interruption and route change signals
-- optional app-level preprocessing for input level compensation, silence removal, dynamic normalization, and adjustable noise suppression
+- `AVAudioCaptureService` owns AVAudioEngine capture, safe tap-buffer copies, serial 16-kHz mono conversion and converter-tail delivery; `AudioCaptureSessionCoordinator` owns its callback wiring and bounded handoff to the processing queue
+- Pending capture audio is bounded to two seconds of source frames; overload reports an interruption and stops accepting new buffers
+- The capture coordinator drains accepted chunks after capture stop, including converter-tail audio; journal writes, preprocessing, and ASR push remain ordered on the processing queue
+- Optional app-level preprocessing handles input level compensation, silence removal, dynamic normalization, and adjustable noise suppression
 
 3. `SessionCore`
 
@@ -64,11 +64,14 @@ Cortexa is an offline-first dictation/transcription product for Apple platforms.
 8. `AppShell`
 
 - macOS menu bar app + settings
+- `SpeechRecognitionRuntimeController` owns the current ASR engine, prepare generation, loaded-model state, callback binding, warmup cancellation and release; `DictationRuntime` retains session policy, warmup eligibility, and synchronously ordered audio delivery. Every engine must explicitly implement file-backed streaming start, and that path must not retain a complete recording in memory.
+- `FinalizeAudioCoordinator` closes the durable audio journal, records the `audio-ready` transition, runs final ASR, and persists the raw transcript checkpoint before `FinalTextPipeline` starts
+- Cortexa-owned persisted checkpoint names use `DictationProcessingCheckpointStage`; SQLite retains the string column so older and future stage values remain readable
 - iOS host app + keyboard extension shell
 - current macOS shell includes runtime install bootstrap, permission deep-links,
   snippet persistence/import/export UI, personal dictionary persistence/import/export UI,
   language/performance selection, transcript history, and hotkey control
-- full uninstall is initiated from Advanced settings and handed to a second app process; after the main app exits, it removes both legacy-named app storage/cache directories, catalogued Parakeet weights and partials, validated managed NeMo runtimes plus Cortexa-named interrupted install/upgrade transactions, prefixed download workspaces, preferences and Keychain credentials, resets Cortexa's Microphone and Accessibility consent, then moves the app bundle to Trash. External runtimes, unrecognized shared model-cache files and unrelated temporary files remain untouched.
+- full uninstall is initiated from Advanced settings and handed to a second app process; repeated requests in one app process are ignored, and moving an already-missing app bundle to Trash is treated as an idempotent completion. After the main app exits, it removes both legacy-named app storage/cache directories (including Whisper models/runtime), all catalogued Parakeet weights and partials, all native Core ML model bundles, validated managed NeMo runtimes plus Cortexa-named interrupted install/upgrade transactions, prefixed download workspaces, preferences and Keychain credentials, and resets Cortexa's Microphone and Accessibility consent before moving the app bundle to Trash. External runtimes, unrecognized shared model-cache files and unrelated temporary files remain untouched.
 - optional context-aware AI post-processing (`off`, `finalOnly`, `liveOnly`, `liveAndFinal`)
 - optional media auto-pause/resume during dictation (best effort for Apple Music and Spotify)
 - local audit log for session/diagnostic events with simple rotation and hardened file permissions / file protection
@@ -114,6 +117,10 @@ Note: the current macOS implementation deliberately skips the separate final AI 
 
 ## Session State Machine
 
+Status strings exposed to the AppShell are a presentation projection with their own session and
+generation guard. `DictationSessionStatusCoordinator` owns that guard independently from the
+session state machine so stale main-queue updates cannot overwrite the current session status.
+
 States:
 
 - `idle`
@@ -138,6 +145,7 @@ Core invariants:
 - Quality presets tune chunking/beam/thread behavior but no longer silently switch between bundled Whisper models.
 - Language-specific model variants may only be used when the input language matches or when the session runs in `Auto`.
 - AI processing is optional post-processing and must fail closed to the raw transcript path.
+- A start task may continue only while its session ID is the current snapshot ID and the state remains `armingTarget`. Check this after every suspension point in the preparation path, including waits for background reprocessing, journal completion, and microphone permission. Cancellation/state transitions invalidate delayed preparation even before task cancellation has propagated.
 
 ## Permission / Security Matrix
 
@@ -156,6 +164,7 @@ Core invariants:
 - optional fallback path isolated behind config
 - bundled `Standard` keeps first-run dictation available without extra downloads, while larger local Whisper variants are installed on demand
 - the runtime installer preserves already downloaded local speech models when it syncs bundled runtime assets into app support
+- bundled runtime synchronization and CLI validation run in a shared background task so startup does not wait synchronously for file operations or the process probe; installed model files are refreshed from disk when configuring each session
 - provider-agnostic AI processing layer supports Apple on-device and dynamic remote API catalogs without baking remote model IDs into the app
 - remote provider presets share one OpenAI-compatible transport layer, so brokers like OpenRouter and direct providers such as OpenAI, Groq, Mistral, DeepSeek or local runtimes like Ollama/LM Studio can be added without a separate model registry per vendor
 - the menu bar shell persists semantically named settings groups for app lifecycle, audio preprocessing, sound feedback, text delivery, transcript retention, and explicit local speech-model selection, and some of them are applied immediately through the app state

@@ -22,7 +22,7 @@ struct VoiceModelCapabilityPolicy {
         installedFiles: Set<String>
     ) -> VoiceModelDescriptor? {
         if let selected = catalog.first(where: { $0.id == selectedModelID }),
-            selected.runtimeID == "fluidAudio" {
+            selected.runtime == .fluidAudio {
             return isInstalled(selected, files: installedFiles)
                 && supports(language: language, model: selected) ? selected : nil
         }
@@ -41,6 +41,41 @@ struct VoiceModelCapabilityPolicy {
         return catalog.first {
             isInstalled($0, files: installedFiles) && supports(language: language, model: $0)
         }
+    }
+
+    func supports(
+        _ choice: VoiceModelCapabilityChoice,
+        currentLanguage: DictationLanguage,
+        selectedModelID: String,
+        overrides: [VoiceLanguageOverride],
+        catalog: [VoiceModelDescriptor],
+        installedFiles: Set<String>,
+        selectableInstalledModelIDs: Set<String>,
+        availableProviderIDs: Set<String>
+    ) -> Bool {
+        if case .language(let language) = choice {
+            if language != .auto,
+                let override = overrides.first(where: { $0.languageCode == language.rawValue }),
+                let model = catalog.first(where: { $0.id == override.modelID }),
+                selectableInstalledModelIDs.contains(model.id),
+                availableProviderIDs.contains(model.providerID),
+                supports(language: language, model: model) {
+                return true
+            }
+            guard let selectedModel = catalog.first(where: { $0.id == selectedModelID }),
+                selectableInstalledModelIDs.contains(selectedModel.id),
+                availableProviderIDs.contains(selectedModel.providerID) else { return false }
+            return supports(language: language, model: selectedModel)
+        }
+
+        guard let activeModel = effectiveModel(
+            for: currentLanguage,
+            selectedModelID: selectedModelID,
+            overrides: overrides,
+            catalog: catalog,
+            installedFiles: installedFiles
+        ) else { return false }
+        return supports(choice, model: activeModel, currentLanguage: currentLanguage)
     }
 
     func isInstalled(_ model: VoiceModelDescriptor, files: Set<String>) -> Bool {
@@ -67,10 +102,93 @@ struct VoiceModelCapabilityPolicy {
     }
 
     func supports(language: DictationLanguage, model: VoiceModelDescriptor) -> Bool {
-        if language == .auto { return model.supportsAutomaticLanguageDetection }
-        if let fixed = model.languageCode { return fixed == language.rawValue }
-        guard model.supportsLanguageSelection || model.runtimeID == "fluidAudio" else { return false }
-        return model.supportedLanguageCodes?.contains(language.rawValue) ?? true
+        model.supports(languageCode: language.rawValue)
+    }
+
+    func languageOverridesAfterModelSelection(
+        previousLanguage: DictationLanguage,
+        selectedLanguage: DictationLanguage,
+        hadOverride: Bool,
+        selectedModel: VoiceModelDescriptor,
+        currentOverrides: [VoiceLanguageOverride]
+    ) -> [VoiceLanguageOverride]? {
+        guard hadOverride,
+            previousLanguage != .auto,
+            previousLanguage == selectedLanguage else { return nil }
+
+        let remainingOverrides = currentOverrides.filter {
+            $0.languageCode != previousLanguage.rawValue
+        }
+        guard supports(language: selectedLanguage, model: selectedModel) else {
+            return remainingOverrides
+        }
+        return remainingOverrides + [VoiceLanguageOverride(
+            languageCode: selectedLanguage.rawValue,
+            modelID: selectedModel.id
+        )]
+    }
+
+    func languageOverridesAfterCapabilitySelection(
+        choice: VoiceModelCapabilityChoice,
+        currentLanguage: DictationLanguage,
+        hadOverride: Bool,
+        selectedModel: VoiceModelDescriptor,
+        currentOverrides: [VoiceLanguageOverride]
+    ) -> [VoiceLanguageOverride]? {
+        let affectedLanguage = choice.requiredLanguage(current: currentLanguage)
+        guard affectedLanguage != .auto else { return nil }
+
+        let remainingOverrides = currentOverrides.filter {
+            $0.languageCode != affectedLanguage.rawValue
+        }
+        if case .language = choice { return remainingOverrides }
+        guard hadOverride else { return remainingOverrides }
+        return remainingOverrides + [VoiceLanguageOverride(
+            languageCode: affectedLanguage.rawValue,
+            modelID: selectedModel.id
+        )]
+    }
+
+    func incompatibleActiveChoices(
+        model: VoiceModelDescriptor,
+        proposedLanguage: DictationLanguage,
+        translationOutput: TranslationOutputMode,
+        streamingEnabled: Bool,
+        performanceProfile: DictationPerformance
+    ) -> [VoiceModelCapabilityChoice] {
+        var choices: [VoiceModelCapabilityChoice] = [.language(proposedLanguage)]
+        choices.append(contentsOf: activeChoices(
+            translationOutput: translationOutput,
+            streamingEnabled: streamingEnabled,
+            performanceProfile: performanceProfile))
+        return choices.filter {
+            !supports($0, model: model, currentLanguage: proposedLanguage)
+        }
+    }
+
+    func suggestedModelsPreservingActiveCapabilities(
+        currentModel: VoiceModelDescriptor,
+        currentLanguage: DictationLanguage,
+        translationOutput: TranslationOutputMode,
+        streamingEnabled: Bool,
+        performanceProfile: DictationPerformance,
+        catalog: [VoiceModelDescriptor],
+        selectableInstalledModelIDs: Set<String>,
+        installedFiles: Set<String>
+    ) -> [VoiceModelDescriptor] {
+        let suggestions = suggestedModels(
+            preserving: activeChoices(
+                translationOutput: translationOutput,
+                streamingEnabled: streamingEnabled,
+                performanceProfile: performanceProfile),
+            currentModel: currentModel,
+            currentLanguage: currentLanguage,
+            catalog: catalog,
+            installedFiles: installedFiles)
+        let installedSuggestions = suggestions.filter {
+            selectableInstalledModelIDs.contains($0.id)
+        }
+        return installedSuggestions.isEmpty ? suggestions : installedSuggestions
     }
 
     func suggestedModel(
@@ -170,5 +288,17 @@ struct VoiceModelCapabilityPolicy {
         let distance = abs(model.speedScore - current.speedScore)
             + abs(model.accuracyScore - current.accuracyScore)
         return [installedRank, preferredRank, providerRank, distance, index]
+    }
+
+    private func activeChoices(
+        translationOutput: TranslationOutputMode,
+        streamingEnabled: Bool,
+        performanceProfile: DictationPerformance
+    ) -> [VoiceModelCapabilityChoice] {
+        var choices: [VoiceModelCapabilityChoice] = []
+        if translationOutput == .english { choices.append(.translation(.english)) }
+        if streamingEnabled { choices.append(.liveText) }
+        if performanceProfile != .auto { choices.append(.quality(performanceProfile)) }
+        return choices
     }
 }

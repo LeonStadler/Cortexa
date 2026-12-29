@@ -4,6 +4,11 @@ import Darwin
 #endif
 
 enum WhisperCLIExecutor {
+    private static let processExecutionQueue = DispatchQueue(
+        label: "cortexa.asr.whisper-process",
+        qos: .userInitiated,
+        attributes: .concurrent)
+
     static func resolveCLIPath(explicitPath: URL?, modelPath: URL) -> URL? {
         #if os(macOS)
         if let explicitPath, FileManager.default.isExecutableFile(atPath: explicitPath.path) {
@@ -49,7 +54,37 @@ enum WhisperCLIExecutor {
         beamSize: Int,
         outputBase: URL,
         timeout: TimeInterval = 90,
-        debugLog: ((String) -> Void)? = nil
+        debugLog: ((String) -> Void)? = nil,
+        cancellationControl: ASRProcessCancellationControl
+    ) throws -> URL {
+        try runControlled(
+            cliPath: cliPath,
+            modelPath: modelPath,
+            inputWav: inputWav,
+            languageHint: languageHint,
+            initialPrompt: initialPrompt,
+            translationMode: translationMode,
+            threads: threads,
+            beamSize: beamSize,
+            outputBase: outputBase,
+            timeout: timeout,
+            debugLog: debugLog,
+            cancellationControl: cancellationControl)
+    }
+
+    private static func runControlled(
+        cliPath: URL,
+        modelPath: URL,
+        inputWav: URL,
+        languageHint: String?,
+        initialPrompt: String?,
+        translationMode: ASRTranslationMode,
+        threads: Int,
+        beamSize: Int,
+        outputBase: URL,
+        timeout: TimeInterval = 90,
+        debugLog: ((String) -> Void)? = nil,
+        cancellationControl: ASRProcessCancellationControl?
     ) throws -> URL {
         #if os(macOS)
         let process = Process()
@@ -65,10 +100,9 @@ enum WhisperCLIExecutor {
             outputBase: outputBase
         )
 
-        let stderrPipe = Pipe()
-        let stdoutPipe = Pipe()
-        process.standardError = stderrPipe
-        process.standardOutput = stdoutPipe
+        // Transcripts are read from the JSON file. Never collect CLI output in diagnostics.
+        process.standardError = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
 
         let startedAt = Date()
         let terminationSemaphore = DispatchSemaphore(value: 0)
@@ -76,7 +110,11 @@ enum WhisperCLIExecutor {
             terminationSemaphore.signal()
         }
 
+        guard cancellationControl?.prepare(process: process, terminationSemaphore: terminationSemaphore) ?? true else {
+            throw CancellationError()
+        }
         try process.run()
+        cancellationControl?.processDidStart()
         debugLog?(
             "whisper-cli.start pid=\(process.processIdentifier) cli=\(cliPath.lastPathComponent) model=\(modelPath.lastPathComponent) threads=\(threads) beam=\(beamSize) translation=\(translationMode.rawValue) timeout=\(Int(timeout))s"
         )
@@ -102,28 +140,13 @@ enum WhisperCLIExecutor {
         }
 
         let duration = String(format: "%.2f", Date().timeIntervalSince(startedAt))
-        let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-        let stdoutText = String(data: stdoutData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let stderrText = String(data: stderrData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-
+        try cancellationControl?.throwIfCancelled()
         if process.terminationStatus != 0 {
-            debugLog?(
-                "whisper-cli.exit pid=\(process.processIdentifier) status=\(process.terminationStatus) duration=\(duration)s stderr=\(truncatedLogText(stderrText))"
-            )
-            let errorText = stderrText.isEmpty ? "Unknown whisper-cli error" : stderrText
+            debugLog?("whisper-cli.exit status=\(process.terminationStatus) duration=\(duration)s")
             throw NSError(
-                domain: "WhisperCLIExecutor",
-                code: Int(process.terminationStatus),
-                userInfo: [NSLocalizedDescriptionKey: "whisper-cli failed: \(errorText)"]
+                domain: "WhisperCLIExecutor", code: Int(process.terminationStatus),
+                userInfo: [NSLocalizedDescriptionKey: "whisper-cli failed (exit \(process.terminationStatus))"]
             )
-        }
-
-        if !stderrText.isEmpty {
-            debugLog?("whisper-cli.stderr pid=\(process.processIdentifier) text=\(truncatedLogText(stderrText))")
-        }
-        if !stdoutText.isEmpty {
-            debugLog?("whisper-cli.stdout pid=\(process.processIdentifier) text=\(truncatedLogText(stdoutText))")
         }
         debugLog?(
             "whisper-cli.exit pid=\(process.processIdentifier) status=0 duration=\(duration)s output=\(outputBase.lastPathComponent).json"
@@ -140,8 +163,53 @@ enum WhisperCLIExecutor {
         _ = threads
         _ = beamSize
         _ = outputBase
+        _ = cancellationControl
         throw NSError(domain: "WhisperCLIExecutor", code: 9001, userInfo: [NSLocalizedDescriptionKey: "whisper-cli execution is only available on macOS"]) 
         #endif
+    }
+
+    static func runAsync(
+        cliPath: URL,
+        modelPath: URL,
+        inputWav: URL,
+        languageHint: String?,
+        initialPrompt: String?,
+        translationMode: ASRTranslationMode,
+        threads: Int,
+        beamSize: Int,
+        outputBase: URL,
+        timeout: TimeInterval,
+        debugLog: (@Sendable (String) -> Void)?
+    ) async throws -> URL {
+        let cancellationControl = ASRProcessCancellationControl()
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                processExecutionQueue.async {
+                    do {
+                        let outputURL = try runControlled(
+                            cliPath: cliPath,
+                            modelPath: modelPath,
+                            inputWav: inputWav,
+                            languageHint: languageHint,
+                            initialPrompt: initialPrompt,
+                            translationMode: translationMode,
+                            threads: threads,
+                            beamSize: beamSize,
+                            outputBase: outputBase,
+                            timeout: timeout,
+                            debugLog: debugLog,
+                            cancellationControl: cancellationControl)
+                        try cancellationControl.throwIfCancelled()
+                        continuation.resume(returning: outputURL)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        } onCancel: {
+            cancellationControl.cancel()
+        }
     }
 
     static func buildArguments(
@@ -193,10 +261,5 @@ enum WhisperCLIExecutor {
 
         let limited = String(collapsed.prefix(500))
         return limited.isEmpty ? nil : limited
-    }
-
-    private static func truncatedLogText(_ text: String, maxLength: Int = 400) -> String {
-        guard text.count > maxLength else { return text }
-        return "\(text.prefix(maxLength))…"
     }
 }

@@ -4,6 +4,194 @@ import XCTest
 @testable import ASRCore
 
 final class VoiceModelDownloadWorkspaceTests: XCTestCase {
+    #if os(macOS)
+    func testTargetLeaseExcludesOtherProcessesOnlyForTheSameDestination() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: root) }
+        let scoped = ScopedTemporaryFileManager(root: root)
+        let target = root.appendingPathComponent("model")
+        var lease: VoiceModelDownloadWorkspace.SharedLease? = try VoiceModelDownloadWorkspace.targetLease(
+            for: target, fileManager: scoped)
+        XCTAssertNotNil(lease)
+        XCTAssertThrowsError(try VoiceModelDownloadWorkspace.targetLease(for: target, fileManager: scoped))
+        let firstLock = try XCTUnwrap(fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first)
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        child.arguments = ["-c", "import fcntl,sys; f=open(sys.argv[1],'a');\ntry: fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\nexcept BlockingIOError: sys.exit(0)\nsys.exit(1)", firstLock.path]
+        try child.run()
+        child.waitUntilExit()
+        XCTAssertEqual(child.terminationStatus, 0)
+        let other = try VoiceModelDownloadWorkspace.targetLease(for: root.appendingPathComponent("other"), fileManager: scoped)
+        withExtendedLifetime(other) {}
+        lease = nil
+        let retry = try VoiceModelDownloadWorkspace.targetLease(for: target, fileManager: scoped)
+        withExtendedLifetime(retry) {}
+    }
+
+    func testSharedWorkspaceLeaseBlocksCleanupUntilReleased() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: root) }
+        let scoped = ScopedTemporaryFileManager(root: root)
+        var lease: VoiceModelDownloadWorkspace.SharedLease? = try VoiceModelDownloadWorkspace.sharedLease(fileManager: scoped)
+        XCTAssertNotNil(lease)
+        XCTAssertNil(try VoiceModelDownloadWorkspace.withExclusiveLease(fileManager: scoped) { true })
+        lease = nil
+        XCTAssertEqual(try VoiceModelDownloadWorkspace.withExclusiveLease(fileManager: scoped) { true }, true)
+    }
+
+    func testNativeRemovalRejectsActiveInstallation() async throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: root) }
+        let scoped = ScopedTemporaryFileManager(root: root)
+        let lease = try VoiceModelDownloadWorkspace.sharedLease(fileManager: scoped)
+        let installer = VoiceModelInstaller(fileManager: scoped)
+        let model = try XCTUnwrap(LocalVoiceModelCatalog.model(id: "fermion.phonon2"))
+        do {
+            try await installer.removeNativeModel(model)
+            XCTFail("Removal must not race with installation.")
+        } catch VoiceModelInstallerError.runtimeCleanupFailed {
+            // The shared lease prevents removal before touching model files.
+        }
+        withExtendedLifetime(lease) {}
+    }
+
+    func testCleanupCanRetryAfterSuspendedInstallationIsCancelled() async throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: root) }
+        let scoped = ScopedTemporaryFileManager(root: root)
+        let started = expectation(description: "installation holds workspace")
+        let installation = Task.detached { @Sendable in
+            let lease = try VoiceModelDownloadWorkspace.sharedLease(fileManager: scoped)
+            defer { withExtendedLifetime(lease) {} }
+            started.fulfill()
+            try await Task.sleep(for: .seconds(60))
+        }
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertNil(try VoiceModelDownloadWorkspace.withExclusiveLease(fileManager: scoped) { true })
+        installation.cancel()
+        do {
+            try await installation.value
+            XCTFail("The suspended installation should be cancelled.")
+        } catch is CancellationError {
+            // Cancellation releases the shared workspace before cleanup is retried.
+        }
+        XCTAssertEqual(try VoiceModelDownloadWorkspace.withExclusiveLease(fileManager: scoped) { true }, true)
+    }
+
+    func testDownloadDoesNotWaitForCleanupAndStartAfterItFinishes() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        child.arguments = ["-c", "import fcntl,sys,time; f=open(sys.argv[1],'a'); fcntl.flock(f,fcntl.LOCK_EX); print('ready',flush=True); time.sleep(3)", root.appendingPathComponent("cortexa-voice-model-workspace.lock").path]
+        let output = Pipe()
+        child.standardOutput = output
+        try child.run()
+        defer { if child.isRunning { child.terminate(); child.waitUntilExit() } }
+        XCTAssertEqual(String(data: output.fileHandleForReading.readData(ofLength: 6), encoding: .utf8), "ready\n")
+        let started = ContinuousClock.now
+        XCTAssertThrowsError(try VoiceModelDownloadWorkspace.makeTemporaryDirectory(
+            fileManager: ScopedTemporaryFileManager(root: root)))
+        XCTAssertLessThan(started.duration(to: .now), .seconds(2))
+        XCTAssertFalse(try fm.contentsOfDirectory(atPath: root.path).contains {
+            $0.hasPrefix(VoiceModelDownloadWorkspace.temporaryDirectoryPrefix)
+        })
+    }
+
+    func testCleanupHonorsDownloadLeaseHeldByAnotherProcess() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let models = root.appendingPathComponent("models", isDirectory: true)
+        let partial = models.appendingPathComponent(".cortexa-model-download-model.partial")
+        let interrupted = root.appendingPathComponent("cortexa-voice-model-download-other", isDirectory: true)
+        try fm.createDirectory(at: models, withIntermediateDirectories: true)
+        try fm.createDirectory(at: interrupted, withIntermediateDirectories: true)
+        try Data("active".utf8).write(to: partial)
+        defer { try? fm.removeItem(at: root) }
+        let scoped = ScopedTemporaryFileManager(root: root)
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        child.arguments = ["-c", "import fcntl,sys; f=open(sys.argv[1],'a'); fcntl.flock(f,fcntl.LOCK_SH); print('ready',flush=True); sys.stdin.read(1)",
+                           root.appendingPathComponent("cortexa-voice-model-workspace.lock").path]
+        let input = Pipe()
+        let output = Pipe()
+        child.standardInput = input
+        child.standardOutput = output
+        try child.run()
+        defer { if child.isRunning { child.terminate(); child.waitUntilExit() } }
+        XCTAssertEqual(String(data: output.fileHandleForReading.readData(ofLength: 6), encoding: .utf8), "ready\n")
+        try VoiceModelDownloadWorkspace.removeInterruptedArtifacts(
+            in: models, temporaryDirectoryURL: root, fileManager: scoped)
+        XCTAssertTrue(fm.fileExists(atPath: partial.path))
+        XCTAssertTrue(fm.fileExists(atPath: interrupted.path))
+        try input.fileHandleForWriting.write(contentsOf: Data("x".utf8))
+        child.waitUntilExit()
+        XCTAssertEqual(child.terminationStatus, 0)
+        try VoiceModelDownloadWorkspace.removeInterruptedArtifacts(
+            in: models, temporaryDirectoryURL: root, fileManager: scoped)
+        XCTAssertFalse(fm.fileExists(atPath: partial.path))
+        XCTAssertFalse(fm.fileExists(atPath: interrupted.path))
+    }
+    #endif
+
+    func testCleanupKeepsActiveDownloadDirectory() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let scoped = ScopedTemporaryFileManager(root: root)
+        let active = try VoiceModelDownloadWorkspace.makeTemporaryDirectory(fileManager: scoped)
+        defer { try? VoiceModelDownloadWorkspace.removeTemporaryDirectory(active, fileManager: scoped) }
+        let models = root.appendingPathComponent("models", isDirectory: true)
+        try fm.createDirectory(at: models, withIntermediateDirectories: true)
+        try VoiceModelDownloadWorkspace.removeInterruptedArtifacts(
+            in: models, temporaryDirectoryURL: root, fileManager: scoped)
+        XCTAssertTrue(fm.fileExists(atPath: active.path))
+    }
+
+    func testCleanupKeepsActiveModelStagingFile() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let models = root.appendingPathComponent("models", isDirectory: true)
+        let temporary = root.appendingPathComponent("temporary", isDirectory: true)
+        try fm.createDirectory(at: models, withIntermediateDirectories: true)
+        try fm.createDirectory(at: temporary, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("source")
+        try Data("model".utf8).write(to: source)
+        let gate = DispatchSemaphore(value: 0)
+        let started = expectation(description: "staging exists")
+        let blocking = BlockingCopyFileManager(gate: gate, started: started)
+        let install = Task.detached {
+            try VoiceModelDownloadWorkspace.installDownloadedModel(
+                from: source, named: "model.bin", in: models, fileManager: blocking)
+        }
+        await fulfillment(of: [started], timeout: 2)
+        let partial = try XCTUnwrap(fm.contentsOfDirectory(at: models, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.hasPrefix(".cortexa-model-download-model.bin.") })
+        do {
+            try VoiceModelDownloadWorkspace.removeInterruptedArtifacts(
+                in: models, temporaryDirectoryURL: temporary, fileManager: fm)
+            XCTAssertTrue(fm.fileExists(atPath: partial.path))
+        } catch {
+            gate.signal()
+            throw error
+        }
+        gate.signal()
+        try await install.value
+        XCTAssertEqual(try Data(contentsOf: models.appendingPathComponent("model.bin")), Data("model".utf8))
+    }
+
     func testCleanupRemovesInterruptedDownloadArtifactsWithoutTouchingInstalledModels() throws {
         let fileManager = FileManager.default
         let root = fileManager.temporaryDirectory.appendingPathComponent(
@@ -143,7 +331,32 @@ final class VoiceModelDownloadWorkspaceTests: XCTestCase {
         )
 
         XCTAssertEqual(try Data(contentsOf: targetModel), Data("previous-complete-model".utf8))
+        // A previous process's partial is handled by the coordinated cleanup sweep.
+        XCTAssertTrue(fileManager.fileExists(atPath: stagingModel.path))
+        try VoiceModelDownloadWorkspace.removeInterruptedArtifacts(
+            in: modelsDirectory, temporaryDirectoryURL: root, fileManager: fileManager)
         XCTAssertFalse(fileManager.fileExists(atPath: stagingModel.path))
+    }
+}
+
+private final class ScopedTemporaryFileManager: FileManager, @unchecked Sendable {
+    let root: URL
+    init(root: URL) { self.root = root; super.init() }
+    override var temporaryDirectory: URL { root }
+}
+
+private final class BlockingCopyFileManager: FileManager, @unchecked Sendable {
+    let gate: DispatchSemaphore
+    let started: XCTestExpectation
+    init(gate: DispatchSemaphore, started: XCTestExpectation) {
+        self.gate = gate
+        self.started = started
+        super.init()
+    }
+    override func copyItem(at srcURL: URL, to dstURL: URL) throws {
+        try super.copyItem(at: srcURL, to: dstURL)
+        started.fulfill()
+        gate.wait()
     }
 }
 #endif

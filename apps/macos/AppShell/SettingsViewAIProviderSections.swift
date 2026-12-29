@@ -186,7 +186,7 @@ extension SettingsView {
                 text("Aktiver Anbieter", "Active provider"),
                 selection: Binding(
                     get: { appState.selectedRemoteProviderID ?? "" },
-                    set: { appState.selectedRemoteProviderID = $0.isEmpty ? nil : $0 }
+                    set: { appState.selectRemoteProvider(id: $0.isEmpty ? nil : $0) }
                 )
             ) {
                 ForEach(appState.remoteProviders) { provider in
@@ -286,8 +286,24 @@ extension SettingsView {
                         Text(text("API-Key", "API key"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
-                        SecureField("", text: $appState.remoteProviderAPIKeyDraft)
-                            .textFieldStyle(.roundedBorder)
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 8) {
+                                SecureField(
+                                    text("Neuen API-Key eingeben", "Enter a new API key"),
+                                    text: $appState.remoteProviderAPIKeyDraft)
+                                .textFieldStyle(.roundedBorder)
+                                Button(text("Schlüssel entfernen", "Remove key")) {
+                                    appState.removeSelectedRemoteProviderAPIKey()
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                            Text(
+                                text(
+                                    "Ein gespeicherter Schlüssel wird nicht angezeigt. Leer lassen, um ihn beizubehalten.",
+                                    "A stored key is never displayed. Leave blank to keep it."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
                     }
                 }
 

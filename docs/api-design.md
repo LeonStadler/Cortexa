@@ -87,6 +87,8 @@ public protocol AudioCapture: AnyObject {
 }
 ```
 
+`AVAudioCaptureService` is the macOS implementation used by `DictationRuntime`. It copies tap buffers before queueing them, serializes conversion and chunk delivery, limits pending capture audio to two seconds of input frames, and delivers any converter tail before `stop()` returns. `onChunk` is synchronous on the service's serial processing queue so a slow consumer applies bounded backpressure; consumers must keep it off the UI actor and must not call `stop()` reentrantly from that callback.
+
 ## Text target (macOS)
 
 ```swift

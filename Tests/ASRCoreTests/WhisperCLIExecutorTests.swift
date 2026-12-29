@@ -120,5 +120,81 @@ final class WhisperCLIExecutorTests: XCTestCase {
 
         XCTAssertEqual(resolved, explicitCLI)
     }
+
+    func testRunAsyncDiscardsLargeStandardOutputAndErrorWithoutBlocking() async throws {
+        #if os(macOS)
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory
+            .appendingPathComponent("whisper_cli_pipe_drain_\(UUID().uuidString)", isDirectory: true)
+        defer { try? fileManager.removeItem(at: root) }
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let cli = root.appendingPathComponent("noisy-cli")
+        try Data("#!/bin/sh\nhead -c 131072 /dev/zero\nhead -c 131072 /dev/zero >&2\n".utf8)
+            .write(to: cli)
+        try fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: cli.path)
+
+        let resultURL = try await WhisperCLIExecutor.runAsync(
+            cliPath: cli,
+            modelPath: root.appendingPathComponent("model.bin"),
+            inputWav: root.appendingPathComponent("input.wav"),
+            languageHint: "en",
+            initialPrompt: nil,
+            translationMode: .original,
+            threads: 1,
+            beamSize: 1,
+            outputBase: root.appendingPathComponent("result"),
+            timeout: 3,
+            debugLog: nil)
+
+        XCTAssertEqual(resultURL, root.appendingPathComponent("result.json"))
+        #endif
+    }
+
+    func testRunAsyncCancellationTerminatesWhisperProcessAndResumesOnce() async throws {
+        #if os(macOS)
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory
+            .appendingPathComponent("whisper_cli_cancel_\(UUID().uuidString)", isDirectory: true)
+        defer { try? fileManager.removeItem(at: root) }
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let marker = root.appendingPathComponent("started")
+        let cli = root.appendingPathComponent("long-running-cli")
+        try Data("#!/bin/sh\ntrap '' INT TERM\necho started > '\(marker.path)'\nexec /bin/sleep 30\n".utf8)
+            .write(to: cli)
+        try fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: cli.path)
+
+        let execution = Task {
+            try await WhisperCLIExecutor.runAsync(
+                cliPath: cli,
+                modelPath: root.appendingPathComponent("model.bin"),
+                inputWav: root.appendingPathComponent("input.wav"),
+                languageHint: "en",
+                initialPrompt: nil,
+                translationMode: .original,
+                threads: 1,
+                beamSize: 1,
+                outputBase: root.appendingPathComponent("result"),
+                timeout: 30,
+                debugLog: nil)
+        }
+
+        let startupDeadline = Date().addingTimeInterval(3)
+        while !fileManager.fileExists(atPath: marker.path), Date() < startupDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(fileManager.fileExists(atPath: marker.path), "The fake Whisper process should start before cancellation.")
+
+        let cancellationStartedAt = Date()
+        execution.cancel()
+        do {
+            _ = try await execution.value
+            XCTFail("A canceled Whisper process must not return success.")
+        } catch is CancellationError {
+            XCTAssertLessThan(Date().timeIntervalSince(cancellationStartedAt), 4)
+        }
+        #endif
+    }
 }
 #endif

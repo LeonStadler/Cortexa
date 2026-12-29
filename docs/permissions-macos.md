@@ -66,7 +66,7 @@ Diese Szenarien gehoeren in den Smoke-Test vor einem Release.
 Optional vor dem UI-Test:
 
 ```bash
-./scripts/smoke_test_macos_app.sh --keep-running
+./scripts/smoke_test_macos_app.sh --keep-running --use-user-profile
 ```
 
 Das baut die Debug-App, prüft das Bundle und startet Cortexa direkt aus dem gebauten `.app`-Bundle.

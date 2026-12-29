@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 public struct WhisperModelInfo: Sendable, Codable, Equatable {
@@ -75,9 +74,7 @@ public final class ModelRegistry {
     }
 
     public func validateChecksum(of modelFile: URL, expectedSHA256: String) throws {
-        let data = try Data(contentsOf: modelFile)
-        let digest = SHA256.hash(data: data)
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        let hex = try FileSHA256.hex(at: modelFile)
         guard hex.lowercased() == expectedSHA256.lowercased() else {
             throw NSError(domain: "ModelRegistry", code: 1001, userInfo: [NSLocalizedDescriptionKey: "Model checksum mismatch"]) 
         }

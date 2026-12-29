@@ -2,13 +2,10 @@ name: WisprLocalMac
 options:
   minimumXcodeGenVersion: 2.38.0
   developmentLanguage: en
-  knownRegions:
-    - en
-    - de
 settings:
   base:
-    SWIFT_VERSION: 5.10
-    MACOSX_DEPLOYMENT_TARGET: '14.0'
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: '26.0'
     MARKETING_VERSION: ${APP_MARKETING_VERSION}
     CURRENT_PROJECT_VERSION: ${APP_BUILD_NUMBER}
     SPARKLE_FEED_URL: ${SPARKLE_FEED_URL}
@@ -23,21 +20,38 @@ targets:
   WisprLocalMac:
     type: application
     platform: macOS
-    deploymentTarget: '14.0'
+    deploymentTarget: '26.0'
+    preBuildScripts:
+      - name: Validate bundled Whisper runtime
+        basedOnDependencyAnalysis: false
+        script: |
+          ROOT_DIR="${SRCROOT}/../../.."
+          RUNTIME_DIR="${SRCROOT}/../AppShell/Resources/Runtime"
+          BUNDLED_CLI="${RUNTIME_DIR}/whisper-cli"
+          RUNTIME_MANIFEST="${RUNTIME_DIR}/runtime-manifest.json"
+          PREBUILT_CLI="${ROOT_DIR}/artifacts/whisper/whisper-cli"
+
+          if [ ! -x "${BUNDLED_CLI}" ] || [ ! -f "${RUNTIME_MANIFEST}" ]; then
+            if [ -x "${PREBUILT_CLI}" ]; then
+              "${ROOT_DIR}/scripts/prepare_runtime_bundle.sh"
+            else
+              echo "error: Whisper runtime is missing from ${RUNTIME_DIR}. Run ./scripts/build_whisper_xcframework.sh and ./scripts/prepare_runtime_bundle.sh before building Cortexa."
+              exit 1
+            fi
+          fi
     sources:
       - path: ../AppShell
+        excludes:
+          - Resources/Runtime
+          - Resources/Runtime/**
+      - path: ../AppShell/DictationJobOperationAdmission.swift
+      - path: ../AppShell/LiveTextDeliveryCoordinator.swift
+      - path: ../AppShell/RecoverableDictationsCoordinator.swift
+      - path: ../AppShell/SpeechRuntimeRetentionCoordinator.swift
       - path: ../AppShell/Resources/Runtime
         buildPhase: resources
         type: folder
-    resources:
-      - path: ../AppShell/Resources/Assets.xcassets
-      - path: ../AppShell/Resources/Cortexa.icon
-      - path: ../AppShell/Resources/Localizable.xcstrings
       - path: ../../../changelog.md
-      - path: ../AppShell/Resources/third-party-notices.md
-        buildPhase: resources
-        type: file
-      - path: ../AppShell/Resources/Apache-2.0.txt
         buildPhase: resources
         type: file
     settings:
@@ -67,9 +81,13 @@ targets:
       - package: WisprLocalPackage
         product: SessionCore
       - package: WisprLocalPackage
+        product: JobPersistence
+      - package: WisprLocalPackage
         product: TextTargetMac
       - package: WisprLocalPackage
         product: CapabilityCore
+      - package: WisprLocalPackage
+        product: DictationOrchestrationCore
       - package: Sparkle
         product: Sparkle
 schemes:

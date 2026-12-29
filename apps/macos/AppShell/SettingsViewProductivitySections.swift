@@ -1,3 +1,4 @@
+import JobPersistence
 import SwiftUI
 
 extension SettingsView {
@@ -134,35 +135,196 @@ extension SettingsView {
     @ViewBuilder
     var historyRetentionContent: some View {
         if historyHasMatches {
-            LabeledContent {
-                Picker(
-                    text("Verlauf aufbewahren", "Keep history"),
-                    selection: $appState.historyRetentionPolicy
-                ) {
-                    ForEach(HistoryRetentionPolicy.allCases) { policy in
-                        Text(
-                            policy.localizedDisplayName(
-                                interfaceLanguageCode: effectiveLanguage.embeddedInterfaceCode)
-                        ).tag(policy)
+            VStack(alignment: .leading, spacing: 12) {
+                LabeledContent {
+                    Picker(
+                        text("Verlauf aufbewahren", "Keep history"),
+                        selection: $appState.historyRetentionPolicy
+                    ) {
+                        ForEach(HistoryRetentionPolicy.allCases) { policy in
+                            Text(
+                                policy.localizedDisplayName(
+                                    interfaceLanguageCode: effectiveLanguage.embeddedInterfaceCode)
+                            ).tag(policy)
+                        }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .settingsFormMenuPickerSlot(minWidth: 180)
+                } label: {
+                    SettingsFieldLabel(
+                        title: text("Verlauf aufbewahren", "Keep history"),
+                        helpText: text(
+                            "Legt fest, wie lange fertige Transkripte in der lokalen History bleiben.",
+                            "Controls how long completed transcripts remain in the local history."
+                        )
+                    )
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .settingsFormMenuPickerSlot(minWidth: 180)
-            } label: {
-                SettingsFieldLabel(
-                    title: text("Verlauf aufbewahren", "Keep history"),
-                    helpText: text(
-                        "Bereinigt nur den lokalen Transkriptverlauf. Systemdateien oder Roh-Audio werden dabei nicht verändert.",
-                        "Prunes only the local transcript history. System files or raw audio are not changed."
+
+                LabeledContent {
+                    Picker(
+                        text("Audio nach Verarbeitung", "Audio after processing"),
+                        selection: $appState.audioRetentionPolicy
+                    ) {
+                        ForEach(AudioRetentionPolicy.allCases) { policy in
+                            Text(
+                                policy.localizedDisplayName(
+                                    interfaceLanguageCode: effectiveLanguage.embeddedInterfaceCode)
+                            ).tag(policy)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .settingsFormMenuPickerSlot(minWidth: 180)
+                } label: {
+                    SettingsFieldLabel(
+                        title: text("Audio nach Verarbeitung", "Audio after processing"),
+                        helpText: text(
+                            "Steuert nur Audio erfolgreicher Diktate. Unterbrochene oder fehlgeschlagene Aufnahmen bleiben bis zur Verarbeitung oder zum Verwerfen erhalten.",
+                            "Applies only to successfully processed dictations. Interrupted or failed recordings remain until processed or discarded."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    var recoverableDictationsContent: some View {
+        if let loadError = appState.recoverableDictationsLoadError {
+            Label(
+                text(
+                    "Wiederherstellbare Diktate konnten nicht geladen werden: \(loadError)",
+                    "Could not load dictations for recovery: \(loadError)"
+                ),
+                systemImage: "exclamationmark.triangle"
+            )
+            .foregroundStyle(.orange)
+            .textSelection(.enabled)
+        }
+
+        if appState.recoverableDictations.isEmpty {
+            Text(
+                appState.recoverableDictationsLoadError == nil
+                    ? text("Keine unterbrochenen Diktate.", "No interrupted dictations.")
+                    : text("Der gespeicherte Wiederherstellungsstatus ist nicht verfügbar.", "The saved recovery status is unavailable.")
+            )
+                .foregroundStyle(.secondary)
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(
+                    text(
+                        "Gesicherte Aufnahmen bleiben lokal und werden erst nach deiner Aktion erneut verarbeitet.",
+                        "Saved recordings remain local and are reprocessed only after you choose an action."
                     )
                 )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+                ForEach(appState.recoverableDictations) { dictation in
+                    HStack(alignment: .top, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(formattedHistoryDate(dictation.createdAt))
+                                .font(.headline)
+                            Text("\(dictation.modelID) · \(dictation.languageCode) · \(dictation.state.rawValue)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if let failureMessage = dictation.failureMessage {
+                                Text(failureMessage)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            if dictation.canResumeTextProcessing {
+                                Text(
+                                    text(
+                                        dictation.hasConfirmedAudio
+                                            ? "Die Spracherkennung ist bereits gesichert. Die Textverarbeitung wird mit den gespeicherten Einstellungen fortgesetzt."
+                                            : "Audio wurde aufbewahrungsgemäß entfernt. Die gesicherte Spracherkennung kann mit den gespeicherten Einstellungen fortgesetzt werden.",
+                                        dictation.hasConfirmedAudio
+                                            ? "Recognition is already saved. Text processing will resume with the saved settings."
+                                            : "Audio was removed according to retention. The saved recognition can resume with its original settings."
+                                    )
+                                )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            } else if let reason = dictation.audioReprocessingUnavailableReason {
+                                Text(
+                                    audioReprocessingUnavailableMessage(
+                                        reason,
+                                        canReprocessText: dictation.canReprocessText)
+                                )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            } else if !dictation.hasConfirmedAudio {
+                                Text(
+                                    text(
+                                        dictation.canReprocessText
+                                            ? "Audio wurde aufbewahrungsgemäß entfernt. Das gespeicherte Transkript kann weiterhin mit Snippets und Text-AI nachbearbeitet werden."
+                                            : "Kein bestätigtes Audio oder gespeichertes Transkript verfügbar.",
+                                        dictation.canReprocessText
+                                            ? "Audio was removed according to retention. The saved transcript can still be processed with snippets and text AI."
+                                            : "No confirmed audio or saved transcript is available."
+                                    )
+                                )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        Button {
+                            appState.reprocessDictation(dictation.id)
+                        } label: {
+                            if appState.reprocessingDictationID == dictation.id {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Text(
+                                    dictation.canResumeTextProcessing
+                                        ? text("Textverarbeitung fortsetzen", "Resume text processing")
+                                        : (dictation.canReprocessAudio
+                                            ? text("Erneut transkribieren", "Transcribe again")
+                                            : (dictation.canReprocessText
+                                                ? text("Text nachbearbeiten", "Reprocess text")
+                                                    : audioReprocessingUnavailableTitle(
+                                                        dictation.audioReprocessingUnavailableReason)))
+                                )
+                            }
+                        }
+                        .disabled(
+                            !(dictation.canReprocessAudio || dictation.canResumeTextProcessing || dictation.canReprocessText)
+                                || appState.reprocessingDictationID != nil)
+
+                        if dictation.canReprocessText {
+                            Button {
+                                appState.copyRecoverableDictationTranscript(dictation.id)
+                            } label: {
+                                Text(text("Text kopieren", "Copy text"))
+                            }
+                            .disabled(appState.reprocessingDictationID == dictation.id)
+                            .accessibilityLabel(text("Gesichertes Transkript kopieren", "Copy saved transcript"))
+                        }
+
+                        Button(role: .destructive) {
+                            appState.discardRecoverableDictation(dictation.id)
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(appState.reprocessingDictationID == dictation.id)
+                        .accessibilityLabel(text("Diktat verwerfen", "Discard dictation"))
+                    }
+                    .padding(.vertical, 4)
+                    Divider()
+                }
             }
         }
     }
 
     @ViewBuilder
     var historyEntriesContent: some View {
+        TextField(text("Verlauf durchsuchen", "Search history"), text: $historySearchText)
+            .onChange(of: historySearchText) { _, value in appState.searchTranscriptHistory(value) }
         if filteredHistory.isEmpty {
             Text(text("Keine Transkripte gefunden.", "No transcripts found."))
                 .foregroundStyle(.secondary)
@@ -180,6 +342,13 @@ extension SettingsView {
                         .textSelection(.enabled)
                 }
                 .width(min: 100, ideal: 120)
+                TableColumn(text("Zustellung", "Delivery")) { entry in
+                    Text(deliveryStatusLabel(entry.deliveryStatus))
+                        .help(entry.deliveryFailureDetail ?? deliveryStatusLabel(entry.deliveryStatus))
+                        .foregroundStyle(entry.deliveryStatus == .failed ? .orange : .secondary)
+                        .font(.caption)
+                }
+                .width(min: 105, ideal: 120)
                 TableColumn(text("Vorschau", "Preview")) { entry in
                     Text(entry.text)
                         .lineLimit(2)
@@ -188,6 +357,7 @@ extension SettingsView {
                 }
                 TableColumn("") { entry in
                     HStack(spacing: 6) {
+                        HistoryVersionsButton(appState: appState, jobID: entry.id, language: effectiveLanguage)
                         Button {
                             appState.copyHistoryEntry(entry)
                         } label: {
@@ -212,6 +382,11 @@ extension SettingsView {
             }
             .frame(minHeight: 200)
 
+            Button(text("Weitere Diktate laden", "Load more dictations")) {
+                appState.loadMoreTranscriptHistory()
+            }
+            .disabled(!appState.canLoadMoreTranscriptHistory)
+
             if !isSearching, filteredHistory.count > compactHistoryEntries.count {
                 Text(
                     text(
@@ -222,6 +397,75 @@ extension SettingsView {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    func deliveryStatusLabel(_ status: DictationDeliveryStatus) -> String {
+        switch status {
+        case .unknown, .pending:
+            return text("Ausgang unklar", "Outcome unclear")
+        case .notRequested:
+            return text("Nur Verlauf", "History only")
+        case .inserted:
+            return text("Eingefügt", "Inserted")
+        case .copiedToClipboard:
+            return text("Kopiert", "Copied")
+        case .failed:
+            return text("Fehlgeschlagen", "Failed")
+        }
+    }
+
+    func audioReprocessingUnavailableTitle(
+        _ reason: AudioReprocessingUnavailableReason?
+    ) -> String {
+        guard let reason else {
+            return text("Einstellungen fehlen", "Settings unavailable")
+        }
+        switch reason {
+        case .missingASRConfiguration:
+            return text("Einstellungen fehlen", "Settings unavailable")
+        case .modelNotInCatalog, .modelArtifactMissing, .modelArtifactResolutionFailed:
+            return text("Modell nicht verfügbar", "Model unavailable")
+        }
+    }
+
+    func audioReprocessingUnavailableMessage(
+        _ reason: AudioReprocessingUnavailableReason,
+        canReprocessText: Bool
+    ) -> String {
+        switch reason {
+        case .missingASRConfiguration:
+            return text(
+                canReprocessText
+                    ? "Die ursprünglichen Audio-/ASR-Einstellungen fehlen. Audio wird nicht erneut transkribiert; das gesicherte Transkript kann textverarbeitet werden."
+                    : "Die ursprünglichen Audio-/ASR-Einstellungen fehlen. Die gesicherte Aufnahme kann nicht sicher erneut transkribiert werden.",
+                canReprocessText
+                    ? "The original audio/ASR settings are missing. Audio will not be transcribed again; the saved transcript can still be reprocessed."
+                    : "The original audio/ASR settings are missing. The saved recording cannot be safely transcribed again.")
+        case .modelNotInCatalog(let modelID):
+            return text(
+                canReprocessText
+                    ? "Das gespeicherte Sprachmodell \(modelID) ist nicht verfügbar. Audio kann nicht erneut transkribiert werden; das gesicherte Transkript kann textverarbeitet werden."
+                    : "Das gespeicherte Sprachmodell \(modelID) ist nicht verfügbar. Audio kann nicht erneut transkribiert werden.",
+                canReprocessText
+                    ? "The saved speech model \(modelID) is unavailable. Audio cannot be transcribed again; the saved transcript can still be reprocessed."
+                    : "The saved speech model \(modelID) is unavailable. Audio cannot be transcribed again.")
+        case .modelArtifactMissing(let modelID):
+            return text(
+                canReprocessText
+                    ? "Die Modelldatei für \(modelID) fehlt. Audio kann nicht erneut transkribiert werden; das gesicherte Transkript kann textverarbeitet werden."
+                    : "Die Modelldatei für \(modelID) fehlt. Audio kann nicht erneut transkribiert werden.",
+                canReprocessText
+                    ? "The model file for \(modelID) is missing. Audio cannot be transcribed again; the saved transcript can still be reprocessed."
+                    : "The model file for \(modelID) is missing. Audio cannot be transcribed again.")
+        case .modelArtifactResolutionFailed(let modelID, let detail):
+            return text(
+                canReprocessText
+                    ? "Das Sprachmodell \(modelID) kann nicht verwendet werden: \(detail) Das gesicherte Transkript kann weiterhin textverarbeitet werden."
+                    : "Das Sprachmodell \(modelID) kann nicht verwendet werden: \(detail)",
+                canReprocessText
+                    ? "The speech model \(modelID) cannot be used: \(detail) The saved transcript can still be reprocessed."
+                    : "The speech model \(modelID) cannot be used: \(detail)")
         }
     }
 
@@ -545,4 +789,58 @@ extension SettingsView {
         }
     }
 
+}
+
+private struct HistoryVersionsButton: View {
+    @ObservedObject var appState: MacAppState
+    let jobID: UUID
+    let language: AppLanguage
+    @State private var showing = false
+    @State private var revisions: [DictationResultRevision] = []
+    @State private var error: String?
+    @State private var isWorking = false
+
+    var body: some View {
+        Button { showing = true } label: { Image(systemName: "clock.arrow.circlepath") }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(language.text("Versionen vergleichen", "Compare versions"))
+            .popover(isPresented: $showing) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(language.text("Ergebnisversionen", "Result versions")).font(.headline)
+                    if let error { Text(error).foregroundStyle(.red) }
+                    if isWorking { ProgressView() }
+                    ScrollView {
+                        ForEach(revisions, id: \.id) { revision in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Version \(revision.version)" + (revision.isActive ? " ✓" : ""))
+                                    .font(.subheadline.bold())
+                                Text(revision.transcript).textSelection(.enabled)
+                                if !revision.isActive {
+                                    Button(language.text("Version übernehmen", "Use version")) {
+                                        Task { await activate(revisionID: revision.id) }
+                                    }.disabled(isWorking)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+                        }
+                    }.frame(maxHeight: 420)
+                }.padding().frame(width: 440).task { await reload() }
+            }
+    }
+
+    private func reload() async {
+        isWorking = true
+        defer { isWorking = false }
+        do { revisions = try await appState.resultRevisions(for: jobID); error = nil }
+        catch { self.error = error.localizedDescription }
+    }
+
+    private func activate(revisionID: UUID) async {
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await appState.activateResultRevision(jobID: jobID, revisionID: revisionID)
+            revisions = try await appState.resultRevisions(for: jobID)
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
 }

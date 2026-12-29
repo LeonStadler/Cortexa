@@ -1,28 +1,22 @@
 import AVFoundation
+import Combine
 import Foundation
 
 @MainActor
-final class PermissionCoordinator {
+final class PermissionCoordinator: ObservableObject {
     private let permissionController: PermissionControlling
     private let dictationRuntime: DictationRuntimeControlling
-    private let currentMicrophonePermissionStatus: () -> PermissionStatus
-    private let setMicrophonePermissionStatus: (PermissionStatus) -> Void
-    private let currentAccessibilityPermissionStatus: () -> PermissionStatus
-    private let setAccessibilityPermissionStatus: (PermissionStatus) -> Void
+    @Published private(set) var microphonePermissionStatus: PermissionStatus = .notDetermined
+    @Published private(set) var accessibilityPermissionStatus: PermissionStatus = .notDetermined
     private let registerSelectedHotkey: (Bool) -> Void
     private let appendDiagnostic: (String) -> Void
     private let appendDebug: (String) -> Void
     private let isDebugModeEnabled: () -> Bool
     private var permissionPollTask: Task<Void, Never>?
-    private var stabilizationTask: Task<Void, Never>?
 
     init(
         permissionController: PermissionControlling,
         dictationRuntime: DictationRuntimeControlling,
-        currentMicrophonePermissionStatus: @escaping () -> PermissionStatus,
-        setMicrophonePermissionStatus: @escaping (PermissionStatus) -> Void,
-        currentAccessibilityPermissionStatus: @escaping () -> PermissionStatus,
-        setAccessibilityPermissionStatus: @escaping (PermissionStatus) -> Void,
         registerSelectedHotkey: @escaping (Bool) -> Void,
         appendDiagnostic: @escaping (String) -> Void,
         appendDebug: @escaping (String) -> Void,
@@ -30,10 +24,6 @@ final class PermissionCoordinator {
     ) {
         self.permissionController = permissionController
         self.dictationRuntime = dictationRuntime
-        self.currentMicrophonePermissionStatus = currentMicrophonePermissionStatus
-        self.setMicrophonePermissionStatus = setMicrophonePermissionStatus
-        self.currentAccessibilityPermissionStatus = currentAccessibilityPermissionStatus
-        self.setAccessibilityPermissionStatus = setAccessibilityPermissionStatus
         self.registerSelectedHotkey = registerSelectedHotkey
         self.appendDiagnostic = appendDiagnostic
         self.appendDebug = appendDebug
@@ -43,27 +33,21 @@ final class PermissionCoordinator {
     func stop() {
         permissionPollTask?.cancel()
         permissionPollTask = nil
-        stabilizationTask?.cancel()
-        stabilizationTask = nil
-    }
-
-    func beginLaunchPermissionStabilization() {
-        refreshPermissionStates()
-        scheduleStabilizedRefreshes(
-            reason: "launch",
-            delaysNanoseconds: [200_000_000, 800_000_000, 2_000_000_000, 4_000_000_000]
-        )
     }
 
     func refreshPermissionStates() {
-        let rawMic = AVCaptureDevice.authorizationStatus(for: .audio)
         let microphoneStatus = permissionController.microphoneStatus()
-        setMicrophonePermissionStatus(microphoneStatus)
+        if microphonePermissionStatus != microphoneStatus {
+            microphonePermissionStatus = microphoneStatus
+        }
 
         let accessibilityStatus = permissionController.accessibilityStatus()
-        setAccessibilityPermissionStatus(accessibilityStatus)
+        if accessibilityPermissionStatus != accessibilityStatus {
+            accessibilityPermissionStatus = accessibilityStatus
+        }
 
         if isDebugModeEnabled() {
+            let rawMic = AVCaptureDevice.authorizationStatus(for: .audio)
             appendDebug(
                 "permissions.microphone raw=\(String(describing: rawMic)) mapped=\(microphoneStatus)"
             )
@@ -74,11 +58,7 @@ final class PermissionCoordinator {
     }
 
     func refreshPermissionStatesAfterUserFacingPermissionStep() {
-        refreshPermissionStates()
-        scheduleStabilizedRefreshes(
-            reason: "user-facing",
-            delaysNanoseconds: [350_000_000, 900_000_000, 1_800_000_000]
-        )
+        refreshPermissionsAfterExternalEvent(reason: "user-facing")
     }
 
     func requestMicrophoneAccessFromSettings() {
@@ -89,21 +69,13 @@ final class PermissionCoordinator {
             case .authorized:
                 self.refreshPermissionStatesAfterUserFacingPermissionStep()
             case .notDetermined:
-                let granted = await withCheckedContinuation {
-                    (continuation: CheckedContinuation<Bool, Never>) in
-                    AVCaptureDevice.requestAccess(for: .audio) { ok in
-                        DispatchQueue.main.async {
-                            continuation.resume(returning: ok)
-                        }
-                    }
-                }
+                let granted = await AVCaptureDevice.requestAccess(for: .audio)
                 self.refreshPermissionStatesAfterUserFacingPermissionStep()
                 if !granted {
                     self.appendDiagnostic("Mikrofonzugriff wurde nicht erteilt.")
                 }
             case .denied, .restricted:
                 self.openMicrophoneSettings()
-                self.schedulePermissionRefresh()
             @unknown default:
                 self.refreshPermissionStatesAfterUserFacingPermissionStep()
             }
@@ -136,42 +108,31 @@ final class PermissionCoordinator {
         schedulePermissionRefresh()
     }
 
-    func schedulePermissionRefresh(extended: Bool = false) {
+    // Only poll after an explicit trip to System Settings or an AX prompt,
+    // where macOS provides no completion callback.
+    private func schedulePermissionRefresh() {
         permissionPollTask?.cancel()
         permissionPollTask = Task { @MainActor [weak self] in
-            let delaysNanoseconds: [UInt64] =
-                extended
-                ? [400_000_000, 1_200_000_000, 2_500_000_000, 5_000_000_000, 8_000_000_000]
-                : [400_000_000, 1_200_000_000, 2_500_000_000, 5_000_000_000]
-            for delay in delaysNanoseconds {
-                try? await Task.sleep(nanoseconds: delay)
-                guard !Task.isCancelled else { return }
-                self?.refreshPermissionsAfterExternalEvent(reason: "permission-poll")
+            for delay in [400, 1_200, 2_500, 5_000] {
+                do { try await Task.sleep(for: .milliseconds(delay)) }
+                catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.refreshPermissionsAfterExternalEvent(reason: "permission-poll")
+                if self.microphonePermissionStatus == .granted,
+                   self.accessibilityPermissionStatus == .granted { return }
             }
         }
     }
 
-    func refreshPermissionsAfterExternalEvent(reason: String) {
-        let beforeMic = currentMicrophonePermissionStatus()
-        let rawAXBefore = permissionController.accessibilityStatus()
+    @discardableResult
+    func refreshPermissionsAfterExternalEvent(reason: String) -> Bool {
+        let beforeMic = microphonePermissionStatus
+        let beforeAX = accessibilityPermissionStatus
         refreshPermissionStates()
-        let afterMic = currentMicrophonePermissionStatus()
-        let rawAXAfter = permissionController.accessibilityStatus()
-        if beforeMic != afterMic || rawAXBefore != rawAXAfter {
-            registerSelectedHotkey(true)
-            appendDiagnostic("Berechtigungen geändert (\(reason))")
-        }
+        guard beforeMic != microphonePermissionStatus || beforeAX != accessibilityPermissionStatus
+        else { return false }
+        registerSelectedHotkey(true)
+        appendDiagnostic("Berechtigungen geändert (\(reason))")
+        return true
     }
-
-    private func scheduleStabilizedRefreshes(reason: String, delaysNanoseconds: [UInt64]) {
-        stabilizationTask?.cancel()
-        stabilizationTask = Task { @MainActor [weak self] in
-            for delay in delaysNanoseconds {
-                try? await Task.sleep(nanoseconds: delay)
-                guard !Task.isCancelled, let self else { return }
-                self.refreshPermissionsAfterExternalEvent(reason: "stabilize-\(reason)")
-            }
-        }
-    }
-
 }

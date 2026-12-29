@@ -1,9 +1,23 @@
 #if canImport(XCTest)
+import CryptoKit
 import Foundation
 import XCTest
 @testable import ASRCore
 
 final class ModelRegistryTests: XCTestCase {
+    func testFileChecksumAcrossChunkBoundariesAndEmptyFile() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("model.bin")
+        for data in [Data(), Data((0..<2_100_123).map { UInt8(truncatingIfNeeded: $0) })] {
+            try data.write(to: url)
+            let expected = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            XCTAssertEqual(try FileSHA256.hex(at: url), expected)
+        }
+        XCTAssertThrowsError(try FileSHA256.hex(at: root.appendingPathComponent("missing")))
+    }
+
     func testImportModelRemovesDestinationOnChecksumFailure() throws {
         let fileManager = FileManager.default
         let root = fileManager.temporaryDirectory.appendingPathComponent("model_registry_\(UUID().uuidString)", isDirectory: true)

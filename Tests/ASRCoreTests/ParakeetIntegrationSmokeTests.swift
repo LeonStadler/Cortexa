@@ -26,17 +26,16 @@ final class ParakeetIntegrationSmokeTests: XCTestCase {
             modelURL = try VoiceModelInstaller.parakeetModelURL(fileName: XCTUnwrap(descriptor.localFileName))
         }
 
-        let engine = WhisperCppEngine(nemoSpeechCLIPath: cliURL)
+        let engine = NemoSpeechEngine(cliPath: cliURL)
         let audioURL = URL(fileURLWithPath: audioPath)
         let config = ASRConfig(
             languageHint: "auto",
             modelID: "parakeet.multilingual",
-            backend: .nemoSpeech,
             maximumRecordingDurationSeconds: 24 * 60,
             latencyProfile: .quality
         )
 
-        try engine.loadModel(at: modelURL, config: config)
+        try await engine.prepare(modelAt: modelURL, config: config)
         let transcript = try await engine.transcribeFile(url: audioURL)
         let normalizedTranscript = transcript.text.lowercased()
 

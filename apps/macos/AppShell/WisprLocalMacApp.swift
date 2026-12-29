@@ -31,48 +31,75 @@ private enum SingleInstanceGuard {
         )
         .filter { $0.processIdentifier != currentPID }
         guard let existing = otherInstances.first else { return }
-        if #available(macOS 14.0, *) {
-            existing.activate()
-        } else {
-            existing.activate(options: [.activateIgnoringOtherApps])
-        }
+        existing.activate()
         exit(0)
     }
 }
 
-/// Hält den einmaligen `didFinishLaunching`-Observer, ohne `var`-Capture in einer `@Sendable`-Closure.
-private final class SmokeOpenSettingsLaunchObserver {
-    private var notificationToken: NSObjectProtocol?
-    private static var retained: SmokeOpenSettingsLaunchObserver?
+@MainActor
+private final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
+    weak var appState: MacAppState?
+    var presentInitialWindow: (() -> Void)?
+    private var terminationPending = false
 
-    static func start(appState: MacAppState) {
-        retained = SmokeOpenSettingsLaunchObserver(appState: appState)
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        presentInitialWindow?()
+        presentInitialWindow = nil
     }
 
-    private init(appState: MacAppState) {
-        notificationToken = NotificationCenter.default.addObserver(
-            forName: NSApplication.didFinishLaunchingNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self else {
-                Self.retained = nil
-                return
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if AppUninstaller.isTerminationHandoffPending { return .terminateNow }
+        guard !AppUninstaller.isBusy else { return .terminateCancel }
+        guard !terminationPending else { return .terminateLater }
+        guard let appState else { return .terminateNow }
+
+        terminationPending = true
+        let decision = appState.isSessionActive ? askHowToFinish() : .save
+        guard decision != .keepWorking else {
+            terminationPending = false
+            return .terminateCancel
+        }
+        Task { @MainActor in
+            if decision == .finish {
+                await appState.finishDictationAndPrepareForTermination()
+            } else {
+                await appState.saveDictationAndPrepareForTermination()
             }
-            if let token = notificationToken {
-                NotificationCenter.default.removeObserver(token)
-                notificationToken = nil
-            }
-            Self.retained = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                appState.openSettingsWindow()
-            }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    private enum QuitDecision { case finish, save, keepWorking }
+
+    private func askHowToFinish() -> QuitDecision {
+        let language = AppLanguage(
+            rawValue: UserDefaults.standard.string(forKey: "wispr.uiLanguage")
+                ?? AppLanguage.system.rawValue
+        )?.contentLanguage ?? AppLanguage.resolvedFromSystemPreferences()
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = language.text("Diktat läuft noch", "Dictation is still running")
+        alert.informativeText = language.text(
+            "Wie soll Cortexa mit dem aktuellen Diktat fortfahren?",
+            "What should Cortexa do with the current dictation?"
+        )
+        alert.addButton(withTitle: language.text("Fertigstellen & Beenden", "Finish & Quit"))
+        alert.addButton(withTitle: language.text("Sichern & Beenden", "Save & Quit"))
+        alert.addButton(withTitle: language.text("Weiterarbeiten", "Keep Working"))
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .finish
+        case .alertSecondButtonReturn: return .save
+        default: return .keepWorking
         }
     }
 }
 
 @main
 struct WisprLocalMacApp: App {
+    @NSApplicationDelegateAdaptor(AppLifecycleDelegate.self)
+    private var lifecycleDelegate: AppLifecycleDelegate
     @StateObject private var updaterController: SparkleUpdaterController
     @StateObject private var appState: MacAppState
     private let settingsWindowPresenter: SettingsWindowPresenter
@@ -93,27 +120,25 @@ struct WisprLocalMacApp: App {
             onboardingStore: appState.onboardingStore
         )
         appState.bindUpdater(updaterController)
-        appState.bindOpenSettingsHandler {
-            settingsWindowPresenter.show()
+        appState.bindOpenSettingsHandler { [weak settingsWindowPresenter] in
+            settingsWindowPresenter?.show()
         }
         _updaterController = StateObject(wrappedValue: updaterController)
         _appState = StateObject(wrappedValue: appState)
         self.settingsWindowPresenter = settingsWindowPresenter
         self.onboardingWindowPresenter = onboardingWindowPresenter
-        BundleSigningDiagnostics.logStartupIdentityIfDebug()
+        lifecycleDelegate.appState = appState
 
-        if WisprSmokeLaunch.shouldOpenSettingsAfterLaunch {
-            SmokeOpenSettingsLaunchObserver.start(appState: appState)
-        } else {
-            DispatchQueue.main.async {
-                if appState.isOnboardingComplete {
-                    guard FirstVisibleLaunch.shouldPresent() else { return }
-                    FirstVisibleLaunch.markPresented()
-                    appState.selectedSettingsTab = .general
-                    settingsWindowPresenter.show()
-                } else {
-                    onboardingWindowPresenter.showIfNeeded()
-                }
+        lifecycleDelegate.presentInitialWindow = {
+            if WisprSmokeLaunch.shouldOpenSettingsAfterLaunch {
+                appState.openSettingsWindow()
+            } else if appState.isOnboardingComplete {
+                guard FirstVisibleLaunch.shouldPresent() else { return }
+                FirstVisibleLaunch.markPresented()
+                appState.selectedSettingsTab = .general
+                settingsWindowPresenter.show()
+            } else {
+                onboardingWindowPresenter.showIfNeeded()
             }
         }
     }
@@ -133,6 +158,15 @@ struct WisprLocalMacApp: App {
                     Text(appState.menuBarTitle)
                         .lineLimit(1)
                 }
+            }
+        }
+        .commands {
+            CommandGroup(replacing: .appTermination) {
+                Button((AppLanguage(rawValue: UserDefaults.standard.string(forKey: "wispr.uiLanguage")
+                    ?? AppLanguage.system.rawValue) ?? .system).contentLanguage.text("Cortexa beenden", "Quit Cortexa")) {
+                    NSApplication.shared.terminate(nil)
+                }
+                .keyboardShortcut("q", modifiers: [.command])
             }
         }
     }

@@ -51,6 +51,7 @@ struct MacAppPreferencesSnapshot {
     let soundEffectsEnabled: Bool
     let soundEffectsVolume: Double
     let historyRetentionPolicy: HistoryRetentionPolicy
+    let audioRetentionPolicy: AudioRetentionPolicy
     let autoSendAfterPaste: Bool
     let restoreClipboardAfterPaste: Bool
     let simulateKeypresses: Bool
@@ -66,6 +67,18 @@ struct MacAppPreferencesStore {
 
     init(userDefaults: UserDefaults) {
         self.userDefaults = userDefaults
+    }
+
+    func targetPreferences() -> TextTargetPreferences {
+        TextTargetPreferences(
+            live: enumValue(Keys.liveTextTarget, default: .startOrFirst),
+            finalize: enumValue(Keys.finalTextTarget, default: .startOrFirst),
+            resumeAfterFocusLoss: bool(Keys.resumeAfterFocusLoss, default: true))
+    }
+
+    func targetBindingShortcut() -> HotkeyBinding {
+        hotkeyValue(Keys.bindTargetShortcut, default: HotkeyBinding(
+            keyCode: UInt32(kVK_ANSI_T), carbonModifiers: UInt32(optionKey | shiftKey)))
     }
 
     func loadInitialState(currentLaunchOnLoginEnabled: @autoclosure () -> Bool) -> MacAppPreferencesSnapshot {
@@ -133,7 +146,7 @@ struct MacAppPreferencesStore {
                 1,
                 max(0, userDefaults.object(forKey: Keys.aiCleanupIntensity) as? Double ?? 0.5)
             ),
-            voiceModelActiveDuration: enumValue(Keys.voiceModelActiveDuration, default: .oneMinute),
+            voiceModelActiveDuration: loadVoiceModelActiveDuration(),
             automaticMicrophoneGainBoost: bool(Keys.automaticMicrophoneGainBoost, default: false),
             silenceRemovalEnabled: bool(Keys.silenceRemovalEnabled, default: false),
             dynamicNormalizationEnabled: bool(Keys.dynamicNormalizationEnabled, default: false),
@@ -142,6 +155,7 @@ struct MacAppPreferencesStore {
             soundEffectsEnabled: bool(Keys.soundEffectsEnabled, default: false),
             soundEffectsVolume: loadSteppedSoundVolume(),
             historyRetentionPolicy: enumValue(Keys.historyRetentionPolicy, default: .forever),
+            audioRetentionPolicy: enumValue(Keys.audioRetentionPolicy, default: .immediately),
             autoSendAfterPaste: bool(Keys.autoSendAfterPaste, default: false),
             restoreClipboardAfterPaste: bool(Keys.restoreClipboardAfterPaste, default: false),
             simulateKeypresses: bool(Keys.simulateKeypresses, default: false),
@@ -157,6 +171,10 @@ struct MacAppPreferencesStore {
     func saveRemoteProviders(_ providers: [AIRemoteProviderConfiguration]) {
         guard let data = try? JSONEncoder().encode(providers) else { return }
         userDefaults.set(data, forKey: Keys.remoteProviders)
+    }
+
+    func save(_ value: Any?, forKey key: String) {
+        userDefaults.set(value, forKey: key)
     }
 
     func saveVoiceLanguageOverrides(_ overrides: [VoiceLanguageOverride]) {
@@ -244,6 +262,20 @@ struct MacAppPreferencesStore {
         return min(100, max(0, steppedSoundVolume))
     }
 
+    private func loadVoiceModelActiveDuration() -> VoiceModelActiveDuration {
+        if let rawValue = userDefaults.string(forKey: Keys.voiceModelActiveDuration),
+            let duration = VoiceModelActiveDuration(rawValue: rawValue)
+        {
+            return duration
+        }
+        if let rawValue = userDefaults.string(forKey: Keys.legacyVoiceModelActiveDuration),
+            let duration = VoiceModelActiveDuration(rawValue: rawValue)
+        {
+            return duration
+        }
+        return .oneMinute
+    }
+
     internal enum Keys {
         static let streamingEnabled = "wispr.settings.streamingEnabled"
         static let selectedLanguage = "wispr.settings.selectedLanguage"
@@ -262,6 +294,10 @@ struct MacAppPreferencesStore {
         static let cancelShortcut = "wispr.settings.cancelShortcut"
         static let modeSwitchShortcutEnabled = "wispr.settings.modeSwitchShortcutEnabled"
         static let modeSwitchShortcut = "wispr.settings.modeSwitchShortcut"
+        static let liveTextTarget = "wispr.settings.liveTextTarget"
+        static let finalTextTarget = "wispr.settings.finalTextTarget"
+        static let resumeAfterFocusLoss = "wispr.settings.resumeAfterFocusLoss"
+        static let bindTargetShortcut = "wispr.settings.bindTargetShortcut"
         static let finalResultDeliveryMode = "wispr.settings.finalResultDeliveryMode"
         static let clipboardFallbackWhenNoTarget = "wispr.settings.clipboardFallbackWhenNoTarget"
         static let liveRewriteScope = "wispr.settings.liveRewriteScope"
@@ -286,7 +322,8 @@ struct MacAppPreferencesStore {
         static let aiWritingStyle = "wispr.settings.aiWritingStyle"
         static let aiSalutation = "wispr.settings.aiSalutation"
         static let aiCleanupIntensity = "wispr.settings.aiProcessing.cleanupIntensity"
-        static let voiceModelActiveDuration = "wispr.settings.voiceModelActiveDuration"
+        static let voiceModelActiveDuration = "wispr.settings.ai.voiceModelActiveDuration"
+        static let legacyVoiceModelActiveDuration = "wispr.settings.voiceModelActiveDuration"
         static let automaticMicrophoneGainBoost = "wispr.settings.automaticMicrophoneGainBoost"
         static let silenceRemovalEnabled = "wispr.settings.silenceRemovalEnabled"
         static let dynamicNormalizationEnabled = "wispr.settings.dynamicNormalizationEnabled"
@@ -294,6 +331,7 @@ struct MacAppPreferencesStore {
         static let soundEffectsEnabled = "wispr.settings.soundEffectsEnabled"
         static let soundEffectsVolume = "wispr.settings.soundEffectsVolume"
         static let historyRetentionPolicy = "wispr.settings.historyRetentionPolicy"
+        static let audioRetentionPolicy = "wispr.settings.audioRetentionPolicy"
         static let autoSendAfterPaste = "wispr.settings.autoSendAfterPaste"
         static let restoreClipboardAfterPaste = "wispr.settings.restoreClipboardAfterPaste"
         static let simulateKeypresses = "wispr.settings.simulateKeypresses"

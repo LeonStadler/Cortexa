@@ -9,7 +9,7 @@ final class DictationRuntimeEventBridgeTests: XCTestCase {
     func testConnectDeliversStatusAndTranscriptOnMainActor() async {
         let runtime = BridgeTestRuntime()
         let bridge = DictationRuntimeEventBridge()
-        var receivedStatuses: [String] = []
+        var receivedStatuses: [DictationRuntimeStatus] = []
         var receivedTranscripts: [String] = []
 
         bridge.connect(
@@ -35,13 +35,13 @@ final class DictationRuntimeEventBridgeTests: XCTestCase {
             )
         )
 
-        runtime.onStatus?("Recording")
+        runtime.onStatus?(.recording)
         runtime.onTranscript?("Zwischenstand")
 
         _ = await eventually {
-            receivedStatuses == ["Recording"] && receivedTranscripts == ["Zwischenstand"]
+            receivedStatuses == [.recording] && receivedTranscripts == ["Zwischenstand"]
         }
-        XCTAssertEqual(receivedStatuses, ["Recording"])
+        XCTAssertEqual(receivedStatuses, [.recording])
         XCTAssertEqual(receivedTranscripts, ["Zwischenstand"])
     }
 
@@ -135,8 +135,10 @@ final class DictationRuntimeEventBridgeTests: XCTestCase {
     }
 }
 
-private final class BridgeTestRuntime: DictationRuntimeControlling {
-    var onStatus: ((String) -> Void)?
+private final class BridgeTestRuntime: DictationRuntimeControlling, DictationJobPersistenceControlling, DictationReprocessingControlling, @unchecked Sendable {
+    func bindFocusedTarget() {}
+    var isSessionRunning = false
+    var onStatus: ((DictationRuntimeStatus) -> Void)?
     var onDiagnostic: ((String) -> Void)?
     var onDebugEvent: ((String) -> Void)?
     var onTranscript: ((String) -> Void)?
@@ -144,13 +146,27 @@ private final class BridgeTestRuntime: DictationRuntimeControlling {
     var onSessionActivityChanged: ((Bool) -> Void)?
     var onPermissionInteractionFinished: (() -> Void)?
 
-    func releaseModelBeforeRemoval(modelID: String) throws {}
+    func beginModelRemoval(modelID: String) throws -> SpeechModelRemovalLease {
+        SpeechModelRemovalLease(modelID: modelID, token: UUID())
+    }
+    func endModelRemoval(_ lease: SpeechModelRemovalLease) {}
+    func deleteHistoryJob(id: UUID) throws {}
+    func markOrphanedJobsInterrupted() throws -> [UUID] { [] }
+    func loadRecoverableDictations() throws -> [RecoverableDictationSummary] { [] }
+    func loadCompletedHistoryEntries() throws -> [TranscriptHistoryEntry] { [] }
+    func importLegacyHistoryEntries(_ entries: [TranscriptHistoryEntry]) throws -> Int { 0 }
+    func setAudioRetentionPolicy(_ policy: AudioRetentionPolicy) {}
+    func cleanupPendingJobDeletions() throws -> [UUID] { [] }
+    func cleanupOrphanedAudioArtifacts() throws -> Int { 0 }
+    func reprocessDictation(jobID: UUID) async throws {}
+    func finishDictationAndPrepareForTermination() async {}
+    func saveDictationAndPrepareForTermination() async { await cancel() }
     func prepareRuntime() {}
     func prepareRuntimeIfModelAvailable() {}
     func setVoiceModelActiveDuration(_ duration: VoiceModelActiveDuration) {}
-    func toggle(options: DictationStartOptions) {}
-    func cancel() {}
-    func start(options: DictationStartOptions) {}
+    func toggle(options: DictationStartOptions) async {}
+    func cancel() async {}
+    func start(options: DictationStartOptions) async {}
     func openMicrophoneSettings() {}
     func openAccessibilitySettings() {}
     func promptAccessibilityTrustFromUser() {}

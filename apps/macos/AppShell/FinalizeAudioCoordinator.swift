@@ -1,0 +1,98 @@
+import ASRCore
+import AudioCore
+import DictationOrchestrationCore
+import Foundation
+import JobPersistence
+
+final class FinalizeAudioCoordinator {
+    typealias SessionValidator = (UUID) throws -> Void
+    typealias ASRConfigurationProvider = () -> ASRConfig?
+    typealias LanguageFallbackProvider = () -> String
+    typealias DiagnosticPublisher = (String) -> Void
+
+    private let jobStore: any DictationFinalizationJobAccessing
+    private let audioArtifacts: any AudioJournalArtifactAccessing
+    private let sessionEngineProvider: (UUID) throws -> any SpeechRecognitionEngine
+    private let transcriptionService: JournalFinalTranscriptionService
+    private let asrConfigurationProvider: ASRConfigurationProvider
+    private let languageFallbackProvider: LanguageFallbackProvider
+    private let sessionValidator: SessionValidator
+    private let diagnosticPublisher: DiagnosticPublisher
+
+    init(
+        jobStore: any DictationFinalizationJobAccessing,
+        audioArtifacts: any AudioJournalArtifactAccessing,
+        sessionEngineProvider: @escaping (UUID) throws -> any SpeechRecognitionEngine,
+        transcriptionService: JournalFinalTranscriptionService,
+        asrConfigurationProvider: @escaping ASRConfigurationProvider,
+        languageFallbackProvider: @escaping LanguageFallbackProvider,
+        sessionValidator: @escaping SessionValidator,
+        diagnosticPublisher: @escaping DiagnosticPublisher
+    ) {
+        self.jobStore = jobStore
+        self.audioArtifacts = audioArtifacts
+        self.sessionEngineProvider = sessionEngineProvider
+        self.transcriptionService = transcriptionService
+        self.asrConfigurationProvider = asrConfigurationProvider
+        self.languageFallbackProvider = languageFallbackProvider
+        self.sessionValidator = sessionValidator
+        self.diagnosticPublisher = diagnosticPublisher
+    }
+
+    func finalize(sessionID: UUID) async throws -> FinalizedDictationTranscript {
+        try await jobStore.finishAudioJournal()
+        try sessionValidator(sessionID)
+        try jobStore.transition(
+            sessionID: sessionID,
+            jobState: .processing,
+            attemptState: .running,
+            checkpointStage: DictationProcessingCheckpointStage.audioReady.rawValue,
+            failureMessage: nil)
+
+        guard let job = jobStore.activeJobIdentity,
+              let asrConfiguration = asrConfigurationProvider() else {
+            throw DictationRuntimeError.invalidAudioPipeline
+        }
+        let attempt = try jobStore.loadAttempt(id: job.attemptID)
+        let journalURL = audioArtifacts.audioJournalURL(jobID: job.jobID)
+        let temporaryWAVURL = audioArtifacts.temporaryFinalizationWAVURL(jobID: job.jobID)
+        defer {
+            do {
+                try audioArtifacts.removeTemporaryFinalizationWAV(at: temporaryWAVURL)
+            } catch {
+                diagnosticPublisher(
+                    "Temporäre Finalisierungsdatei konnte nicht entfernt werden: \(error.localizedDescription)")
+            }
+        }
+
+        let savedAudio = attempt.configuration.audioProcessing
+        let final = try await transcriptionService.transcribe(
+            engine: try sessionEngineProvider(sessionID),
+            journalURL: journalURL,
+            confirmedSampleCount: attempt.checkpointOffset,
+            temporaryWAVURL: temporaryWAVURL,
+            audioConfiguration: AudioProcessingConfiguration(
+                inputLevelCompensationEnabled: savedAudio.inputLevelCompensationEnabled,
+                silenceRemovalEnabled: savedAudio.silenceRemovalEnabled,
+                dynamicNormalizationEnabled: savedAudio.dynamicNormalizationEnabled,
+                noiseSuppressionLevel: savedAudio.noiseSuppressionLevel),
+            asrConfiguration: asrConfiguration)
+
+        try sessionValidator(sessionID)
+        let detectedLanguageCode = resolvedLanguageCode(from: final)
+        try jobStore.persistASRCheckpoint(
+            sessionID: sessionID,
+            transcript: final.text,
+            recognizedLanguageCode: detectedLanguageCode)
+        return FinalizedDictationTranscript(text: final.text, languageCode: detectedLanguageCode)
+    }
+
+    private func resolvedLanguageCode(from transcript: FinalTranscript) -> String {
+        let detectedLanguage = transcript.language?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if let detectedLanguage, !detectedLanguage.isEmpty { return detectedLanguage }
+        return languageFallbackProvider()
+    }
+
+}

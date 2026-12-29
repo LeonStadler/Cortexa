@@ -1,19 +1,33 @@
+import CryptoKit
 import Foundation
 import SnippetCore
 
-protocol TranscriptHistoryStoring {
+protocol TranscriptHistoryStoring: Sendable {
     func load() throws -> [TranscriptHistoryEntry]
-    func save(_ entries: [TranscriptHistoryEntry]) throws
+    func retireLegacyHistory() throws
     func exportText(entries: [TranscriptHistoryEntry], to destinationURL: URL) throws
+}
+
+private enum TranscriptHistoryStoreError: Error, LocalizedError {
+    case couldNotQuarantineCorruptedFile(URL, String)
+    case backupVerificationFailed
+
+    var errorDescription: String? {
+        switch self {
+        case let .couldNotQuarantineCorruptedFile(url, reason):
+            return "Die beschädigte History-Datei unter \(url.path) konnte nicht gesichert werden: \(reason)"
+        case .backupVerificationFailed:
+            return "Die History-Sicherung fehlt oder stimmt nicht mit der Quelldatei überein. Die Quelldatei bleibt erhalten."
+        }
+    }
 }
 
 struct TranscriptHistoryStore: TranscriptHistoryStoring {
     let fileURL: URL
-    private let fileManager: FileManager
+    private var fileManager: FileManager { .default }
 
-    init(fileURL: URL, fileManager: FileManager = .default) {
+    init(fileURL: URL) {
         self.fileURL = fileURL
-        self.fileManager = fileManager
     }
 
     func load() throws -> [TranscriptHistoryEntry] {
@@ -21,18 +35,23 @@ struct TranscriptHistoryStore: TranscriptHistoryStoring {
             return []
         }
 
+        let data = try Data(contentsOf: fileURL)
+        let entries: [TranscriptHistoryEntry]
         do {
-            let data = try Data(contentsOf: fileURL)
-            return try JSONDecoder().decode([TranscriptHistoryEntry].self, from: data)
-        } catch {
-            quarantineCorruptedHistory(reason: "corrupt")
+            entries = try JSONDecoder().decode([TranscriptHistoryEntry].self, from: data)
+        } catch let decodingError {
+            try quarantineCorruptedHistory(reason: "corrupt", originalError: decodingError)
             return []
         }
+        try LegacyHistoryBackup.createVerified(data: data, sourceURL: fileURL, fileManager: fileManager)
+        return entries
     }
 
-    func save(_ entries: [TranscriptHistoryEntry]) throws {
-        let data = try JSONEncoder().encode(entries)
-        try SecurePersistence.writeData(data, to: fileURL, fileManager: fileManager)
+    func retireLegacyHistory() throws {
+        guard fileManager.fileExists(atPath: fileURL.path) else { return }
+        let currentData = try Data(contentsOf: fileURL)
+        try LegacyHistoryBackup.verify(data: currentData, sourceURL: fileURL, fileManager: fileManager)
+        try fileManager.removeItem(at: fileURL)
     }
 
     func exportText(entries: [TranscriptHistoryEntry], to destinationURL: URL) throws {
@@ -50,9 +69,12 @@ struct TranscriptHistoryStore: TranscriptHistoryStoring {
         return formatter
     }()
 
-    private func quarantineCorruptedHistory(reason: String) {
+    private func quarantineCorruptedHistory(reason: String, originalError: Error) throws {
         guard fileManager.fileExists(atPath: fileURL.path) else {
-            return
+            throw TranscriptHistoryStoreError.couldNotQuarantineCorruptedFile(
+                fileURL,
+                "Die Quelldatei ist vor dem Quarantäneschritt verschwunden. Ursprünglicher Fehler: \(originalError.localizedDescription)"
+            )
         }
 
         let parent = fileURL.deletingLastPathComponent()
@@ -63,13 +85,53 @@ struct TranscriptHistoryStore: TranscriptHistoryStoring {
 
         do {
             try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
-            if fileManager.fileExists(atPath: quarantineURL.path) {
-                try fileManager.removeItem(at: quarantineURL)
-            }
             try fileManager.moveItem(at: fileURL, to: quarantineURL)
             try SecurePersistence.hardenFileIfPresent(at: quarantineURL, fileManager: fileManager)
-        } catch {
-            // Best-effort quarantine only.
+        } catch let quarantineError {
+            throw TranscriptHistoryStoreError.couldNotQuarantineCorruptedFile(
+                fileURL,
+                "\(quarantineError.localizedDescription). Ursprünglicher Fehler: \(originalError.localizedDescription)"
+            )
         }
+    }
+}
+
+enum LegacyHistoryBackup {
+    private static let directoryName = "legacy-history-backups"
+
+    static func createVerified(data: Data, sourceURL: URL, fileManager: FileManager) throws {
+        let destination = backupURL(data: data, sourceURL: sourceURL)
+        if !fileManager.fileExists(atPath: destination.path) {
+            try SecurePersistence.writeData(data, to: destination, fileManager: fileManager)
+        }
+        try verify(data: data, sourceURL: sourceURL, fileManager: fileManager)
+        try SecurePersistence.hardenFileIfPresent(at: destination, fileManager: fileManager)
+    }
+
+    static func verify(data: Data, sourceURL: URL, fileManager: FileManager) throws {
+        let destination = backupURL(data: data, sourceURL: sourceURL)
+        guard fileManager.fileExists(atPath: destination.path),
+              try Data(contentsOf: destination) == data else {
+            throw TranscriptHistoryStoreError.backupVerificationFailed
+        }
+    }
+
+    static func removeAll(sourceURL: URL, fileManager: FileManager) throws {
+        let directory = sourceURL.deletingLastPathComponent().appendingPathComponent(directoryName, isDirectory: true)
+        guard fileManager.fileExists(atPath: directory.path) else { return }
+        for url in try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            let name = url.lastPathComponent
+            guard name.hasPrefix("history-"), name.hasSuffix(".json") else { continue }
+            let digest = name.dropFirst("history-".count).dropLast(".json".count)
+            guard digest.count == 64, digest.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { continue }
+            try fileManager.removeItem(at: url)
+        }
+    }
+
+    private static func backupURL(data: Data, sourceURL: URL) -> URL {
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return sourceURL.deletingLastPathComponent()
+            .appendingPathComponent(directoryName, isDirectory: true)
+            .appendingPathComponent("history-\(digest).json")
     }
 }

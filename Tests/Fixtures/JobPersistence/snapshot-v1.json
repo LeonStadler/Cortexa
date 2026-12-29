@@ -1,0 +1,51 @@
+{
+  "snapshotSchemaVersion": 1,
+  "pipelineVersion": 1,
+  "modelProviderID": "local",
+  "modelID": "whisper-small",
+  "modelRevision": "sha256:historical-revision",
+  "languageCode": "de-AT",
+  "translationEnabled": false,
+  "preprocessingVersion": 1,
+  "aiProviderID": "openai",
+  "aiModelID": "gpt-4o-mini",
+  "snippetRules": [
+    {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "trigger": "grüß Gott",
+      "replacement": "Grüß Gott",
+      "caseSensitive": false,
+      "localeIdentifier": "de_AT"
+    }
+  ],
+  "dictionaryTerms": [
+    {
+      "id": "55555555-5555-4555-8555-555555555555",
+      "term": "Cortexa",
+      "category": "product",
+      "languageCode": "de-AT"
+    },
+    {
+      "id": "66666666-6666-4666-8666-666666666666",
+      "term": "Wien",
+      "category": "place",
+      "languageCode": null
+    }
+  ],
+  "aiOptions": {
+    "enabled": true,
+    "applyDuringLiveInsertion": true,
+    "applyToFinalResult": true,
+    "revisionGoal": "cleanup",
+    "formattingMode": "asSpoken",
+    "writingStyle": "none",
+    "salutation": "none",
+    "cleanupEnabled": true,
+    "cleanupIntensity": 0.6,
+    "toneAdjustmentEnabled": false,
+    "salutationAdjustmentEnabled": false,
+    "formatAdaptationEnabled": false
+  },
+  "asrPrompt": "Cortexa, Wien",
+  "aiPromptContext": "Historischer Kontext für Live- und Finaltext"
+}
