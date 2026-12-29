@@ -24,7 +24,7 @@ require_command() {
   fi
 }
 
-require_command sips
+require_command swift
 require_command python3
 require_command codesign
 require_command hdiutil
@@ -68,8 +68,10 @@ trap 'rm -rf "${TEMP_DIR}"' EXIT
 
 mkdir -p "${TEMP_DIR}/.background"
 BACKGROUND_PNG="${TEMP_DIR}/.background/installation.png"
-sips -s format png "${BACKGROUND_SOURCE}" --out "${BACKGROUND_PNG}" >/dev/null
-[[ -f "${BACKGROUND_PNG}" ]] || error "Could not render installer background."
+BACKGROUND_2X_PNG="${TEMP_DIR}/.background/installation@2x.png"
+swift -module-cache-path "${TEMP_DIR}/swift-module-cache" "${ROOT_DIR}/scripts/render_macos_dmg_background.swift" \
+  "${BACKGROUND_SOURCE}" "${BACKGROUND_PNG}" "${BACKGROUND_2X_PNG}"
+[[ -f "${BACKGROUND_PNG}" && -f "${BACKGROUND_2X_PNG}" ]] || error "Could not render installer backgrounds."
 
 log "Creating Finder-layout DMG at ${DMG_PATH}"
 "${DMGBUILD}" \

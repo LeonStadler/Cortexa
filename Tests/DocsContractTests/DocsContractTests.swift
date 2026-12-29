@@ -61,7 +61,11 @@ final class DocsContractTests: XCTestCase {
         let dmgScript = try readRepositoryFile("scripts/create_macos_dmg.sh")
 
         XCTAssertTrue(background.contains("width=\"800\" height=\"500\" viewBox=\"0 0 800 500\""))
-        XCTAssertTrue(dmgScript.contains("sips -s format png"))
+        let renderer = try readRepositoryFile("scripts/render_macos_dmg_background.swift")
+        XCTAssertTrue(dmgScript.contains("render_macos_dmg_background.swift"))
+        XCTAssertTrue(dmgScript.contains("installation@2x.png"))
+        XCTAssertTrue(renderer.contains("scale: 1"))
+        XCTAssertTrue(renderer.contains("scale: 2"))
         let dmgSettings = try readRepositoryFile("scripts/macos_dmg_settings.py")
         XCTAssertTrue(dmgScript.contains("requirements-macos-dmg.txt"))
         XCTAssertTrue(dmgScript.contains("--settings \"${ROOT_DIR}/scripts/macos_dmg_settings.py\""))
