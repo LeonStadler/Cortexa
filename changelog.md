@@ -2,6 +2,11 @@
 
 ## Chores
 
+- 2026-12-29: Architekturabnahme und Test-Isolation für macOS-CI.
+  - `Tests/AppShellSupportTests/DictationRuntimeLifecycleIntegrationTests.swift`, `DictationSessionLifecycleCommandTests.swift`, `DictationStartRequestCoordinatorTests.swift` und `SpeechRecognitionRuntimeControllerTests.swift` verwenden explizit sendbare Test-Tasks.
+  - `Tests/AppShellSupportTests/DictationSessionStartCoordinatorTests.swift`, `Tests/SessionCoreTests/SynchronizedSessionStateTests.swift` und `Tests/AudioCoreTests/AudioCaptureStartPermitTests.swift` sichern konkurrierende Testzustände und verwerfen einen ungenutzten Rückgabewert.
+  - `docs/architecture-baseline.md` und `docs/architecture-manual-acceptance.md` enthalten die aktuellen Nachweise und den geprüften Test-DMG.
+
 - 2026-12-19: Architekturmodernisierung und lokale Laufzeitverträge für Version `0.69.7`.
   - Funktionalität: Die macOS-Projektdefinition kopiert Runtime-Ressourcen ausschließlich als Ordner. Der Release-Build prüft, dass keine Sprachmodelle mitgeliefert werden. Swift 6 für Paket und macOS-App, gerichtete Modulverantwortung, typisierte Session- und ASR-Verträge, begrenzte Audioverarbeitung, serialisierte Modelloperationen und getrennte AppShell-Projektionen. Bestehende Modelle und lokale Zustellung bleiben integriert.
 
