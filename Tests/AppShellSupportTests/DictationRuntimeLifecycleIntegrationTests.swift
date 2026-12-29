@@ -61,7 +61,7 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
         XCTAssertEqual(blockingJobStore.waitUntilBeginStarts(), .success)
 
         let competingStartReturned = expectation(description: "A second start reads session state promptly")
-        Task {
+        Task.detached {
             await runtime.start(options: Self.startOptions())
             competingStartReturned.fulfill()
         }
@@ -74,7 +74,7 @@ final class DictationRuntimeLifecycleIntegrationTests: XCTestCase {
                 cancellationStarted.fulfill()
             }
         }
-        let cancellationTask = Task {
+        let cancellationTask = Task.detached {
             await runtime.cancel()
             cancellationFinished.set(true)
         }
