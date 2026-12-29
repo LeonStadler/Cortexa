@@ -86,7 +86,7 @@ final class AudioCaptureStartPermitTests: XCTestCase {
         XCTAssertTrue(permit.isCancelled)
         release.signal()
         do {
-            try await start.value
+            _ = try await start.value
             XCTFail("A cancelled activation must report cancellation after rollback.")
         } catch {
             XCTAssertTrue(error is CancellationError)

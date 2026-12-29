@@ -174,16 +174,16 @@ final class DictationSessionStartCoordinatorTests: XCTestCase {
             sessionID: previousSessionID,
             options: makeOptions(muteMusicWhileDictating: false),
             runtimeMode: .streaming)))
-        let nextContext = ActiveDictationSessionContext(attempt: makeAttempt(
+        let nextContext = LockedTestSessionContext(ActiveDictationSessionContext(attempt: makeAttempt(
             sessionID: nextSessionID,
             options: makeOptions(muteMusicWhileDictating: true),
-            runtimeMode: .finalize))
+            runtimeMode: .finalize)))
         XCTAssertTrue(store.reset(sessionID: previousSessionID))
         _ = store.handle(.startRequested(sessionID: nextSessionID, mode: .finalizeInsert))
 
         DispatchQueue.concurrentPerform(iterations: 2) { operationIndex in
             if operationIndex == 0 {
-                store.install(nextContext)
+                nextContext.install(into: store)
             } else {
                 _ = store.reset(sessionID: previousSessionID)
             }
@@ -977,5 +977,21 @@ private final class LockedStartAdmissionTrace: @unchecked Sendable {
         lock.lock()
         storedStatusSessionIDs.append(sessionID)
         lock.unlock()
+    }
+}
+
+/// Keeps the mutable snippet matcher confined while the reset race is exercised.
+private final class LockedTestSessionContext: @unchecked Sendable {
+    private let lock = NSLock()
+    private let context: ActiveDictationSessionContext
+
+    init(_ context: ActiveDictationSessionContext) {
+        self.context = context
+    }
+
+    func install(into owner: DictationSessionOwner) {
+        lock.lock()
+        defer { lock.unlock() }
+        owner.install(context)
     }
 }

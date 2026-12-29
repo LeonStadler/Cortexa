@@ -1,3 +1,4 @@
+import Synchronization
 import Foundation
 import XCTest
 @testable import SessionCore
@@ -92,20 +93,17 @@ final class SynchronizedSessionStateTests: XCTestCase {
 
     func testConcurrentStartRequestsAcceptOnlyOneSession() {
         let state = SynchronizedSessionState()
-        let resultLock = NSLock()
-        var appliedCount = 0
+        let appliedCount = Mutex(0)
 
         DispatchQueue.concurrentPerform(iterations: 32) { _ in
             let disposition = state.handle(
                 .startRequested(sessionID: UUID(), mode: .streamingInsert))
             if disposition == .applied {
-                resultLock.lock()
-                appliedCount += 1
-                resultLock.unlock()
+                appliedCount.withLock { $0 += 1 }
             }
         }
 
-        XCTAssertEqual(appliedCount, 1)
+        XCTAssertEqual(appliedCount.withLock { $0 }, 1)
     }
 
     func testSessionBoundHandleRejectsEventsFromPreviousSession() {
@@ -293,20 +291,18 @@ final class SynchronizedSessionStateTests: XCTestCase {
         XCTAssertEqual(
             state.handle(.startRequested(sessionID: sessionID, mode: .streamingInsert)),
             .applied)
-        let resultLock = NSLock()
-        var admissions: [SessionAbortAdmissionToken] = []
+        let admissions = Mutex<[SessionAbortAdmissionToken]>([])
 
         DispatchQueue.concurrentPerform(iterations: 32) { _ in
             guard let admission = state.reserveAbort(
                 sessionID: sessionID,
                 condition: .abortableSession) else { return }
-            resultLock.lock()
-            admissions.append(admission)
-            resultLock.unlock()
+            admissions.withLock { $0.append(admission) }
         }
 
-        XCTAssertEqual(admissions.count, 1)
-        let admission = try XCTUnwrap(admissions.first)
+        let collectedAdmissions = admissions.withLock { $0 }
+        XCTAssertEqual(collectedAdmissions.count, 1)
+        let admission = try XCTUnwrap(collectedAdmissions.first)
         XCTAssertTrue(state.releaseAbortAdmission(admission))
     }
 }

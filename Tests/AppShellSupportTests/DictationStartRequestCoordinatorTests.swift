@@ -17,7 +17,7 @@ final class DictationStartRequestCoordinatorTests: XCTestCase {
     func testAcceptedRequestCancelsReprocessingBeforeWaitingForRegistration() async throws {
         let state = DictationStartRequestTestState()
         let sessionID = UUID()
-        let reprocessingTask: Task<Void, Error> = Task.detached {
+        let reprocessingTask: Task<Void, Error> = Task.detached { @Sendable in
             try await Task.sleep(nanoseconds: 3_600_000_000_000)
         }
         let registrationEntered = expectation(description: "start task registration begins")
@@ -26,7 +26,7 @@ final class DictationStartRequestCoordinatorTests: XCTestCase {
             state: state,
             admission: .accepted(sessionID: sessionID, reprocessingTask: reprocessingTask))
 
-        let startTask = Task.detached {
+        let startTask = Task.detached { @Sendable in
             await coordinator.start(options: Self.startOptions())
         }
         await fulfillment(of: [registrationEntered], timeout: 1)

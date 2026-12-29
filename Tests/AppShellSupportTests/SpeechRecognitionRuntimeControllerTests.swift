@@ -64,7 +64,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
             sessionIsActive: false,
             sessionIsStarting: true))
 
-        let prepare = Task.detached {
+        let prepare = Task.detached { @Sendable in
             try await controller.prepare(
                 modelAt: URL(fileURLWithPath: "/models/standard.bin"),
                 config: Self.makeConfig(modelID: "whisper.standard"),
@@ -178,7 +178,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
         )
         let config = Self.makeConfig(modelID: "whisper.standard")
         let sessionID = UUID()
-        let first = Task.detached {
+        let first = Task.detached { @Sendable in
             try await controller.prepare(
                 modelAt: URL(fileURLWithPath: "/models/standard.bin"),
                 config: config,
@@ -188,7 +188,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
                 onEvent: { _ in })
         }
         try await Task.sleep(nanoseconds: 10_000_000)
-        let second = Task.detached {
+        let second = Task.detached { @Sendable in
             try await controller.prepare(
                 modelAt: URL(fileURLWithPath: "/models/standard.bin"),
                 config: config,
@@ -253,7 +253,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
                 runtime == .fluidAudio ? fluid : RuntimeControllerTestEngine()
             }
         )
-        let first = Task.detached {
+        let first = Task.detached { @Sendable in
             try await controller.prepare(
                 modelAt: URL(fileURLWithPath: "/models/standard.bin"),
                 config: Self.makeConfig(modelID: "whisper.standard"),
@@ -263,7 +263,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
                 onEvent: { _ in })
         }
         try await Task.sleep(nanoseconds: 10_000_000)
-        let second = Task.detached {
+        let second = Task.detached { @Sendable in
             try await controller.prepare(
                 modelAt: URL(fileURLWithPath: "/models/phonon.mlmodelc"),
                 config: Self.makeConfig(modelID: "fermion.phonon2"),
@@ -295,7 +295,7 @@ final class SpeechRecognitionRuntimeControllerTests: XCTestCase {
                 runtime == .fluidAudio ? foregroundEngine : RuntimeControllerTestEngine()
             }
         )
-        let warmup = Task.detached {
+        let warmup = Task.detached { @Sendable in
             try await controller.prepare(
                 modelAt: URL(fileURLWithPath: "/models/standard.bin"),
                 config: Self.makeConfig(modelID: "whisper.standard"),

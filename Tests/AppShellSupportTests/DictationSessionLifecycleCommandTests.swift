@@ -22,11 +22,11 @@ final class DictationSessionLifecycleCommandTests: XCTestCase {
                 _ = release.wait(timeout: .now() + 5)
             }
         }
-        let first = Task.detached {
+        let first = Task.detached { @Sendable in
             await coordinator.cancelCurrentSession(decision: .missingSessionID)
         }
         await fulfillment(of: [actorEntered], timeout: 2)
-        let second = Task.detached {
+        let second = Task.detached { @Sendable in
             secondSubmitted.fulfill()
             await coordinator.toggle(options: Self.makeOptions())
         }
@@ -55,11 +55,11 @@ final class DictationSessionLifecycleCommandTests: XCTestCase {
                 _ = release.wait(timeout: .now() + 5)
             }
         }
-        let first = Task.detached {
+        let first = Task.detached { @Sendable in
             await coordinator.cancelCurrentSession(decision: .missingSessionID)
         }
         await fulfillment(of: [actorEntered], timeout: 2)
-        let quit = Task.detached {
+        let quit = Task.detached { @Sendable in
             quitSubmitted.fulfill()
             await coordinator.saveBeforeTermination()
         }
@@ -101,7 +101,7 @@ final class DictationSessionLifecycleCommandTests: XCTestCase {
             stopActiveSession: { _ in probe.record(.stopOperation) })
         let toggleReturned = expectation(description: "Toggle returned after start")
 
-        let command = Task.detached {
+        let command = Task.detached { @Sendable in
             await coordinator.toggle(decision: .start, options: Self.makeOptions())
             probe.record(.toggleReturned)
             toggleReturned.fulfill()
@@ -136,7 +136,7 @@ final class DictationSessionLifecycleCommandTests: XCTestCase {
                 stopFinished.fulfill()
             })
 
-        let command = Task.detached {
+        let command = Task.detached { @Sendable in
             await coordinator.toggle(decision: .stop(sessionID: sessionID), options: Self.makeOptions())
             probe.record(.toggleReturned)
             commandReturned.fulfill()
