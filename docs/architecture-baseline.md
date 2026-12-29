@@ -1,5 +1,26 @@
 # Architekturprogramm – Verhaltens- und Nachweismatrix
 
+## Automatische Abschlussprüfung 2026-12-29
+
+Quellstand `0be51d4`, Apple Silicon, macOS 27.3. Die folgenden Nachweise stammen aus isolierten lokalen Läufen.
+
+- `swift build` und die wiederholte `swift test --skip-build --jobs 2`-Vollsuite bestanden. 1.025 XCTest-Fälle, 0 Fehler, 8 optionale Skips. Der erste Lauf meldete trotz bestandener einzelner Tests einen von null verschiedenen Prozessstatus; der Wiederholungslauf endete erfolgreich.
+- Die beiden opt-in Datenträger-voll-Tests bestanden einzeln auf isolierten gefüllten HFS+-Images. Der Retention-Skalentest bestand mit 1.000 Jobs / 2.000 Dateien in 0,115 s und 5.000 Jobs / 10.000 Dateien in 0,572 s. Dies sind kleine künstliche Dateien und jeweils Einzelmessungen.
+- Phonon-2, Parakeet Redux, Whisper und NeMo/Parakeet bestanden separate Offline-Smokes mit synthetischer englischer Sprache. Redux bestand zusätzlich die deutsche Sprachprobe. Phonon-2 und Redux bestanden den 30-Minuten-Dateitest. Die Core-ML-Dateien wurden gegen die gepinnten SHA-256-Werte geprüft.
+- XcodeGen-Projektprüfung und arm64-Release-Build bestanden. Der ad-hoc signierte DMG `0.69.7` bestand Bundle-/Runtime-Prüfung, `hdiutil verify` und SHA-256. Die praktische Installation bleibt offen. Der externe Whisper-Submodul-Build meldete veraltete APIs im macOS-27-SDK.
+- Drei getrennte, abwechselnde ASR-Dateiläufe je Stand verglichen `a8d5247` mit `0be51d4` auf demselben Mac, mit identischen gepinnten Modellen und WAV `eea5f8d84fa8647befacb54d08866d1059187e3d5cd20475e600b50421854a91`. Die Tabelle zeigt Mediane der drei Läufe, die Update-p95-Werte werden je Lauf aus neun Partials berechnet.
+
+| Modell | Erste Ausgabe Referenz / aktuell | Update-p95 Referenz / aktuell | Warmer erster Partial-p95 Referenz / aktuell |
+|---|---:|---:|---:|
+| Phonon-2 | 0,582 / 0,586 s | 0,555 / 0,566 s | 0,041 / 0,040 s |
+| Redux | 0,693 / 0,691 s | 0,549 / 0,617 s | 0,131 / 0,135 s |
+
+- Redux liegt beim Update-p95-Median rund 12,4 % über der Referenz. Wegen der kurzen Stichprobe und unterschiedlicher Adapterpfade ist die Ursache offen. Das 10-%-Gate ist damit nicht erfüllt. Für #44 sind längere vergleichbare Läufe und eine Entscheidung zur Regression erforderlich. Die Referenz gibt weder Prepare noch Peak-RSS aus, dafür ist kein direkter Vergleich möglich.
+- Drei weitere abwechselnde Läufe mit der 22-s-WAV `f2415a896b48a2d4468ff17befa1ef0d84150af21d601f9ebe3912a341f41b4d` ergaben für Phonon-2 Update-p95-Mediane von 0,555 / 0,549 s und für Redux 0,564 / 0,546 s. Einzelwerte für Redux waren Referenz 0,645 / 0,564 / 0,528 s und aktuell 0,735 / 0,546 / 0,532 s. Die erste Ausgabe lag im Median bei 0,605 / 0,564 s für Phonon-2 und 0,652 / 0,675 s für Redux. Der kurze auffällige Lauf lässt sich im längeren Median nicht bestätigen. Die Streuung bleibt sichtbar, das vollständige App-Gate bleibt offen.
+- Commit `5ce56d0` korrigiert die Test-Task-Isolation für den macOS-26-CI-Compiler sowie konkurrierende Testzustände. Lokaler Build und Vollsuite bestanden erneut. GitHub meldete beim vorherigen Lauf zunächst fehlende Runner-Kapazität, beim Wiederholungsversuch den Compilerfehler.
+- Die vollständige App-Messung mit echtem Mikrofon, Zustellung und Energie sowie das 10-%-Gate bleiben offen. Dateibasierte ASR-Messungen ersetzen diese Abnahme nicht. CI-Runner-Kapazität separat im PR prüfen.
+
+
 Stand: 2026-12-09. Diese Matrix ordnet den heutigen Funktionsumfang vorhandenen automatisierten Tests und noch nötigen realen Nachweisen zu. Sie ist ein Schutzvertrag für den Refactor; ein Testeintrag behauptet nur, was das bezeichnete Testszenario tatsächlich prüft. Fehlende Verweise oder reale Abnahmen bleiben offen und müssen vor Abschluss der jeweiligen Arbeitspakete ergänzt werden.
 
 Am 2026-12-17 wurde der GitHub-`main`-Commit erneut lesend geprüft: Er steht weiterhin auf `a8d524746cfe312dd680023932925fed2583b9ef` und entspricht dem lokalen `origin/main`. Seit dem damaligen Architektur-Stand `e4758146702640dbb4e1e78744bffae75d13c78c` wurden unter anderem AI-, Diagnose-, Modellintegritäts-, Whisper- und Session-Befehlspakete separat committed; zahlreiche weitere Änderungen bleiben ungecommittet. Dieser Abgleich ist kein Merge-, PR- oder Release-Nachweis.

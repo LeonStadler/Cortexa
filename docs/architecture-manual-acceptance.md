@@ -1,13 +1,13 @@
 # Manuelle Architektur-Abnahme
 
-Stand: 2026-12-19. Diese Anleitung sammelt die noch offenen Abnahmen mit echtem macOS-Start, Hardware, Rechten oder Nutzerinteraktion. Die automatisierten Paket-, Integrations- und ASR-Smokes sind in [architecture-baseline.md](architecture-baseline.md) dokumentiert.
+Stand: 2026-12-29. Diese Anleitung sammelt die noch offenen Abnahmen mit echtem macOS-Start, Hardware, Rechten oder Nutzerinteraktion. Die automatisierten Paket-, Integrations- und ASR-Smokes sind in [architecture-baseline.md](architecture-baseline.md) dokumentiert.
 
 ## Aktueller lokaler Test-Build
 
 - Version `0.69.7`, Apple Silicon, mindestens macOS 26.
-- DMG `/private/tmp/cortexa-architecture-0.69.7-final/Cortexa-0.69.7.dmg`.
-- SHA-256 `344e7a8850a45a1ec89913ce05d04936d947cf08163dad562f2ea22c3bb6f9a4`.
-- Lokaler Release-Build aus `refactor/architecture-stabilization`, einschließlich Abschlussdokumentation. Der temporäre Pfad kann bei Systembereinigung verschwinden. Kein veröffentlichter GitHub-Release.
+- DMG `/private/tmp/cortexa-acceptance-build/artifacts/mac/Cortexa-0.69.7.dmg`.
+- SHA-256 `f53ccdfbf99258ed18e3b462c25f845b5588ed7a7c535510b02a43454734a084`.
+- Lokaler Release-Build aus Commit `0be51d4` von `refactor/architecture-stabilization`. Der temporäre Pfad kann bei Systembereinigung verschwinden. Kein veröffentlichter GitHub-Release.
 - Ad-hoc signiert und nicht notarisiert. macOS kann beim ersten Öffnen eine manuelle Freigabe und erneute Berechtigungen verlangen.
 - Der DMG enthält kein Sprachmodell. Bestehende Modelle und lokale Daten bleiben beim Ersetzen der App erhalten. Vor Änderungen an persönlichen Daten ein separates Backup anlegen.
 - Audio wird in 4.000-Sample-Batches journalisiert. Beim realen Mikrofontest besonders auf die frühere Überlastungsmeldung achten.
@@ -15,7 +15,7 @@ Stand: 2026-12-19. Diese Anleitung sammelt die noch offenen Abnahmen mit echtem 
 Vor Installation lassen sich Image und Prüfsumme prüfen.
 
 ```bash
-cd /private/tmp/cortexa-architecture-0.69.7-final
+cd /private/tmp/cortexa-acceptance-build/artifacts/mac
 shasum -a 256 -c Cortexa-0.69.7.dmg.sha256
 hdiutil verify Cortexa-0.69.7.dmg
 ```
@@ -51,7 +51,7 @@ hdiutil verify Cortexa-0.69.7.dmg
 - Mikrofon- und Bedienungshilfenstatus in Cortexa beziehungsweise macOS prüfen; zusätzlich die Menüleisten-Auswahl für Sprache/Modus öffnen.
 - Ein kurzes Diktat über den konfigurierten Hotkey starten und stoppen.
 - Falls macOS eine Berechtigung erneut verlangt: dem explizit angebotenen Ablauf folgen und notieren, ob Cortexa bereits aktiviert war oder erst aktiviert werden musste. Den Accessibility-Eintrag nicht vorsorglich entfernen.
-- Im Einrichtungsassistenten sollen Berechtigungsstatus nur in den vorhandenen Zeilen erscheinen; es gibt keine zusätzliche orange Warnbox. Nach der Mikrofonfreigabe soll das Assistentenfenster wieder im Vordergrund liegen.
+- Im Einrichtungsassistenten sollen Berechtigungsstatus nur in den vorhandenen Zeilen erscheinen; es gibt keine zusätzliche orange Warnbox. Bei der Mikrofonfreigabe darf das Assistentenfenster nicht dauerhaft hinter dem Finder verschwinden. Es wird keine erzwungene Aktivierung oder zusätzliche Warnansicht erwartet.
 - Mikrofon-/Accessibility-Entzug nur in einem separaten Testkonto ausführen. Erwartung: Cortexa zeigt den fehlenden Zugriff klar an und behauptet keine erfolgreiche Aufnahme oder Einfügung.
 - Mit beendeter Aufnahme den Mac kurz schlafen legen und aufwecken. Danach Hotkey und neues Diktat prüfen; keine laufende Aufnahme für diesen Schritt verwenden.
 
