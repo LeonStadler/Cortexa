@@ -492,6 +492,9 @@
 - 2026-12-08: Erneute opt-in-Audiosmokes und offene Geräteabnahmen in der Architektur-Baseline dokumentiert.
   - Dateien: `docs/architecture-baseline.md`, `docs/architecture-review-and-roadmap.md`, `changelog.md`.
   - Funktionalität: Die aktuelle Baseline enthält Fixture-Herkunft, Messwerte und Grenzen für alle fünf bestandenen lokalen ASR-Smokes: Fluid Live/Finalize/Reset, 30-Minuten-Datei, Redux Deutsch, gebündelte Whisper-Runtime und NeMo/Parakeet TDT v3. Die weiterhin offenen realen Mikrofon-, App-, Berechtigungs-, Recovery- und Zielzustellungsabnahmen sind ausdrücklich markiert. Dokumentationsänderung; keine Produktversionsänderung.
+- 2026-12-29: Unscharfen DMG-Hintergrund auf Retina-Displays behoben.
+  - Dateien: `scripts/create_macos_dmg.sh`, `scripts/render_macos_dmg_background.swift`, `Tests/DocsContractTests/DocsContractTests.swift`, `docs/distribution.md`, `VERSION`, `changelog.md`.
+  - Funktionalität: Der SVG-Hintergrund wird nativ mit 800 × 500 und 1600 × 1000 Pixeln gerendert. `dmgbuild` fasst beide Auflösungen für Finder in einem TIFF zusammen. Der bestehende DMG-Vertrag prüft beide Renderstufen. Im Architekturstand `0.69.7` enthalten.
 
 - 2026-10-29: Phonon-2 übernimmt bei expliziter Modellauswahl automatisch Englisch; Bedienungshilfen-Abfragen laufen serialisiert auf dem Main Thread.
   - Dateien: `apps/macos/AppShell/SpeechModelController.swift`, `apps/macos/AppShell/MacAppStateModelCapabilities.swift`, `apps/macos/AppShell/DictationRuntimeServices.swift`, `Tests/AppShellSupportTests/SpeechModelControllerTests.swift`, `changelog.md`.
